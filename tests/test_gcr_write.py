@@ -163,6 +163,52 @@ class Write(unittest.TestCase):
         self.assertEqual(diff, [off // 256])
 
 
+class Write2(unittest.TestCase):
+    """wr2.s: the on-the-fly encoder-writer. cap.s finds a header (and leaves the drive at `jmp *` with
+    interrupts off, so zero page and the stack page can be filled); then wr2 writes the sector."""
+    def test_write_on_the_fly(self):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        from test_gcr_drive import build_org
+        cap, _ = assemble("cap.s")
+        with tempfile.TemporaryDirectory() as tmp:
+            wr2, org, lbl = build_org(os.path.join(LAB, "wr2.s"), tmp)
+        lab = Lab("wr2")
+        try:
+            lab.poke(0x300, cap)
+            self.assertTrue(lab.run(0x300, 0x03))
+            hdr = lab.peek(0x400, 0x409)
+            t, s_ = gcr_header_ts(hdr)
+            cpb = gcr.cycles_per_byte(t)
+            print("target track %d sector %d, %d cycles/byte" % (t, s_, cpb), file=sys.stderr)
+            data = bytes((i * 37 + 11) & 255 for i in range(256))
+            lab.poke(org, wr2)                    # code first: its .res bytes would wipe hdr, k and the slides
+            for a, bs in sorted(gen_tabs.wr2_image(data, hdr, cpb, lbl).items()):
+                lab.poke(a, bs)
+            self.assertTrue(lab.run(org, lbl["done"]), "wr2 did not finish")
+            lab.poke(0x300, cap)                  # read it back raw (tables at $0300.. are spent)
+            self.assertTrue(lab.run(0x300, 0x03))
+            rb = lab.peek(0x400, 0x6ff)
+            blk = gcr.datablock(data)
+            print("raw readback holds the block:", blk in rb, file=sys.stderr)
+            lab.mon("detach 8")
+            time.sleep(1)
+            lab.v._cmd("x")
+        finally:
+            lab.close()
+        off = d64_offset(t, s_)
+        with open(lab.img, "rb") as f:
+            f.seek(off)
+            got = f.read(256)
+        print("image sector matches:", got == data, got[:8].hex(), file=sys.stderr)
+        self.assertEqual(got, data)
+        with open(IMAGE, "rb") as f, open(lab.img, "rb") as g:
+            a, b = f.read(), g.read()
+        diff = sorted({i // 256 for i in range(len(a)) if a[i] != b[i]})
+        print("sectors that differ from the original image:", diff, "(target block %d)" % (off // 256), file=sys.stderr)
+        self.assertEqual(diff, [off // 256])
+
+
 def gcr_header_ts(hdr):
     d = gcr.decode(hdr)
     return d[3], d[2]
