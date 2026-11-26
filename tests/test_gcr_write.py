@@ -283,6 +283,7 @@ class Snd(unittest.TestCase):
             grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
             gen_tabs.write_snd(os.path.join(tmp, "sndtab.inc"), rlbl["d255"], rlbl["ck"])
             snd, sorg, slbl = build_org(os.path.join(LAB, "snd.s"), tmp)
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"))
             rx, xorg, xlbl = build_org(os.path.join(LAB, "rx64.s"), tmp)
         jobs, hblk = gen_tabs.rd_gen()
         lab = Lab("snd")
@@ -299,35 +300,42 @@ class Snd(unittest.TestCase):
             lab.poke(rorg, rd)
             lab.poke(rlbl["hdr"], bytes(hdr)[::-1])
             self.assertTrue(lab.run(rorg, rlbl["done"]), "rd did not finish")
-            lab.poke(sorg, snd)
-            lab.mon("r pc=%04x" % sorg)
-            lab.mon("device c:")
-            lab.poke(xorg, rx, "c")
-            lab.poke(xlbl["done"], b"\0", "c")
-            lab.mon("r pc=%04x" % xorg)
-            ok = False
-            for _ in range(30):
-                lab.s.sendall(b"x\n")
-                time.sleep(1.0)
-                lab.s.sendall(b"\n")
-                lab._read()
-                lab.mon("device c:")
-                if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
-                    ok = True
-                    break
-            self.assertTrue(ok, "the C64 did not receive the block: drive %s" % lab.mon("device 8:"))
-            got = lab.peek(0x0a00, 0x0aff, "c")
-            ck = lab.peek(xlbl["ck"], xlbl["ck"], "c")[0]
-            tm = lab.peek(xlbl["tlo"], xlbl["thi"], "c")
-            cyc = 0xFFFF - (tm[0] | tm[1] << 8)
             x = 0
             for b in data:
                 x ^= b
-            print("track %d sector %d: %s, checksum %s; 257 bytes in %d C64 cycles (%.1f ms PAL, %.1f a byte)"
-                  % (t, s_, "matches" if got == data else "DIFFERS", "ok" if ck == x else "BAD", cyc,
-                     cyc / 985.248, cyc / 257), file=sys.stderr)
-            self.assertEqual(got, data)
-            self.assertEqual(ck, x)
+            lab.poke(sorg, snd)
+            lab.mon("device c:")
+            lab.poke(xorg, rx, "c")
+            for blank in (0, 0x80):                   # snd re-sends the same stack page: PLA leaves it
+                lab.mon("device 8:")
+                lab.mon("r pc=%04x" % sorg)
+                lab.poke(slbl["sdone"], b"\0")
+                lab.mon("device c:")
+                lab.poke(xlbl["done"], b"\0", "c")
+                lab.poke(xlbl["blank"], bytes([blank]), "c")
+                lab.poke(0x0a00, bytes(256), "c")
+                lab.mon("r pc=%04x" % xorg)
+                ok = False
+                for _ in range(30):
+                    lab.s.sendall(b"x\n")
+                    time.sleep(1.0)
+                    lab.s.sendall(b"\n")
+                    lab._read()
+                    lab.mon("device c:")
+                    if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
+                        ok = True
+                        break
+                self.assertTrue(ok, "the C64 did not receive the block (blank %d)" % blank)
+                got = lab.peek(0x0a00, 0x0aff, "c")
+                ck = lab.peek(xlbl["ck"], xlbl["ck"], "c")[0]
+                tm = lab.peek(xlbl["tlo"], xlbl["thi"], "c")
+                cyc = 0xFFFF - (tm[0] | tm[1] << 8)
+                print("track %d sector %d, screen %s: %s, checksum %s; 257 bytes in %d C64 cycles (%.1f ms "
+                      "PAL, %.1f a byte)" % (t, s_, "blanked" if blank else "on", "matches" if got == data
+                                             else "DIFFERS", "ok" if ck == x else "BAD", cyc, cyc / 985.248,
+                                             cyc / 257), file=sys.stderr)
+                self.assertEqual(got, data)
+                self.assertEqual(ck, x)
         finally:
             lab.close()
 

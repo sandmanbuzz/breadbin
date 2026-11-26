@@ -248,26 +248,43 @@ def write_rdgen(path):
         f.write("JOBS = $%02x\n" % RD_GEN_JOBS)
 
 
-# --- snd.s: the sender's nibble tables, the permutation undone ---------------------------------------
-def snd_stab(n):
-    """The port for a nibble's bits 0 and 1 (CLK, DATA; a 0 pulls the line), and bits 2 and 3 one place
-    down (the sender shifts them up): src/mod/fast.s d_stab."""
-    n = ~n
-    return ((n & 1) << 3 | (n & 4) | (n & 2) | (n & 8) >> 3) & 15
+# --- snd.s / rx64.s: the wire ----------------------------------------------------------------------
+# The drive writes the byte b (as rd left it, permuted) with SAX and X = $0A: port bits 1 (DATA) and 3
+# (CLK) of b, b>>3, b>>4, b<<1, so the pairs are (b1,b3) (b4,b6) (b5,b7) (b0,b2); a 1 pulls the line.
+# The host's jif_rx window assembles the four reads with its bit 6/7 pairs into bits 1,0 / 3,2 / 5,4 /
+# 7,6. U[what the host assembles] is the true byte: the scramble, the inversion and rd_perm undone.
+SND_K = (0, 3, 4, -1)
 
 
-def snd_tables():
-    """(lo, hi): 16 bytes each, indexed by a permuted nibble, giving the port bits of the true one."""
-    return (bytes(snd_stab(RD_TAU.index(t)) for t in range(16)),
-            bytes(snd_stab(RD_SIG.index(s)) for s in range(16)))
+def snd_wire(b):
+    r = 0
+    for i, k in enumerate(SND_K):
+        v = (b >> k if k >= 0 else b << -k) & 0x0A
+        data, clk = (v >> 1) & 1, (v >> 3) & 1          # 1: the line pulled, the host reads 0
+        r |= (data ^ 1) << (2 * i + 1) | (clk ^ 1) << (2 * i)
+    return r
+
+
+def snd_u():
+    u = [None] * 256
+    for b in range(256):
+        u[snd_wire(b)] = rd_unperm(b)
+    assert None not in u
+    return bytes(u)
 
 
 def write_snd(path, d255, ck):
-    lo, hi = snd_tables()
     with open(path, "w") as f:
         f.write("RD_D255 = $%04x\nRD_CK = $%04x\n" % (d255, ck))
-        f.write(".macro snd_lo\n.byte %s\n.endmacro\n" % ",".join("$%02x" % x for x in lo))
-        f.write(".macro snd_hi\n.byte %s\n.endmacro\n" % ",".join("$%02x" % x for x in hi))
+
+
+def write_rx(path):
+    u = snd_u()
+    with open(path, "w") as f:
+        f.write(".macro rx_u\n")
+        for i in range(0, 256, 16):
+            f.write(".byte %s\n" % ",".join("$%02x" % x for x in u[i:i + 16]))
+        f.write(".endmacro\n")
 
 
 def rd_image():
