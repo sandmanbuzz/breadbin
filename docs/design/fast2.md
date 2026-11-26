@@ -47,10 +47,34 @@ The host need not know the interleave. It asks for the set, and the drive serves
 
 **One sector at a time is the limit in read mode.** One stack page of output, and the drive cannot read while it sends (both are cycle-exact). Zero page could hold a second sector (`sta zp,x` costs 1 cycle a byte more than `pha`, and `rd` has 29 cycles of slack a group), which would let two adjacent sectors be read in one pass, then both sent. Worth it only if T is long; measure first.
 
+## Step 1 measured: the sender (2026-11-26)
+
+`snd.s` (drive) and `rx64.s` (C64) carry `rd`'s stack page to the C64 in v1's byte protocol: 255 bytes by `PLA`, then d255, then the checksum. The drive does no table work. It sends the bit pairs of b, b>>3, b>>4 and b<<1 with `SAX`. One 256-byte table on the C64 (`gen_tabs.snd_u`) undoes three things in one lookup: the bit order, the inversion and `rd`'s permutation. The lookup and its store fit in the 12 cycles between go and the first read, which `jif_rx` spends in a JSR. VICE, `test_gcr_write.Snd`, byte-exact, checksum right:
+
+| C64 screen | C64 cycles for 257 bytes | ms (PAL) | cycles a byte |
+|---|---|---|---|
+| on (`jif_safe` raster guard) | 43,256 | 43.9 | 168 |
+| blanked (no bad lines, no guard) | 29,385 | 29.8 | 114 |
+
+Where the time goes:
+- **Blanked: the drive is the critical path.** After busy (cycle 49) it spends about 46 cycles before it signals ready: the loop, `PLA` and the shifts. With the handshake latency, that is about 110 a byte. The host's own loop is about 93, so shrinking the drive alone gains about 15 cycles a byte.
+- **Screen on: the guard costs about 54 cycles a byte.** It waits whenever a bad line is under 3 lines away, which is 3/8 of the time, and the check itself runs every byte.
+- **The floor of a per-byte handshake** is about 90 to 100 cycles: four pairs about 10.5 cycles apart (the drive's 7-cycle poll for go sets the spacing), the store, status and busy, and the two edges. That is about 25 ms a block: interleave 3 to 4, about 35 ms a block.
+- **Faster means no handshake per byte.** One option: the host clocks each pair on ATN, which is badline-proof and needs no guard, about 60 cycles a byte with the screen on. Caveat: every other drive on the bus pulls DATA in hardware when ATN falls, and the owner's bus has several. That needs a hardware look before anything is built on it. Clocking on CLK with one bit on DATA works on a shared bus, but is no faster than today blanked.
+
+By the arithmetic above (T is 29.8 to 43.9 ms plus the end of the decode), the server loop should give about 40 to 55 ms a block across a track, against v1's 113. Step 2 measures it.
+
+## Acceptance: the head-to-head (owner, 2026-11-26)
+
+Once v2 is a module, run three configurations end to end, same workloads, VICE and hardware: `fast` v1, "JiffyDOS everywhere" (`JIFFY=1`, JiffyDOS ROMs in the C64 and drives), and `fast` v2. Each run states the pool size, the ms a block for sequential read and for write, and the caveats. The questions it answers:
+- **Keep v2, remove v1?** The owner's prior: yes, unless v2's caveats are too ugly (DOS-free drive, mode switches, out-of-order delivery, multi-drive bus).
+- **Prefer v2 over `JIFFY=1` where JiffyDOS is everywhere?** The owner's prior: only if one accelerated path is worth a marginal gap, because it simplifies.
+- **`fast` as a default module, enabled, with opt-out to reach a slow path?** A product decision. It probably costs pool unless the kernel is overhauled to integrate it. Bring numbers, caveats and risks, and a recommendation.
+
 ## What has to be built, in order
 
 0. **Bootstrap.** Every lab piece is poked and started by the debugger. Under a live DOS its stack is in page 1 (`$0100` up from the DOS's stack pointer) and its buffer pointers in zero page, so `gen.s`, `gen_rd.s` and the jobs cannot be written there by `M-W`. A short loader in a DOS buffer (`M-W`, `M-E`) takes the drive (`SEI`, its own stack pointer), then receives the rest on the fast protocol. Hater finding on `gen_rd` (2026-11-26).
-1. **Sender with the permutation folded in** (lab). `rd` then the send of the stack page in v1's protocol, to a host receive loop in the lab. Measure T, with the screen on.
+1. **Sender with the permutation folded in** (lab; done, measured above). `rd` then the send of the stack page in v1's protocol, to a host receive loop in the lab. Measure T, with the screen on.
 2. **Server loop** (lab). Command, seek, header map of the track (one revolution, or learnt from reads), read a set, send in arrival order. Measure ms a block across a track, per zone.
 3. **Timeouts.** A sync or revolution count everywhere `rd` and the server wait. The lab code has none; a resident server without them hangs the drive on a missing sector.
 4. **Errors.** `rd` does not see invalid GCR (`fast-io.md` 18.20). The host compares the checksum. On a mismatch it retries and then falls back to a DOS read, which means resetting the drive to the DOS: costly, rare, and it must be safe.
