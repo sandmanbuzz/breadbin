@@ -86,6 +86,109 @@ class Encoder(unittest.TestCase):
         print("%s: %d cycles, %d bytes with tables" % (name, m.processorCycles, len(code)), file=sys.stderr)
 
 
+def build_org(src, tmp):
+    """A lab program that carries its own .org (the drive-side ones): (bytes, start, labels)."""
+    import re
+    obj, bin_, lbl = (os.path.join(tmp, "y." + e) for e in ("o", "bin", "lbl"))
+    cfg = os.path.join(tmp, "y.cfg")
+    with open(cfg, "w") as f:
+        f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
+    subprocess.run(["ca65", "-g", src, "-o", obj], check=True)
+    subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
+    labels = {}
+    with open(lbl) as f:
+        for ln in f:
+            m = re.match(r"al ([0-9A-F]{6}) \.(\S+)", ln)
+            if m:
+                labels[m.group(2)] = int(m.group(1), 16)
+    with open(bin_, "rb") as f:
+        return f.read(), labels["start"], labels
+
+
+class Drive:
+    """A crude 1541 read/write head for py65: a byte-ready every cpb cycles sets V; the read stream is
+    a sync, the header and then $55s, repeating each revolution (no byte-ready during a sync); in write mode (DDRA $FF) each byte-ready moves the
+    latch (the last value stored at $1C01) into the shifter, which is what goes to the disk. Accesses
+    are timed at the end of their instruction (the last cycle, where 6502 abs reads and writes are)."""
+    def __init__(self, hdr, cpb, phase=7):
+        self.stream = [(0xff, True)] * 5 + [(b, False) for b in hdr] + [(0x55, False)] * 385
+        self.cpb, self.phase = cpb, phase
+        self.latch, self.ddra, self.disk, self.stores = 0xff, 0, [], []
+
+    def index(self, t):
+        return (t + self.phase) // self.cpb
+
+    def cur(self, t):
+        return self.stream[self.index(t) % len(self.stream)]     # one "revolution", repeating
+
+
+@unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
+class Writer(unittest.TestCase):
+    """wr2.s against the model drive: the bytes that reach the disk, and where each store lands
+    between two byte-readies (the margin the open-loop body keeps), in every zone."""
+    def test_wr2_every_zone(self):
+        import random
+        from py65.memory import ObservableMemory
+        with tempfile.TemporaryDirectory() as tmp:
+            code, org, lbl = build_org(os.path.join(LAB, "wr2.s"), tmp)
+        data = bytes(random.Random(3).randrange(256) for _ in range(256))
+        for track in (1, 17, 18, 24, 25, 30, 31, 35, 36, 40, 41):
+            cpb = gcr.cycles_per_byte(track)
+            hdr = gcr.header(track, gcr.sectors(track) - 1, 0x30, 0x41)
+            spread = []
+            for phase in range(cpb):
+                d = Drive(hdr, cpb, phase)
+                mem = ObservableMemory()
+                m = MPU(memory=mem)
+                now = [0]
+
+                def rd(a):
+                    t = now[0]
+                    if a == 0x1c00:
+                        return 0x04 | (0 if d.cur(t)[1] else 0x80)
+                    if a == 0x1c01:
+                        return d.cur(t)[0]
+                    return m.memory[a] if False else 0
+
+                def wr(a, v):
+                    if a == 0x1c01:
+                        d.latch = v
+                        d.stores.append(now[0])
+                    elif a == 0x1c03:
+                        d.ddra = v
+                mem.subscribe_to_read([0x1c00, 0x1c01, 0x1c03, 0x1c0c], rd)
+                mem.subscribe_to_write([0x1c00, 0x1c01, 0x1c03, 0x1c0c], wr)
+                for i, b in enumerate(code):
+                    mem[org + i] = b
+                for a, bs in gen_tabs.wr2_image(data, hdr, cpb, lbl).items():
+                    for i, b in enumerate(bs):
+                        mem[a + i] = b
+                m.pc = org
+                last = d.index(0)
+                while mem[lbl["done"]] == 0 and m.processorCycles < 200_000:
+                    t0 = m.processorCycles
+                    now[0] = t0 + 4
+                    m.step()
+                    for i in range(last + 1, d.index(m.processorCycles) + 1):
+                        if d.ddra == 0xff or not d.stream[i % len(d.stream)][1]:
+                            m.p |= 0x40          # byte-ready: V (none while a sync passes the head)
+                        if d.ddra == 0xff:
+                            d.disk.append(d.latch)
+                    last = d.index(m.processorCycles)
+                self.assertTrue(mem[lbl["done"]], "track %d phase %d: wr2 did not finish" % (track, phase))
+                disk = bytes(d.disk)
+                blk = gcr.datablock(data)
+                at = disk.find(blk)
+                self.assertGreaterEqual(at, 5, "track %d phase %d: block not on disk: %s" % (track, phase, disk.hex()))
+                self.assertEqual(disk[:at], b"\xff" * at)
+                self.assertTrue(disk[at + 325:].startswith(b"\x55"), disk[at + 325:].hex())
+                offs = [(t + d.phase) % cpb for t in d.stores]
+                spread += offs[at:]
+            print("wr2 track %2d (%d cycles/byte): every phase lands, store offsets %d..%d after byte-ready" %
+                  (track, cpb, min(spread), max(spread)), file=sys.stderr)
+        print("wr2: %d code bytes" % len(code), file=sys.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 
