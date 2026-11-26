@@ -601,7 +601,39 @@ Lab code in `experiments/gcr/`; oracle `tools/gcr.py` (host, 4 bytes to 5, heade
 
 **Decode versus encode on one drive.** Both code pages fit; both table sets do not. The switch is a table rebuild (about 20 ms), so the place to switch is where the head moves anyway: collect writes, sort by track, encode once per run, switch back (a write-coalescing flush in the REU cache is the natural home; kernel work, not started). Verify does not fit the writer's page (8 bytes free); verify by reading back with the reader, which compares the same GCR the DOS verify does.
 
-Not run: JiffyDOS ROMs; the Ultimate; the physical 1541 (and whether its head reaches 41); a link (data is poked from the monitor); the reader; the 1581.
+Not run: JiffyDOS ROMs; the Ultimate; the physical 1541 (and whether its head reaches 41); a link (data is poked from the monitor); the 1581. The reader is 18.20.
+
+### 18.20 Our own GCR decoder: two lookups a byte, decoded while reading (VICE, 2026-11-26)
+
+**`rd.s`: the reader (one page, `$0200`, 179 bytes; tables 1,167 bytes at `$0300`-`$078E`).** It hunts the header by its ten raw GCR bytes, waits for the data sync, then decodes every group of five GCR bytes into four data bytes as they arrive, pushing them into the stack page (SP is the pointer and the loop counter, as in the writer). Nothing is buffered raw and nothing is decoded afterwards.
+
+**The trick: every output byte is two table lookups indexed by raw GCR bytes.** With o0..o4 the raw bytes of a group:
+
+    byte0 = T0[o0] + T1[o1]           byte1 = T2[o1] ^ T3[o2]
+    byte2 = T4[o2 & $0F] ^ T5[o3]     byte3 = T6[o3 & $03] + T7[o4]
+
+The obstacle is the quintets split across two raw bytes: q1 (3|2 bits over o0|o1), q3 (1|4), q4 (4|1) and q6 (2|3). A lookup on each part combined by one ALU op has to give the decoded nibble. For the plain nibble values only q4 splits (by XOR); q1, q3 and q6 have no split (searched: masked merge, XOR, ADD, OR, AND), and for q1 XOR provably cannot work under any encoding of the output (a coset argument on the decode table). The way out is to decode not to the nibble but to a fixed **permutation** of it: the output is `rd_perm(b) = SIG[b>>4]<<4 | TAU[b&15]`, the same permutation pair at every byte position, so the transfer undoes it with the nibble tables it already has. Search finds 71 low-nibble permutations (TAU) that make q1 ADD-separable and q3 XOR-separable together, and 2 high-nibble ones (SIG) for q4 (XOR) and q6 (ADD); `gen_tabs.RD_TAU`/`RD_SIG` are one of each. No ADD carries between the nibbles.
+
+**Cycles and memory.** The tables are sparse (96 to 121 entries) and are packed overlapping where entries agree (`gen_tabs.rd_layout`, the best of all 8! greedy orders). The mask choice trades memory for cycles:
+
+| Raw-indexed tables | Masked | Packed bytes | Worst group (cycles) |
+|---|---|---|---|
+| all eight | none | 1,602 | does not fit with code and output |
+| all but T6 | T6 (`&3`) | 1,387 | not built |
+| all but T4, T6 (chosen) | T4 (`&$0F`), T6 (`&3`) | 1,167 | 97 to 100 |
+| T0 T1 T2 T5 T7 (first cut) | T3 T4 T6 | 947 | 115 to 118: failed at 3% fast |
+
+A group at zone 26 is 130 cycles, 126 at 3% fast. Each mask is `lda #mask; sbx #0` (SBX, `$CB`: X = (A & X) - imm), 4 cycles against 6 for `txa; and; tay`. Segments between byte-readies are 12, 17, 23, 23, 20 cycles; no segment is longer than a byte, so lateness never builds up, and page crossings (T0 always crosses) are already in those figures.
+
+**Flags, the dangerous part.**
+- SBX sets the carry, so the carry is kept 1 throughout (SEC before the loop). The tables of each ADD pair carry a bias (T_f + b, T_g - b - 1, `gen_tabs.RD_BIAS`) so that each ADC takes carry 1 and gives carry 1 for every valid input: for byte3 the only bias is 95; byte0 uses 2. `rd_tables()` asserts both promises.
+- V is the byte-ready flag (SO pin) and the ALU's overflow. byte0's ADC with its bias never overflows, so it clears V and stands in for the CLV after its BVC; byte3's can overflow, so a CLV follows it. Either ADC would wipe a byte-ready landing between its own byte's BVC and itself; each sits 8 cycles after its read, a whole byte before the next.
+
+**Measured.**
+- py65 model drive (`tools/test_gcr_drive.py` `Reader`): a stream of syncs, a decoy header and block, then the target, with byte-ready every cycles-per-byte times speed. Tracks 1 to 41, every zone, disk speed 0.97 to 1.03, every third phase: byte-exact, and no byte-ready ever falls inside a V-writing instruction of the loop. A scratch sweep passes from 0.85 to 1.20 in every zone (zone 26 fails at 0.80).
+- VICE (`tests/test_gcr_write.py` `Write2`, 590 s): after wr2 writes each target sector, rd.s is poked in with its tables (the encode-to-decode switch) and reads it back. Tracks 17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41: every sector byte-exact after `rd_unperm`, the block id and the XOR checksum right.
+
+Not run: a sector written by the DOS (only wr2's are read); a table generator on the drive (the tables are poked; a generator like `gen.s` is next, to cost the encode-to-decode switch); a transfer to the C64 that undoes the permutation; JiffyDOS ROMs; the Ultimate; the physical 1541; the 1581.
 
 ## Novaterm 80-column font (src/mod/con80.font)
 
