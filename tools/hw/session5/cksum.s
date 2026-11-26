@@ -1,7 +1,7 @@
 ; cksum FILE: the POSIX cksum of FILE ("CRC LENGTH FILE", CRC-32 polynomial $04C11DB7,
 ; MSB first, initial 0, the length appended least significant byte first, complemented).
 ; Breadbin has no cksum command; session 5 arm R uses this one, built on the host with the
-; release tree's library and run from a separate tools disk (experiments/iec-stall/session5.py).
+; release tree's library and run from a separate tools disk (tools/hw/session5.py).
 .include "breadbin.inc"   ; ca65 -I TREE/include (the release tree's)
 .import argn, open_or_die, print, putc, newline
 

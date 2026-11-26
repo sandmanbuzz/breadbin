@@ -1,5 +1,5 @@
 ; wv N PATH EVICT NREAD: session 5 arm B, one-block write-verify under Breadbin
-; (docs/design/io-trial-protocol.md, "Session 5"; driver: experiments/iec-stall/session5.py).
+; (docs/design/io-trial-protocol.md, "Session 5"; driver: tools/hw/session5.py).
 ;
 ; For cycle k = 1..N:
 ;   step 1  unlink PATH                         (ENOENT is accepted on cycle 1 only)

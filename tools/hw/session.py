@@ -4,7 +4,7 @@
 Runs a pre-registered plan against the Ultimate and the physical 1541, one TSV row per trial,
 each row flushed and fsynced the moment the trial ends.
 
-    BREADBIN_ULTIMATE=<set> tools/with-lock -r ultimate -- python3 experiments/iec-stall/session.py \\
+    BREADBIN_ULTIMATE=<set> tools/with-lock -r ultimate -- python3 tools/hw/session.py \\
         PLAN --image build/breadbin.prg --d64 build/breadbin.d64 --out RESULTS.tsv \\
         --disk-id ID --control-file NAME [--commit DESCRIBE] [--drive-on-minutes-ago N]
     session.py PLAN ... --dry-run        # prints the trial order and the hand actions; no network

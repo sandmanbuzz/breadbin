@@ -29,7 +29,7 @@ Findings from running Breadbin on real hardware. Append; do not rewrite history.
 | H8 | Do the VICE-reference tests pass? List each that differs: `test_02`, `test_13`, `test_14`, `test_24`, `test_keyboard`, `test_console`. | The point of the bench. | On Breadbin 10dbf3c: `test_02`, `test_13`, `test_14`, `test_24` and all six `test_console` tests pass once the test races below are fixed. `test_00` fails (H4). `test_keyboard` cannot run (H2). |
 | H9 | Video stream: does `streams/video:start` deliver frames to the test host? Format, port (default 11000), and a way to grab one frame. | A pixel-exact screenshot for the tests. | Not tried yet. |
 | H10 | With a physical 1541 on the bus, does `mount 9 /mnt` work from Breadbin (it uses the KERNAL IEC routines today)? | Baseline before M0-4 replaces them. | Not tried yet. Drive A is device 8; the physical 1581 is at 10 and Software IEC at 11. |
-| H11 | `SYS_LSEEK` on a UCI file (2026-11-23): does `FILE INFO` on a handle open for writing report the size including its own writes before a close? Does a second handle on the same file see them? Does a write-mode `SEEK` past the end extend the file with undefined bytes (FatFs `f_lseek`), as the kernel assumes? If a second handle's size is stale, a descriptor A whose file another descriptor truncated may still seek inside the old size, and its next read or write SEEKs past the real end (that exposure predates `lseek`: any read or write on A does it). | `lseek` refuses positions past the size on UCI and takes the size from `FILE INFO` (`uci_size`, and every `O_APPEND` write); `tools/uci_sim.py` assumes a fresh size on the same handle and models the extension with `$EE` bytes. | **Answered 2026-11-23** (raw UCI, `experiments/iec-stall/uci.py h11`; firmware 1.1.0, RAM disk `/Temp`): `FILE INFO` reads the directory entry. A handle that has written 100 bytes and is still open reports size 0 (date 0), and so does a second handle; the size (and date) appear only after the writer closes. A second handle open for read also reads 0 bytes. A write-mode `SEEK` past the end extends the file: 10 bytes, `SEEK` 50, close, gives 50 bytes; on this RAM disk the gap read as zeros. A truncation is undone: descriptor A open for writing on a 301-byte file, B creates it again (size 0), A writes 1 byte at 200 and closes; the file is 301 bytes again (zeros, the byte at 200), because A's close writes its own size. Consequences: the module keeps the end of what each handle has written (`hs_h`) and takes the larger of that and `FILE INFO`; without it, `ls /bin >> f` on the old build left 2 lines of 56 (each append overwrote the one before) and `lseek` refused positions in a file still being written. Same run on the fixed build: 56 lines, 292 bytes. Two descriptors on one file are not coherent on this platform. |
+| H11 | `SYS_LSEEK` on a UCI file (2026-11-23): does `FILE INFO` on a handle open for writing report the size including its own writes before a close? Does a second handle on the same file see them? Does a write-mode `SEEK` past the end extend the file with undefined bytes (FatFs `f_lseek`), as the kernel assumes? If a second handle's size is stale, a descriptor A whose file another descriptor truncated may still seek inside the old size, and its next read or write SEEKs past the real end (that exposure predates `lseek`: any read or write on A does it). | `lseek` refuses positions past the size on UCI and takes the size from `FILE INFO` (`uci_size`, and every `O_APPEND` write); `tools/uci_sim.py` assumes a fresh size on the same handle and models the extension with `$EE` bytes. | **Answered 2026-11-23** (raw UCI, `tools/hw/uci.py h11`; firmware 1.1.0, RAM disk `/Temp`): `FILE INFO` reads the directory entry. A handle that has written 100 bytes and is still open reports size 0 (date 0), and so does a second handle; the size (and date) appear only after the writer closes. A second handle open for read also reads 0 bytes. A write-mode `SEEK` past the end extends the file: 10 bytes, `SEEK` 50, close, gives 50 bytes; on this RAM disk the gap read as zeros. A truncation is undone: descriptor A open for writing on a 301-byte file, B creates it again (size 0), A writes 1 byte at 200 and closes; the file is 301 bytes again (zeros, the byte at 200), because A's close writes its own size. Consequences: the module keeps the end of what each handle has written (`hs_h`) and takes the larger of that and `FILE INFO`; without it, `ls /bin >> f` on the old build left 2 lines of 56 (each append overwrote the one before) and `lseek` refused positions in a file still being written. Same run on the fixed build: 56 lines, 292 bytes. Two descriptors on one file are not coherent on this platform. |
 
 ## Hardware list (run at milestones, not per story)
 
@@ -172,7 +172,7 @@ Next, in this order (each needs the 1541 powered on and the 1581 absent):
 
 ### 2026-10-31, state of play on the physical-1541 stall (hardware session), for whoever continues
 
-Tools: `experiments/iec-stall/` (README there). Commits referred to: kernel experiments on the branch `iec-bit-waits` (not merged, not proven).
+Tools: `tools/hw/` (README there). Commits referred to: kernel experiments on the branch `iec-bit-waits` (not merged, not proven).
 
 **Facts, measured**
 - Only the physical 1541 on the bus (the emulated drive and Software IEC disabled, the 1581 removed), Breadbin stage 2 loaded by DMA with the root on device 8: the root mount stalls in most boots. Counting every clean-bus run so far the original kernel passed about 3 times in 14. The same drive, the same disk and the same file loaded with the stock KERNAL's receive code (`stockload.py`): **5 of 5 byte-identical** loads of 14,362 bytes, screen on.
@@ -197,7 +197,7 @@ Tools: `experiments/iec-stall/` (README there). Commits referred to: kernel expe
 
 ### 2026-10-31, later: the stall is not in our receive loop (hardware session). Supersedes the "state of play" entry above where they differ
 
-Everything below: only the physical 1541 on the bus, kernel loaded by DMA with the root on device 8, 1581 removed, `experiments/iec-stall/` tools (the histogram and interrupts-off kernels are on the throwaway branches `iec-pulse-hist` and `iec-nocli`).
+Everything below: only the physical 1541 on the bus, kernel loaded by DMA with the root on device 8, 1581 removed, `tools/hw/` tools (the histogram and interrupts-off kernels are on the throwaway branches `iec-pulse-hist` and `iec-nocli`).
 
 - **Stage 1 stalls too.** With the stock KERNAL as the host (standard protocol), stage 1 (the ROM's own `ACPTR` running inside Breadbin) ended in the same frozen state as stage 2 (`$DD00 = $87`; `$90 = 0` because the ROM's receive has no timeout): 1 stall and 1 pass in two tries, the same intermittent behaviour as stage 2. **The fault is not in `bus_acptr`.** Every change to our receive loop (0.8 s bit waits, a shorter blind window, interrupts off while waiting) was therefore aimed at the wrong place, and none of them helped.
 - **The drive's pulses are fine.** A histogram of how long CLK stays high per bit (about 25 to 85 us, buckets 1 to 6 of 12 cycles) came out identical in the passing run and in five stalling runs, and matches VICE's stock 1541. Not "pulses too short".
@@ -216,7 +216,7 @@ My working theory, for the VICE harness only: `xdotool key` presses and releases
 
 The drive: a long-board 1541 (second revision, twist-lock), JiffyDOS 5.0 installed; the user holds an OEM `901229-05 (C)1983` (`1185`) DOS ROM for the swap and reports that only the DOS ROM (not the low-level driver ROM) is replaced. It answers `73,JIFFYDOS 5.0 1541`.
 
-- `M-R` reads of three 256-byte windows with the **stock KERNAL as the host** (`experiments/iec-stall/romwin.py`; repeatable: the same hashes on a second read). Windows `$C000` / `$E000` / `$FF00` (sha1 prefix): physical drive `aec2a25f` / `dbd462e1` / `562faa37`; the Ultimate's `JiffyDOS_1541-II.bin` `aec2a25f` / `dbd462e1` / `5709caf0`; the Ultimate's stock `1541.rom` `aec2a25f` / `dbd462e1` / `5e6f95c2`.
+- `M-R` reads of three 256-byte windows with the **stock KERNAL as the host** (`tools/hw/romwin.py`; repeatable: the same hashes on a second read). Windows `$C000` / `$E000` / `$FF00` (sha1 prefix): physical drive `aec2a25f` / `dbd462e1` / `562faa37`; the Ultimate's `JiffyDOS_1541-II.bin` `aec2a25f` / `dbd462e1` / `5709caf0`; the Ultimate's stock `1541.rom` `aec2a25f` / `dbd462e1` / `5e6f95c2`.
 - The first two windows are the same in all three, so they cannot tell stock from JiffyDOS. **`$FF00` can: it differs from stock in 183 of 256 bytes.** After the swap, that window's hash should become that of the stock ROM revision in the drive (the Ultimate's `1541.rom` may be a different revision from `901229-05`, so compare against that if it differs, and confirm the vectors at `$FFFA`).
 - **The physical drive and the emulated image are different JiffyDOS builds.** They differ in two bytes of the window, both the low bytes of `JSR` targets: at `$FF31` the physical drive has `JSR $E977`, the image `JSR $E96D`; at `$FF5A` `JSR $FB83` against `JSR $FB64`. Same call sites, routines at shifted addresses, so the patch code sits elsewhere. Everything that has passed cleanly has run on the emulated image; every stall on the physical drive's build. Until the OEM ROM is tested, that is a variable we have not controlled.
 - The drive's speed-mode byte `$0023` reads `00` (slow, C64-compatible pulses) on both. A full 16 KB `M-R` dump with the JiffyDOS KERNAL as host was unusable (a zero after most bytes, offset streams); do not repeat that. A full dump with the stock KERNAL takes about nine minutes.
@@ -224,7 +224,7 @@ The drive: a long-board 1541 (second revision, twist-lock), JiffyDOS 5.0 install
 
 ### 2026-10-31, the stall predates our work; what has been ruled out (hardware session)
 
-All on the physical 1541 as device 8, nothing else on the bus (the 1581 removed, Drive A and Software IEC disabled), kernels loaded by DMA, the stock KERNAL as the host, the disk that was already in the drive. `experiments/iec-stall/bisect.sh` (the version that copies images) and `plainboot.py`.
+All on the physical 1541 as device 8, nothing else on the bus (the 1581 removed, Drive A and Software IEC disabled), kernels loaded by DMA, the stock KERNAL as the host, the disk that was already in the drive. `experiments/io-stall-2026/bisect.sh` (the version that copies images) and `plainboot.py`.
 
 **Regression bisect by loading older kernels against the same disk** (the disk format is the same for every commit: `mkimage.py` has not changed since the upstream baseline, and the disk ID is the constant `BB`). Five boots each, interleaved:
 
@@ -252,7 +252,7 @@ All on the physical 1541 as device 8, nothing else on the bus (the 1581 removed,
 - **Which block each stall dies on** (the kernel's last `U1`, read from `cmdbuf` at the stall; original stage-2 kernel, 8 boots, 3 passes): track 3 sector 15; track 16 sector 1 (twice); track 11 sector 11. Always mid-byte (bits left 5, 4, 5, 6). Different blocks on different tracks, so no single bad sector.
 - **Command termination is not it.** The kernel's `cmd_send` sends the `U1` text with no carriage return, so the command ends by EOI at `UNLISTEN`; BASIC's `PRINT#` and my first machine-code stress ended it with CR. The same stress with EOI only (`CR=0`): all 512 blocks, no stall.
 - **Interrupt latency is not it.** The same stress with a deliberately slow IRQ handler (`BURN=4`, 5.2 ms burned on every 16.7 ms tick, about a third of the CPU): all 512 blocks, no stall.
-- So, over 1,100 full block reads in the stock environment (BASIC and machine code, sequential, random and pseudo-random tracks, CR or EOI commands, normal or hostile IRQ) there is no stall, against about one per 25 to 40 block reads under any Breadbin kernel including the upstream baseline. Everything that can be varied in software and in the stock environment has been; the next variables are physical: a different IEC cable (the 1581's), the drive's second IEC socket, a shorter run, the drive's RAM and supply. `experiments/iec-stall/cabletest.sh LABEL [N]` runs N boots and appends `RESULT LABEL: k of N passed` to a results file, so each change gets one comparable line; the baseline is 5 passes in 20 (1 in 4 to 3 in 8 across series).
+- So, over 1,100 full block reads in the stock environment (BASIC and machine code, sequential, random and pseudo-random tracks, CR or EOI commands, normal or hostile IRQ) there is no stall, against about one per 25 to 40 block reads under any Breadbin kernel including the upstream baseline. Everything that can be varied in software and in the stock environment has been; the next variables are physical: a different IEC cable (the 1581's), the drive's second IEC socket, a shorter run, the drive's RAM and supply. `experiments/io-stall-2026/cabletest.sh LABEL [N]` runs N boots and appends `RESULT LABEL: k of N passed` to a results file, so each change gets one comparable line; the baseline is 5 passes in 20 (1 in 4 to 3 in 8 across series).
 
 ### 2026-10-31, the REU is not the cause; undocumented opcodes pass on the C64 Ultimate (hardware session)
 
@@ -271,7 +271,7 @@ All on the physical 1541 as device 8, clean bus, stock KERNAL host, the original
 | `Command Interface` disabled in the Ultimate (UCI registers off) | 1 of 8 |
 | `RAM Expansion Unit` disabled (earlier entry) | 1 of 8 |
 
-- **Drive RAM** (`experiments/iec-stall/drvram.s`): 25 passes of 8 patterns over the drive's free buffer RAM `$0300-$06FF` through `M-W`/`M-R` (about 200 KB written and read back, about 6,400 write commands): 0 mismatches.
+- **Drive RAM** (`tools/hw/drvram.s`): 25 passes of 8 patterns over the drive's free buffer RAM `$0300-$06FF` through `M-W`/`M-R` (about 200 KB written and read back, about 6,400 write commands): 0 mismatches.
 - **State at a stall** (`envdump.py`): a stalled upstream kernel against a stock BASIC machine, every register that a read cannot disturb: the CPU port, the CIA data-direction and control registers, the VIC mode and enable registers and the SID are identical. What differs is cosmetic (character set, colours), the interrupt vectors, the KERNAL's IEC bookkeeping (consistent with "reading from device 8 in the bit loop") and the running timer counters. Upstream never touches the CIA1 timers.
 - The upstream interrupt handler is the ROM's plus Breadbin's own work (cursor, sleeper scan, Ctrl-C check, scheduler tick); replacing it with the ROM's gave the same rate, and a deliberately slow handler (5 ms per tick) in the stock environment did not stall either.
 - **Everything the stock environment can vary has now passed 1,600+ full block reads on this drive without a single stall:** BASIC and machine code, sequential, random and spread tracks, CR or EOI-only commands, a hostile IRQ handler, 512 reads of one block. Every Breadbin kernel, including the pre-fork upstream one, stalls at about 3 boots in 4.
@@ -282,7 +282,7 @@ All on the physical 1541 as device 8, clean bus, stock KERNAL host, the original
 
 ### 2026-11-01, UCI as measured (hardware session; answers WP1 and the seven items from the breadbin-next session)
 
-C64 Ultimate, firmware 1.1.0, Command Interface enabled. Tool: `experiments/iec-stall/uci.s` + `uci.py` (a script interpreter on the C64 side polling the registers, timed with CIA2 timers A and B cascaded: 1 us resolution). The DOS target identifies as `ULTIMATE-II DOS V1.2`. Test file: 32,768 bytes in `/Temp` (a RAM disk), created through the interface itself.
+C64 Ultimate, firmware 1.1.0, Command Interface enabled. Tool: `tools/hw/uci.s` + `uci.py` (a script interpreter on the C64 side polling the registers, timed with CIA2 timers A and B cascaded: 1 us resolution). The DOS target identifies as `ULTIMATE-II DOS V1.2`. Test file: 32,768 bytes in `/Temp` (a RAM disk), created through the interface itself.
 
 | What | Measured |
 |---|---|
@@ -307,7 +307,7 @@ C64 Ultimate, firmware 1.1.0, Command Interface enabled. Tool: `experiments/iec-
 
 ### 2026-11-01, UCI as measured: CORRECTION to the throughput above, and more (hardware session)
 
-**The 16 KB/s read figure in the entry above was my measuring loop, not the interface** (a `JSR` to a store routine with a wrap check per byte, about 60 cycles; the breadbin-next session spotted this). With a tight loop (`experiments/iec-stall/uci.s` ops 5 and 6) reading a 32 KB file:
+**The 16 KB/s read figure in the entry above was my measuring loop, not the interface** (a `JSR` to a store routine with a wrap check per byte, about 60 cycles; the breadbin-next session spotted this). With a tight loop (`tools/hw/uci.s` ops 5 and 6) reading a 32 KB file:
 
 | Read loop | Throughput |
 |---|---|
@@ -323,7 +323,7 @@ So the interface keeps up with the CPU and the figure to design with is about **
 
 ### 2026-11-01, ATN frees a stalled drive (hardware session)
 
-`experiments/iec-stall/atnprobe.py`: boot the original stage-2 kernel by DMA on the physical 1541 (clean bus) until it stalls, then point the IRQ vector at a probe in free RAM (the hung kernel keeps taking timer interrupts), which calls the driver's own routines: `UNTALK` under ATN, then `TALK` device 8 secondary 2, then reads the drive's buffer byte by byte. Three stalls, three identical outcomes:
+`tools/hw/atnprobe.py`: boot the original stage-2 kernel by DMA on the physical 1541 (clean bus) until it stalls, then point the IRQ vector at a probe in free RAM (the hung kernel keeps taking timer interrupts), which calls the driver's own routines: `UNTALK` under ATN, then `TALK` device 8 secondary 2, then reads the drive's buffer byte by byte. Three stalls, three identical outcomes:
 
 - **Before:** CLK held low by the drive, DATA released (`$DD00 = $87`), `ST = $02`.
 - **After `UNTALK` under ATN:** CLK released (DATA reads low, the ATN acknowledge while the bus is in attention).
@@ -371,12 +371,12 @@ Main at the merge of `fix/iec-recover` (plus the cache A/B notes), VICE 3.10 (ma
 - **Surprise, FILE STAT (`$08`) by name answers `82,FILE NOT FOUND` for a file that was just written and closed**, in all four attempts (absolute and relative names, with the current directory at `/Temp/`, `/` and a subdirectory), while the same file opens normally (`$02` read) and FILE INFO of the open file answers correctly; FILE STAT worked for a directory and for the file after it was renamed. Cause not found. Consequence for UCI v1: do not rely on FILE STAT by name to probe a file that was just written; open it and use FILE INFO.
 - Create for write (flag `$0A`, overwrite) 56 ms; CREATE DIR 57 to 60 ms; DELETE 59 to 61 ms; RENAME 70 ms; CHANGE DIR 11 to 15 ms; GET PATH 1.2 to 1.7 ms.
 
-### 2026-11-01, image write-back timing (hardware session; `experiments/iec-stall/writeback.py`)
+### 2026-11-01, image write-back timing (hardware session; `tools/hw/writeback.py`)
 
 Setup: `build/breadbin.d64` put on `/Temp/wb.d64` by FTP, mounted read/write (`mode=readwrite`, by path) on drive A (bus 9), drive reset, then from BASIC `OPEN 15,9,15`, `OPEN 2,9,2,"#"`, a 15-byte marker printed into the buffer and `U2:2 0 1 1` (the drive answered `00, OK,00,00` by JiffyDOS `@`). The image file was then fetched by FTP every second and compared at track 1 sector 1. **The block did not appear in the file**: not within 45 s of the U2, not after closing channels 2 and 15, and not within 30 s after unmounting the image (`drives/a:remove`). So with this path (REST mount of a Temp file as read/write, FTP read-back) no write-back to the file was observed at any point, including the unmount. The cause is not established: the writes may stay in the emulated drive's memory image, the flush may need a menu action or a drive power cycle, or `/Temp` (the RAM disk) is handled differently; not tested: a file on the SD card, the `unlinked` mode's documented behaviour next to it, `drives/a:reset` after the write, a longer wait. For UCI v1 (image write-back) the safe reading is that nothing guarantees an emulated drive's changes reach the file; do not depend on it.
 
 
-### 2026-11-01, UCI v1 in the real kernel, first run on the Ultimate (hardware session; `experiments/iec-stall/ucirun.sh`)
+### 2026-11-01, UCI v1 in the real kernel, first run on the Ultimate (hardware session; `tools/hw/ucirun.sh`)
 
 Main at the UCI v1 merge, `build/breadbin.d64` in the emulated drive A (bus 9, "DMA Load Mimics ID" set to 9 for the run and restored to 8), DMA boot, login as root, shell commands typed by DMA. **It works the first time**: `mkdir /u`, `mount uci /u` (listed as `uci on /u (uci)`), `ls /u` (`SD Flash Temp`), `ls /u/Temp` (about 50 entries, wrapped at the screen width, one name cut with `?`), `cat /u/Temp/hello.txt` (`hello from the host`). Read and write round trip: a 40,000-byte pattern file copied from the host with `cp` to the RAM disk stops at the c64fs file size limit (`cp: file too large`, 35,840 bytes kept), copied back with `cp /tmp/p /u/Temp/pat2.bin`: the 35,840 bytes on the Ultimate are **byte-identical to the first 35,840 bytes of the original** (`cmp`, checked on the host over FTP), so UCI reads and writes of 70 packets deliver the right content (this settles the content half of bench check (a)). `mkdir`, `cp` into the new directory, `rmdir` of the non-empty directory (`directory not empty`, the firmware's answer is mapped), `rm`, `rmdir` and a final `ls` (`no such file or directory`) all behaved as they should. Not run: `Temp\..` (the kernel refuses backslashes anyway), directory commands next to an open file, timing of `cp` from the shell, `wc -c` (the `wc` here takes no `-c`).
 
@@ -400,11 +400,11 @@ The user swapped the drive's DOS ROM from the OEM part back to the JiffyDOS chip
 
 JiffyDOS C64 and 1541-II ROMs under VICE: Boot + Drives on the CBM-DOS-module tree 30 tests OK; Boot, Drives, Pool, Modules, Persistence on `d991b1a` (exec, `cbm.km`, `uci.km` together) **34 tests OK, 1,662 s**. On the real Ultimate (`ucirun.sh`, emulated drive A on bus 9): `ps` after login shows init, sh, ps; the shell keeps working after `exec /bin/ps` (a child, by design); `mount uci /u` loads the module (`mod ls`: 10 pages, `free` 6 to 9 K used), `ls /u` and `cat` work, `umount /u` frees it (`mod ls` empty, 6 K); with the Command Interface disabled (and restored afterwards) `mount uci /u` answers "no such device or no disk" and nothing is loaded. Not run: the hardware list (the physical drive collides with drive A on bus 8), `Cache` and `REU` classes with JiffyDOS.
 
-### 2026-11-02, the Keymaster nibbler on the real drives: it works (hardware session; `experiments/iec-stall/nibsetup.sh`, `nibtest.py`)
+### 2026-11-02, the Keymaster nibbler on the real drives: it works (hardware session; `tools/hw/nibsetup.sh`, `nibtest.py`)
 
 Setup: stock KERNAL, Software IEC off, the emulated drive A at bus 8 with `XCOPY.D64` (read-only), the physical 1541 with a scratch disk, both off, then the nibbler's "change device #" dialog: it renumbers the drive that is switched on first to #9 (the physical 1541, powered on by hand when the prompt "turn on drive to be #9" appeared; the nibbler writes the new number into the drive), then "turn on drive to be #8" (drive A powered on through the REST API), then the copy from #8 to #9 (menu `c`, Return). Observed by the user at the machine: the heads moved at speed, the write activity was fast, the program reported "copy complete" with no error after about 2 to 3 minutes (the 49 s seen under VICE was therefore not the real figure). Checks afterwards: `LOAD"$",9` listed `"x - copy / fatum"  13 prg, 651 blocks free` from the physical drive, and `LOAD"*",9` of that file put exactly the 3,131 bytes of XCOPY's program into memory: **byte-identical to the file in the original image** (13 data blocks, plus the directory and BAM). Not a whole-disk compare (only those blocks were read back), and the disk copied was a standard CBM DOS disk, not our c64fs image, which would additionally prove that nothing depends on the BAM; the whole-disk read-back of the physical drive against the image (a reader, like `mcdup` in reverse) is the missing check. The device number the nibbler wrote lives in the drive's RAM, so a power cycle brings the physical drive back to 8. Config restored afterwards (JiffyDOS KERNAL, Software IEC on, drive A back at bus 9, with `XCOPY.D64` still mounted in it).
 
-### 2026-11-02, the nibbler with no hands: renumber the hardware drive in software (hardware session; `experiments/iec-stall/nibcopy.py`)
+### 2026-11-02, the nibbler with no hands: renumber the hardware drive in software (hardware session; `tools/hw/nibcopy.py`)
 
 The first nibbler run needed the user to power the physical drive off and on for the nibbler's "change device #" dialog. It is not needed: the 1541 keeps its device number in RAM, so with the emulated drive A switched off (`drives/a:off`) the physical drive (wired as 8) is renumbered by a memory write over the command channel, `M-W` to $0077 with the listen address $29 (device 9) and to $0078 with the talk address $49 (`open15,8,15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73)`), then drive A is given bus ID 8, the image and power, and the nibbler's default copy (8 to 9) is run. Afterwards `UI` sent to device 9 resets the drive, which reads its switches again and is back at 8; no power cycle. Two traps found on the way: **`runners:run_prg` and `runners:load_prg` both reset the machine, and the reset line takes the renumbered drive back to 8** (the nibbler then says "device not present - drive #9"), so the program is put into memory by DMA (`$0801`, the BASIC pointers at $2D, $2F, $31 and $AE set to the end) and started with `RUN` from the key buffer; and the screen test for "copy complete" must look at row 19 (the copying line is row 16, "press any key" row 22). Run under `tools/with-lock -r ultimate` on the stock KERNAL host with Software IEC off (`nibsetup.sh up IMAGE`, `down` afterwards).
 
@@ -436,7 +436,7 @@ Wall-clock as reported by `unittest` for the whole run, so setup (boot, mount, l
 
 ### 2026-11-02, tip `cac322d` on the physical 1541 (hardware owner, Agent A; first run of the new owner's session)
 
-Ultimate firmware 1.1.0; physical 1541 powered on by hand (device 8), its disk the usual media (the user confirmed it may be overwritten). Scripts were scratch-only (not in the repository): `image_physical.sh` (stock KERNAL, Software IEC off, then `experiments/iec-stall/nibcopy.py`, then `nibsetup.sh down` on exit) and `physboot.sh` (the same configuration, then `plainboot.py build/breadbin.prg`, then restore on exit). Both under `tools/with-lock -r ultimate`.
+Ultimate firmware 1.1.0; physical 1541 powered on by hand (device 8), its disk the usual media (the user confirmed it may be overwritten). Scripts were scratch-only (not in the repository): `image_physical.sh` (stock KERNAL, Software IEC off, then `tools/hw/nibcopy.py`, then `nibsetup.sh down` on exit) and `physboot.sh` (the same configuration, then `plainboot.py build/breadbin.prg`, then restore on exit). Both under `tools/with-lock -r ultimate`.
 
 - **Imaging:** `nibcopy.py build/breadbin.d64` with the nibbler from the Ultimate's scratch: "copy complete" after **50 s**; the physical drive renumbered to 9 in software and back to 8 (its `UI` reset); `LOAD"$",8` lists `"breadbin" prg 59`, `0 blocks free`. Not checked: a sector-by-sector compare of the disk against the image.
 - **Boot from the physical 1541:** `plainboot.py`, stock KERNAL, Software IEC off, root on device 8: **login after 32 s**, one boot. One boot proves little; the series is still to run.
@@ -489,7 +489,7 @@ Drive power-cycled by the user (device 8 fresh). Stock KERNAL, Software IEC off,
 
 Nibbler copy (`nibcopy.py` with the Keymaster PRG fetched from the Ultimate's SD card over FTP, read-only): "copy complete" after **50 s**; the physical drive renumbered to 9 and back to 8 in software; `LOAD"$",8` lists `"breadbin" prg 59`, `0 blocks free`. One boot of that disk afterwards (`plainboot.py`, stock KERNAL, Software IEC off): **login after 22 s**. Configuration restored by trap (JiffyDOS KERNAL, Software IEC on). Not run: the whole-disk compare (the read-only reader is the next item).
 
-### 2026-11-02, UCI directory commands and READ DIR, measured (Agent A; `experiments/iec-stall/uci.py dirs` and `readdir`, Ultimate firmware 1.1.0, Command Interface on)
+### 2026-11-02, UCI directory commands and READ DIR, measured (Agent A; `tools/hw/uci.py dirs` and `readdir`, Ultimate firmware 1.1.0, Command Interface on)
 
 Answers Q2, Q4 and Q5 of `docs/design/next/uci-v1.md` section 9. All ran under `tools/with-lock -r ultimate`; the groups create and remove only `/Temp/bdir` and `/Temp/bdir/sub` on the Ultimate's RAM disk.
 
@@ -500,7 +500,7 @@ Answers Q2, Q4 and Q5 of `docs/design/next/uci-v1.md` section 9. All ran under `
 
 Not run: the module's own `ls` on the Ultimate after these (the bench does not run the module), a directory listing longer than one packet, `DELETE` on a directory that is open.
 
-### 2026-11-02, UCI LOAD REU at the end of a 2 MB REU, Q7 (Agent A; `experiments/iec-stall/uci.py write reuend`)
+### 2026-11-02, UCI LOAD REU at the end of a 2 MB REU, Q7 (Agent A; `tools/hw/uci.py write reuend`)
 
 - `LOAD REU` of 32 KB at `$1F8000` (ends exactly at 2 MB): `00,OK`, 32,768 bytes, 6.3 ms.
 - `LOAD REU` of 256 bytes at `$1FFF00` (ends at 2 MB): `00,OK`, 256 bytes, 3.6 ms.
@@ -511,15 +511,15 @@ Consequence for a fast path: the caller must bound `REU address + length` itself
 
 ### 2026-11-02, disksum: first run of the read-only whole-disk compare STALLED before the first sector (Agent A)
 
-Setup: `experiments/iec-stall/disksum/disksum.py build/breadbin.d64` on the physical 1541 (device 8, fresh power cycle earlier, image written 2026-11-02): stock KERNAL, Software IEC off, reader loaded at `$C000` and started with `SYS 49152`. Under `tools/with-lock -r ultimate`. Polls (1-byte reads every 30 s): `sectors 0/683`, state `00`, for 150 s; the watch stopped the run at 180 s (no change in the count for 150 s), state reported as stalled, and the configuration was restored by the trap (JiffyDOS KERNAL, Software IEC on). `ERRCH` stayed zero, so **no status byte from the drive came back** for the first `U1:2 0 01 00`, or the reader never got past the command. Not known: whether the code started (not read back), where it stopped. Not retried, per the stop rule.
+Setup: `experiments/io-stall-2026/disksum/disksum.py build/breadbin.d64` on the physical 1541 (device 8, fresh power cycle earlier, image written 2026-11-02): stock KERNAL, Software IEC off, reader loaded at `$C000` and started with `SYS 49152`. Under `tools/with-lock -r ultimate`. Polls (1-byte reads every 30 s): `sectors 0/683`, state `00`, for 150 s; the watch stopped the run at 180 s (no change in the count for 150 s), state reported as stalled, and the configuration was restored by the trap (JiffyDOS KERNAL, Software IEC on). `ERRCH` stayed zero, so **no status byte from the drive came back** for the first `U1:2 0 01 00`, or the reader never got past the command. Not known: whether the code started (not read back), where it stopped. Not retried, per the stop rule.
 
-Host-only tests of the checksum definition, the d64 layout and the comparer: 8 of 8 OK (`python3 -m unittest experiments/iec-stall/disksum/test_disksum.py`). The 6502 code is 414 bytes, assembled with ca65, never run before this.
+Host-only tests of the checksum definition, the d64 layout and the comparer: 8 of 8 OK (`python3 -m unittest experiments/io-stall-2026/disksum/test_disksum.py`). The 6502 code is 414 bytes, assembled with ca65, never run before this.
 
 Next, before any second run: read back `$C000` and `$F7/$F8` after a stall (diagnose without retrying), and try one `U1` by hand from BASIC on the same drive, which separates a reader bug from a drive that does not answer channel 15.
 
 ### 2026-11-02, disksum reader: four stalls, what was ruled out, what was not (Agent A; read this before repeating)
 
-Reader `experiments/iec-stall/disksum/disksum.s` (builds 414 to 467 bytes), run with `disksum.py` on the physical 1541 (device 8), stock KERNAL, Software IEC off. Every run stopped the same way: `state 00`, sector count 0/683, no status byte from the drive, stopped by the 180 s watch, configuration restored.
+Reader `experiments/io-stall-2026/disksum/disksum.s` (builds 414 to 467 bytes), run with `disksum.py` on the physical 1541 (device 8), stock KERNAL, Software IEC off. Every run stopped the same way: `state 00`, sector count 0/683, no status byte from the drive, stopped by the 180 s watch, configuration restored.
 
 Stalls: (1) reader 3a04045, polled every 30 s; (2) reader 3a04045, control mode (one read at 180 s); (3) reader 96beb75 (state moved out of zero page), dump at 180 s; (4) reader 597cc3c (no leading zero in the track and sector), watch at 180 s.
 
@@ -539,7 +539,7 @@ Next time: check the hand path first (UI, then a directory load, then a hand U1 
 
 ### 2026-11-02, correction to the UCI directory entry above (Agent A, follow-up)
 
-The entry above says "READ DIR returns the whole listing of the current directory in one packet". That is wrong as stated. The bench's `resp` count is the total of **every Data More chunk of one command** (`experiments/iec-stall/uci.s`, `finish` loops on `$30` and `rlen` accumulates across chunks). The 14 and 85 bytes are therefore whole responses, built from several chunks; the chunk boundaries were not recorded.
+The entry above says "READ DIR returns the whole listing of the current directory in one packet". That is wrong as stated. The bench's `resp` count is the total of **every Data More chunk of one command** (`tools/hw/uci.s`, `finish` loops on `$30` and `rlen` accumulates across chunks). The 14 and 85 bytes are therefore whole responses, built from several chunks; the chunk boundaries were not recorded.
 
 What stands:
 - **OPEN DIR ignores its path argument** and lists the current directory (`OPEN DIR /Temp` with the current directory at `/` returned the root). The module changes directory first, so this does not affect it.
@@ -593,7 +593,7 @@ Not measured: the drive's or UCI's status after an ABORT, and an ABORT on an ope
 - Caveat: the READ asked for 8 bytes and returned 6, and `FILE STAT` answered `82,FILE NOT FOUND` for both files (already known to fail on just-written files), so neither the 8-byte content nor the STAT result is trusted. The short read may be the bench's write length, not the firmware; not checked.
 - Not measured: disk full (skipped on the owner's instruction).
 
-### 2026-11-02, Q6: write-back of a drive-written image, drive B on bus 10 (Agent A; `experiments/iec-stall/writeback_b.py`)
+### 2026-11-02, Q6: write-back of a drive-written image, drive B on bus 10 (Agent A; `tools/hw/writeback_b.py`)
 
 Scratch copy of `build/breadbin.d64` at `/Temp/bqwb/wb.d64`. Drive B: bus set to 10 while disabled, enabled, mounted read/write, machine reset. From BASIC on device 10: `open2,10,2,"#"`, a 15-byte probe ("WRITEBACK-PROBE") into the buffer, `u2:2 0 1 1`.
 
@@ -699,7 +699,7 @@ Not run: `tests.test_system` on the Ultimate for the UCI classes; the physical-d
 
 ### 2026-11-06, physical-disk checksum read-back: STALLED, closed by the owner as-is (hardware lane)
 
-`experiments/iec-stall/disksum/disksum.py build/breadbin.d64` (image main 4ec614f, sha256 `bf504d94…`, the image written earlier), physical 1541 on bus 8, under `tools/with-lock -r ultimate`. The reader stopped at sector 0 of 683 with no progress for 180 s; the tool reported `STALLED`, restored the config (JiffyDOS KERNAL, Software IEC on) and exited 1. No sector was compared, so there is no checksum verdict. Not retried.
+`experiments/io-stall-2026/disksum/disksum.py build/breadbin.d64` (image main 4ec614f, sha256 `bf504d94…`, the image written earlier), physical 1541 on bus 8, under `tools/with-lock -r ultimate`. The reader stopped at sector 0 of 683 with no progress for 180 s; the tool reported `STALLED`, restored the config (JiffyDOS KERNAL, Software IEC on) and exited 1. No sector was compared, so there is no checksum verdict. Not retried.
 
 The owner accepted the write as-is and closed the item: the write exited 0 and the disk lists the PRG, so the disk is not known to be broken. The stall is the known physical root-stall path (see the entries on the root-mount stall above).
 
@@ -728,7 +728,7 @@ Setup: drive A as device 8 (the physical 1541 renumbered to 9, off the bus), dri
 
 ## Physical 1541 RAM map with the kernel's `#` channel (2026-11-18)
 
-`experiments/iec-stall/drvdump.sh` (read-only, `M-R`, stock-KERNAL host): snapshots of drive RAM `$0000-$07FF` idle, after `OPEN 2,8,2,"#"`, and after `U1:2 0 18 0`, plus the ROM `$C000-$FFFF` (vectors NMI `$FF01`, reset `$EAA0`, IRQ `$FE67`; it carries the stock "BLOCKS FREE." text, no readable "JIFFY" string).
+`tools/hw/drvdump.sh` (read-only, `M-R`, stock-KERNAL host): snapshots of drive RAM `$0000-$07FF` idle, after `OPEN 2,8,2,"#"`, and after `U1:2 0 18 0`, plus the ROM `$C000-$FFFF` (vectors NMI `$FF01`, reset `$EAA0`, IRQ `$FE67`; it carries the stock "BLOCKS FREE." text, no readable "JIFFY" string).
 
 - Buffers `$0300-$06FF` are all zero before use. The `#` channel (secondary 2, channel 0: `$022D` = `$40`, `$A7` = 3) gets **buffer 3, `$0600`**; `U1` fills that page. Opening it also makes the DOS read the BAM into buffer 4 (`$0700`). Buffers 0-2 (`$0300-$05FF`, 768 bytes) were unallocated.
 - So the free, reservable drive RAM is buffers 0-2 with `#0`..`#2`, less whatever the drive-side loader takes (`docs/design/fast-io.md`): 256-768 bytes, reached only by `M-W`/`M-R` (a transfer costs the same as a block, saving only the seek). Not worth building without a concrete candidate.
@@ -752,7 +752,7 @@ Setup as read from `/v1/drives` after the fact: Drive A = device **9** (emulated
   - **Not seen again.** Every later boot of 241cf0b reached login: the 2 boots of step 2, 5 boots interleaved with ef69485 (A A A B A B A, all OK), then 15 interleaved with `main` 0c060a4 (A M A M ..., 30 of 30 OK). That is 22 of 23 for 241cf0b and 15 of 15 for `main`.
   - One failure cannot tell the branch from the background. It stays open; if it recurs, a panic that prints the error code is the next step.
   - Step 2: 11 tests OK, 342 s.
-  - The build was put on the owner's disposable floppy with the nibbler (`experiments/iec-stall/nibcopy.py`; the directory shows `breadbin`; config restored by `nibsetup.sh down`).
+  - The build was put on the owner's disposable floppy with the nibbler (`tools/hw/nibcopy.py`; the directory shows `breadbin`; config restored by `nibsetup.sh down`).
   - Steps 3-5 with `BREADBIN_ULTIMATE_BUS=8` (boot from the physical 1541): boot to login in 51 s, then `echo` and `mount 9 /mnt` (drive A, `ls /mnt/bin`). `format 9 c64fs scratch` ran on drive A (an unlinked copy; `format` refuses 8), then `mkdir`, `cp` and `cat` read back from the new volume.
   - S1 checks: `pwd` after `cd /bin`, and after `cd /etc` with two `sleep &` children alive; `ls ../bin/sleep` from `/etc`; `ps` shows `init`, `sh`, two `sleep` and `ps` by name before and after the format. 9 of 9 OK.
 

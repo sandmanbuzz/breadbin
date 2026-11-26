@@ -323,7 +323,7 @@ All go to a fix agent on fix/io-release. The release waits for that, the rerun a
 
 ## 2026-11-10 evening: session 3 (hardware, unattended, 16:2x-17:55)
 
-Plan `plans/session3.plan`, pre-registered in `docs/design/io-trial-protocol.md` ("Session 3") before any trial; harness 9914ed7 after three hater rounds; same kit, disk and drive (warm since 07:09, no power cycle) as session 2. Results in `experiments/iec-stall/results/session3/`. The config read back as at the start (Kernal ROM JiffyDOS-C64.bin) after every block.
+Plan `plans/session3.plan`, pre-registered in `docs/design/io-trial-protocol.md` ("Session 3") before any trial; harness 9914ed7 after three hater rounds; same kit, disk and drive (warm since 07:09, no power cycle) as session 2. Results in `experiments/io-stall-2026/results/session3/`. The config read back as at the start (Kernal ROM JiffyDOS-C64.bin) after every block.
 
 | Block | Arm | Treatment | Result | Prediction |
 |---|---|---|---|---|
@@ -344,7 +344,7 @@ Reading:
 
 ## 2026-11-10 night: session 4 (hardware, unattended, 20:46-21:12)
 
-Plan `plans/session4.plan` (`1 KL 8`), pre-registered with its decision rule in `docs/design/io-trial-protocol.md` ("Session 4") before any trial; harness afeede5; same kit, disk and drive as sessions 2 and 3 (warm since 07:09, no power cycle). Results in `experiments/iec-stall/results/session4/block1.tsv`. The config read back as at the start (Kernal ROM JiffyDOS-C64.bin) and again after the restore.
+Plan `plans/session4.plan` (`1 KL 8`), pre-registered with its decision rule in `docs/design/io-trial-protocol.md` ("Session 4") before any trial; harness afeede5; same kit, disk and drive as sessions 2 and 3 (warm since 07:09, no power cycle). Results in `experiments/io-stall-2026/results/session4/block1.tsv`. The config read back as at the start (Kernal ROM JiffyDOS-C64.bin) and again after the restore.
 
 | Arm | Treatment | Result |
 |---|---|---|

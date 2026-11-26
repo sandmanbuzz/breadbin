@@ -1,4 +1,4 @@
-"""Session 5 workloads under VICE (experiments/iec-stall/session5.py): arm W's BASIC program on the stock
+"""Session 5 workloads under VICE (tools/hw/session5.py): arm W's BASIC program on the stock
 KERNAL against an emulated 1541 with a blank disk (and its refusal on a Breadbin disk), and arm B's `wv`
 plus arm R's `cksum` and `ls /bin` under the release kernel.
 
@@ -24,7 +24,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-sys.path.insert(0, os.path.join(ROOT, "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(ROOT, "tools", "hw"))
 import session5  # noqa: E402
 import vicetest  # noqa: E402
 from vicetest import Vice  # noqa: E402

@@ -1,4 +1,4 @@
-"""VICE proof for experiments/iec-stall/haltprobe.s (not discovered by the suite: no test_ prefix).
+"""VICE proof for tools/hw/haltprobe.s (not discovered by the suite: no test_ prefix).
 
     tools/ci/run.sh test-only T="tests.haltprobe_vice"
 
@@ -17,7 +17,7 @@ import unittest
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(root, "tools"))
-sys.path.insert(0, os.path.join(root, "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(root, "tools", "hw"))
 import haltprobe as hp  # noqa: E402
 import vicetest  # noqa: E402
 

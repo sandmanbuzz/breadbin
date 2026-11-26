@@ -1,4 +1,4 @@
-"""Host tests for experiments/iec-stall/haltprobe.py against the fake Ultimate.
+"""Host tests for tools/hw/haltprobe.py against the fake Ultimate.
 
 The fake is a byte array, not a C64: a stand-in thread plays the probe's part of the contract (RUNNING
 once SYS is typed, CLEAR, STOP -> DONE, counts in the results block). What this cannot show: that the
@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "hw"))
 import fake_ultimate  # noqa: E402
 import haltprobe as hp  # noqa: E402
 from ultimate import Ultimate  # noqa: E402
