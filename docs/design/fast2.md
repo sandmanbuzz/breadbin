@@ -188,7 +188,7 @@ With the screen on, every zone saves one revolution a track over the CLK/DATA li
 
 Getting the send to about 70 cycles a byte (−2.0 ms, 18.3 ms) should bring zones 1 and 2 to 3 revolutions with the screen on, sprites allowed. Zone 3 would fit blanked at 70 but sits on the edge with the screen on (bad lines bring 18.3 to about 19.4 ms), so it wants less than 70 or a different read order.
 
-**How firm these are.** Each cell is one run. Revolutions are measured from the start, so they include a random wait of up to one sector for the first header. Differences of a tenth of a revolution (2.99 against 3.13) are noise; the one-revolution steps are not.
+**How firm these are.** Each cell is one run. Revolutions are measured from the start, so they include a random wait of up to one sector for the first header. Differences of a tenth of a revolution (2.99 against 3.13) are noise; the one-revolution steps are not. A second run on a6f7476 (the checksum gap at 30) reproduced every cell within that noise; on track 19, screen on and on + sprites swapped (3.94 and 4.13). `Srv2` in the same run: 3.99 to 5.16 screen on.
 
 The levers on the host:
 - Have `rd` emit wire-order bytes, so the host needs no `U` lookup (−6 a byte).
