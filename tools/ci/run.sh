@@ -91,7 +91,12 @@ if [ -n "$jiffy" ]; then
     for f in JiffyDOS-C64.bin JiffyDOS_1541-II.bin; do
         [ -f "$jiffy/$f" ] || { echo "run.sh: $jiffy/$f not found" >&2; exit 2; }
     done
-    viceargs="-kernal /jiffy/JiffyDOS-C64.bin -dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs"
+    case "${BREADBIN_CI_JIFFY_PARTS:-both}" in
+        both)   viceargs="-kernal /jiffy/JiffyDOS-C64.bin -dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs" ;;
+        kernel) viceargs="-kernal /jiffy/JiffyDOS-C64.bin $viceargs" ;;
+        drive)  viceargs="-dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs" ;;
+        *) echo "run.sh: BREADBIN_CI_JIFFY_PARTS must be both, kernel or drive" >&2; exit 2 ;;
+    esac
 fi
 # A run that starts VICE takes its own slot (tools/with-lock: up to 12 at once,
 # BREADBIN_VICE_SLOTS; a work unit takes at most six); BREADBIN_CI_EXCLUSIVE=1 takes them all, for runs whose wall-clock
@@ -116,6 +121,7 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_VICE_PRINT_ARGS:-}" ] && set -- -e "BREADBIN_VICE_PRINT_ARGS=$BREADBIN_VICE_PRINT_ARGS" "$@"
 [ -n "${BREADBIN_JIFFY_BENCH:-}" ] && set -- -e "BREADBIN_JIFFY_BENCH=$BREADBIN_JIFFY_BENCH" "$@"
 [ -n "${BREADBIN_FAST_BENCH:-}" ] && set -- -e "BREADBIN_FAST_BENCH=$BREADBIN_FAST_BENCH" "$@"
+[ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.
 rev=${BUILDREV:-$(make -s -C "$repo" --no-print-directory print-buildrev 2>/dev/null || echo unknown)}

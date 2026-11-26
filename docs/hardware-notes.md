@@ -799,3 +799,15 @@ Not a hardware finding: the runs are in the container under VICE. Recorded here 
 - Same-ID gap: a disk-ID check (`$0209` at capture, `d_cap`) catches a different disk only when the IDs differ. Most CBM disks share an ID, so a same-ID swap is still missed. Comparing the track 18 ID pair needs a 6-byte header read in `d_cap` (today 5), which changes every capture.
 - Serve-time check, not done: validating a hold on every hit needs a header read on the hit, up to a revolution (about 200 ms at 300 rpm). That would cost more than a mode-2 hit saves, so it is not added without measurement.
 - Commits: 59ef85f, fe0e102, 07f705e, then the revert of the `ft_inval` flag after the hater review (see its message).
+
+## 2026-11-25: fast.km per-block timing on the Ultimate (fw 1.2.1), JiffyDOS drive A withdrawn
+
+Reported by the firmware session (another Claude session, Ultimate under the `ultimate` lock). Recorded here as the state of the evidence, not as a lane fact.
+
+- **Stock 1541 ROM on drive A, `fast`:** a block cycle (LISTEN ATN-fall to the next) has a steady median of 114 ms, 113 to 115 ms over 22 cycles. Within one cycle, six to seven long `$DD00` bursts (14 to 17 ms each) carry the data, with 1.7 ms gaps; the command and tail take about 9 ms. Consistent with one block per LISTEN.
+- **JiffyDOS 1541-II ROM on drive A, `fast`: no per-block figure is established.** The first reading ("about 3 times slower per block", median 347 ms) is **withdrawn**. The offline classification shows each LISTEN-to-LISTEN span has 9 to 45 long bursts, not the 6 to 8 a block needs, so the spans are not one block each. Whether they are fallbacks, multi-block requests or something else is not known. The counters (`ft_ng`, `ft_nf`, drive state) have not been read: the read timed out during a `$DD00` DMA read, and the module's load page was not on screen. Per the closed IEC-stall investigation, counter reads belong between runs with the bus idle.
+- **What the trace does show:** on the JiffyDOS ROM the host makes more, shorter `$DD00` accesses per byte (about 42 µs against 66 µs), and bursts average about 16 ms against stock's 14 to 17 ms. Not a per-block result.
+- **Config used:** `Drive A Settings / ROM for 1541 mode`, currently `JiffyDOS_1541-II.bin`; stock is `1541.rom`. Changing it resets the drive under a running OS, so Breadbin is rebooted afterwards. The config was restored to the JiffyDOS baseline after the run, and the debug stream was set back to 6510 Only.
+- **Hazard noted:** a memory read that times out on `$DD00` during a run is the DMA hazard, not a bus fault to work around. Do not read memory while a transfer is in flight.
+
+**Open:** the counters between runs (ft_nf: fallbacks on the JiffyDOS run, the question that decides whether the slow spans are fallbacks); the drive-side program counter during a burst (whether the JiffyDOS ROM's attention handler runs inside the fast blob's sends); and the VICE result (JiffyDOS drive faster under `fast`) against the hardware result, which is unresolved.

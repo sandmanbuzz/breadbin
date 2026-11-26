@@ -499,6 +499,48 @@ Run: `tests.test_fast` (634 blocks carried, 0 fallen back, copies exact after `c
 
 **Open, not blocking.** A hardware run of a live hot mount on the Ultimate (2026-11-24, another session, with fast.km) did not hang, but its i/o errors were not separated from typing errors, so no conclusion is drawn from it. `docs/hardware-notes.md` records this.
 
+### 18.17 Lanes: which path wins, by host and drive (VICE matrix, 2026-11-25; hardware open)
+
+**Method.** `tests/test_fast_matrix.py`, run by `tools/ci/run.sh test-only` in a container under VICE with warp, emulated seconds from the cycle counter. Three operations on the same disk: `wc /bin/as`, `cp /bin/basic /home/mx`, `wc /home/mx`. "Host" is the kernel build: a `JIFFY=1` kernel probes each drive and speaks JiffyDOS bytes to a drive that answers; a `JIFFY=0` kernel has no JiffyDOS byte code. "Drive" is the ROM in drive 8: stock 1541 or JiffyDOS 1541-II (`BREADBIN_CI_JIFFY_PARTS` selects kernel, drive, or both). `fast` engaged in every `fast` cell (state 1, 0 fallbacks, 277 blocks carried).
+
+| Host | Drive | Mode | Runs | wc /bin/as | cp /bin/basic | wc /home/mx |
+|---|---|---|---|---|---|---|
+| `JIFFY=0` | stock | plain | 3 | 66.1 | 256.6 | 57.9 |
+| `JIFFY=1` | stock | plain | 1 | 66.1 | 260.1 | 58.0 |
+| `JIFFY=1` | stock | fast | 1 | 46.7 | 170.8 | 41.1 |
+| `JIFFY=1` (JD kernel) | stock | fast | 3 | 43.1 | 169.0 | 39.6 |
+| `JIFFY=0` | JiffyDOS | plain | 3 | 60.6 | 220.9 | 52.0 |
+| `JIFFY=1` | JiffyDOS | fast | 3 | 39.1 | 134.4 | 36.0 |
+| `JIFFY=1` | JiffyDOS | plain | 1 | 41.6 | 133.0 | 38.2 |
+| `JIFFY=1` | JiffyDOS | fast | 1 | 39.5 | 137.3 | 37.3 |
+
+Figures are emulated seconds, rounded to 0.1. The runs within a cell agree to about 1 s on the reads and a few seconds on the copy, so single-run differences under about 5% are not resolved. The drive-side claims below rest on the three-run rows; the single-run rows are only checks.
+
+**What the bus carries under `fast`.** Two legs, with different protocols. The command (`M-E`, 15 bytes) goes out through `io_txd`, which uses the JiffyDOS byte send when the probe answered, and the standard send otherwise. The data leg (256 bytes and a checksum) is received by `iec_in_byte` in the JiffyDOS receive (`jif_rx`), because `fast` sets `io_jif` to the JiffyDOS setting for that window; the drive blob sends with its own bit timing, matched to that receive. So with a stock drive, `fast` runs the JiffyDOS byte protocol on the data leg, from our own drive code. It does not install JiffyDOS code or replace any drive ROM routine. Whether the probe answered changes only the command leg.
+
+**What the table shows (VICE).**
+- **Stock drive: `fast` is 1.4 to 1.5 times faster** than plain on all three operations (46.7 vs 66.1 on the first read; 170.8 vs 260.1 on the copy). This is the only lane where `fast` is a large gain.
+- **JiffyDOS drive: the drive ROM is faster with or without `fast`.** Plain: 8% on the reads and 14% on the copy (`JIFFY=0` host, both rows of three). With `fast`: 16% on the reads and 21% on the copy (stock host). The JiffyDOS host by itself, with a stock drive, changes the copy by essentially nothing (169 vs 171).
+- **JiffyDOS drive with `fast` is within noise of JiffyDOS drive plain** (39.5 vs 41.6 on the first read, 137.3 vs 133.0 on the copy, one run each). `fast` neither helps nor hurts there, in this emulator.
+- The command-leg explanation (JiffyDOS bytes for the 15-byte `M-E` command, as the source of the drive-side gain) is **not supported**: the `JIFFY=0` host with a JiffyDOS drive shows the drive-side gain with no JiffyDOS host bytes at all.
+- The copy is read plus write. Whether the drive ROM's gain on the copy comes from the write job (the drive's own encoder) is **plausible but not measured**. The write-only split has not been run.
+
+**Hardware (Ultimate, fw 1.2.1, another session, 2026-11-25).** Stock drive A with `fast`: 113 to 115 ms per block, steady over 22 cycles. The JiffyDOS-ROM run on the same hardware could not be classified into blocks from the trace, and its "3 times slower" figure was withdrawn; the fast module's counters have not been read. **So no hardware number for the JiffyDOS drive is established.** The VICE JiffyDOS result is not confirmed on hardware, and no lane that depends on it is claimed on hardware.
+
+**Statement status.** The tentative conclusions, each with the evidence behind it:
+- *A JiffyDOS drive is better in all cases.* Supported in VICE for `fast` and for plain with a `JIFFY=0` host. Not established on hardware. Physical 1541 not measured in the matrix. **Open.**
+- *With a JiffyDOS host, nothing beats a JiffyDOS drive; JiffyDOS-to-JiffyDOS is optimal.* Within noise, in VICE: JiffyDOS/JiffyDOS `fast` (137 copy) against stock-host/JiffyDOS-drive `fast` (134 copy). "Nothing beats" holds in this matrix, but "optimal" is not separated from the stock host. Physical and emulated drives not separated. **Partly supported.**
+- *With `JIFFY=0` an image should always use `fast`.* **Not available in the current code, and the reason is technical.** `fast`'s data leg receives through `iec_in_byte`, which takes the JiffyDOS receive (`jif_rx`) whenever `io_jif` says the session is JiffyDOS. `fast` sets that flag for its window (`src/mod/fast.s`, `ft_start`), so the host receive it depends on is the JiffyDOS one, on a stock drive. The kernel defines `jif_rx`, `jif_tx`, `io_txd` and `io_jif` only under `JIFDOS` (`src/kernel/iec.s`). A trial build with the `fast` exclusion removed fails to assemble: `Symbol 'io_txd' is undefined` (`fast.s:781`) and `Symbol 'io_jif' is undefined` (`fast.s:237`). The exclusion in `mk/modules.mk` is therefore not only convention. Two ways to lift it, each a design choice: keep the JiffyDOS receive in `JIFFY=0` kernels (kernel bytes, measure with `make size`), or give the module its own copy of the receive (module space, duplicated code). **Open: needs a decision.**
+- *A `JIFFY=1` host follows the fast path only with a JiffyDOS drive or `fast`.* Wording needs correcting: the probe decides the byte protocol for the command and the status (`io_jif`, `src/kernel/iec.s`); the `fast` data leg uses its own protocol whatever the probe said (`src/mod/fast.s:289`). Not a claim the matrix tests. **Restated.**
+- *`fast` is better in all cases where JiffyDOS-to-JiffyDOS cannot be established.* Supported in VICE with a stock drive (1.4 to 1.5 times). On hardware not measured against plain: the stock-drive hardware figure is only the 113 to 115 ms block time. **Supported in VICE; hardware open.**
+- *Stock sucks.* The slowest cell in each column of the table is stock-drive plain, on both host builds. On hardware, `fast` brings a stock drive to 113 to 115 ms per block; no plain hardware figure is recorded here.
+
+**Dragons, not yet run.**
+- The write-only split (copy minus the read of the same bytes), to show whether the drive ROM's copy gain is the write job.
+- The counters on hardware (`ft_ng`, `ft_nf`, drive state), read between runs with the bus idle.
+- A hardware plain-versus-`fast` pair on the stock drive.
+- The non-data operations (directory lookup, open) still go through the standard DOS jobs, so the JiffyDOS drive's read gain may partly come from those. Untested; the `fast` counters do not cover it.
+
 ## Novaterm 80-column font (src/mod/con80.font)
 
 808 bytes (101 glyphs), reordered by `tools/soft80_render.py` from `misc/font80.novaterm` in Novaterm 9.6's `novaterm-source.tgz` (zimmers.net, `pub/cbm/c64/comm/Novaterm/`); the input is not in the repo. Author: Nick Rossi (Novaterm's author). Evidence: the owner's assertion of 2026-11-20 that the author released the source free and that the C64OS author includes NovaText from it; the tarball has no licence text. Dating (owner, 2026-11-20): the release is undated, estimated around 2000 from secondhand records; the zip is stamped 2013-08-17, its members run 1995 to 2000-04-08, and the stripped build outputs share 2000-02-24 12:35, so the public release is on or shortly after 2000-02-24. `misc/font80.novaterm` is dated 1995-11-05. Credit and greetings to the Novaterm scene are in the module header (`src/mod/con80.s`).
