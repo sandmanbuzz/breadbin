@@ -1,5 +1,9 @@
 ; rd: read one sector with the GCR decoded on the fly, into the stack page.
 ;
+; Lab code: no timeouts. With the header absent, the wrong density (bits 5-6 of $1C00, left by seek.s)
+; or no byte-ready after the sync it waits forever; a reader for the kernel needs a sync or revolution
+; count. Entry: hdr poked (10 raw GCR bytes, reversed); `done` is the host's to clear before a run.
+;
 ; Drive memory while we own it (the DOS is gone; leave by reset):
 ;   $0100-$01FF  the output, by PHA: SP starts at 0, so byte i of the frame ($07, d0..d254) lands at
 ;                $0100 - i (mod 256): $07 at $0100, d0 at $01FF, d254 at $0101. SP is the loop counter.
@@ -15,11 +19,16 @@
 ; SEC before the loop, and the tables are biased (gen_tabs.RD_BIAS) so that both ADCs take 1 and give 1.
 ;
 ; Sync. Every byte waits on byte-ready (BVC), so the zone does not matter and drift (disk speed) costs
-; nothing. Cycles per segment, the BVC falling through: 12 17 23 23 20 = 95 (130 at 26 cycles a byte,
-; 126 at 3% fast), and no segment is longer than a byte, so lateness never builds up.
-; V is also the ALU's overflow flag. byte0's ADC never overflows, so it clears V in place of a CLV; byte3's
-; can, so a CLV follows it. Either ADC wipes a byte-ready that lands between its byte's BVC and itself:
-; each sits 8 cycles after its byte's read, a byte period before the next.
+; nothing. Cycles per segment with the BVC falling through, page crossings of the actual layout
+; included: 13, 17-19, 24, 23-24, 20-21, a group of 97-101 (130 at 26 cycles a byte, 126 at 3% fast).
+; With the BVC's detection delay a long segment can end a few cycles late; segments 4 and 0 win it back
+; within the group (model: 8 cycles of slack or more at zone 26, 3% fast).
+; V is also the ALU's overflow flag. byte0's ADC never overflows on valid GCR, so it clears V in place of
+; a CLV; byte3's can, so a CLV follows it. Either ADC wipes a byte-ready that lands between its byte's
+; BVC and itself: each sits 8 cycles after its byte's read, a byte period before the next.
+; Invalid GCR (a bad bit) is not detected: a wrong index can overflow byte0's ADC (V set, so the next BVC
+; falls through and the stream slips a byte) or leave the carry 0. The block still ends and `done` is
+; set; the caller must compare the XOR of the data with `ck` and take a mismatch as a read error.
 ;
 ; Illegal opcode: SBX imm ($CB), X = (A & X) - imm, flags as CMP.
 VIA2 = $1c00
@@ -30,6 +39,10 @@ PCR  = $1c0c
 
         .org $0200
 start:  sei
+        cld                     ; the ADCs are binary
+        lda $1c0b
+        ora #$01
+        sta $1c0b               ; ACR: port A latched at byte-ready (the DOS sets it too; we rely on it)
         lda VIA2
         ora #$04
         sta VIA2                ; motor on

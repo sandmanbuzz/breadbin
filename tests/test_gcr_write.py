@@ -169,8 +169,9 @@ class Write2(unittest.TestCase):
     """wr2.s, the on-the-fly encoder-writer, in every zone and on the extended tracks: one VICE, a
     42-track image; per track seek.s steps the head, cap.s finds a header (and leaves the drive at
     `jmp *` with interrupts off, so zero page and the stack page can be filled), gen.s builds the
-    tables on the drive (seek and cap have clobbered them: a decode-to-encode switch), wr2 writes, and
-    rd.s reads the sector back, decoded on the fly, with tables gen_rd.s builds (the switch back)."""
+    tables on the drive (seek and cap have clobbered them: a decode-to-encode switch), wr2 writes. rd.s reads
+    the sector before (the GCR VICE made from the image, as the DOS writes it) and after the write,
+    decoded on the fly, with tables gen_rd.s builds (the switch back) each time."""
     TRACKS = (17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41)
 
     def header_here(self, lab, cap):
@@ -200,7 +201,31 @@ class Write2(unittest.TestCase):
         jobs, hblk = gen_tabs.rd_gen()
         gen = gen[:glbl["upload"] - gorg]
         lab = Lab("wr2", tracks=42)
+        with open(lab.img, "rb") as f:
+            orig = f.read()
         wrote = []
+
+        def read(hdr, t, s_, data, what):
+            """rd's tables built on the drive by gen_rd, then rd reads the sector at hdr."""
+            lab.poke(grorg, grd)
+            lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
+            lab.poke(gen_tabs.RD_GEN_H, hblk)
+            self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
+            lab.poke(rorg, rd)
+            lab.poke(rlbl["hdr"], bytes(hdr)[::-1])
+            self.assertTrue(lab.run(rorg, rlbl["done"]), "rd did not finish on track %d" % t)
+            page = lab.peek(0x100, 0x1ff)
+            got = bytes(gen_tabs.rd_unperm(page[(0x100 - i) & 0xff]) for i in range(1, 256))
+            got += bytes([gen_tabs.rd_unperm(lab.peek(rlbl["d255"], rlbl["d255"])[0])])
+            ck = gen_tabs.rd_unperm(lab.peek(rlbl["ck"], rlbl["ck"])[0])
+            x = 0
+            for b in got:
+                x ^= b
+            print("read track %d sector %d %s: %s, checksum %s" % (t, s_, what, "matches" if got == data
+                  else "DIFFERS", "ok" if ck == x else "BAD"), file=sys.stderr)
+            self.assertEqual(got, data, "rd on track %d, %s" % (t, what))
+            self.assertEqual(page[0], gen_tabs.rd_perm(7), "block id")
+            self.assertEqual(ck, x, "checksum on track %d" % t)
         try:
             _, cur, _ = self.header_here(lab, cap)
             for tgt in self.TRACKS:
@@ -212,6 +237,8 @@ class Write2(unittest.TestCase):
                 hdr, t, s_ = self.header_here(lab, cap)
                 self.assertEqual(t, tgt, "seek landed on track %d" % t)
                 cur = t
+                off = d64_offset(t, s_)
+                read(hdr, t, s_, orig[off:off + 256], "as the image had it (DOS-format GCR)")
                 data = bytes((i * 37 + t) & 255 for i in range(256))
                 lab.poke(gorg, gen)               # the tables, built on the drive (seek and cap clobbered them)
                 self.assertTrue(lab.run(gorg, 0x0750), "gen did not finish")
@@ -220,25 +247,7 @@ class Write2(unittest.TestCase):
                     lab.poke(a, bs)
                 self.assertTrue(lab.run(org, lbl["done"]), "wr2 did not finish on track %d" % t)
                 print("wrote track %d sector %d (%d cycles/byte)" % (t, s_, cpb), file=sys.stderr)
-                lab.poke(grorg, grd)              # read it back: rd's tables built on the drive
-                lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
-                lab.poke(gen_tabs.RD_GEN_H, hblk)
-                self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
-                lab.poke(rorg, rd)                # then decoded on the fly
-                lab.poke(rlbl["hdr"], bytes(hdr)[::-1])
-                self.assertTrue(lab.run(rorg, rlbl["done"]), "rd did not finish on track %d" % t)
-                page = lab.peek(0x100, 0x1ff)
-                got = bytes(gen_tabs.rd_unperm(page[(0x100 - i) & 0xff]) for i in range(1, 256))
-                got += bytes([gen_tabs.rd_unperm(lab.peek(rlbl["d255"], rlbl["d255"])[0])])
-                ck = gen_tabs.rd_unperm(lab.peek(rlbl["ck"], rlbl["ck"])[0])
-                x = 0
-                for b in got:
-                    x ^= b
-                print("read track %d sector %d: %s, checksum %s" % (t, s_, "matches" if got == data else "DIFFERS",
-                      "ok" if ck == x else "BAD"), file=sys.stderr)
-                self.assertEqual(got, data, "rd on track %d" % t)
-                self.assertEqual(page[0], gen_tabs.rd_perm(7), "block id")
-                self.assertEqual(ck, x, "checksum on track %d" % t)
+                read(hdr, t, s_, data, "written by wr2")
                 wrote.append((t, s_, data))
             lab.mon("detach 8")
             time.sleep(1)

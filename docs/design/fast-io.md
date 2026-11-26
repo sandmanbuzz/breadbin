@@ -620,20 +620,24 @@ The obstacle is the quintets split across two raw bytes: q1 (3|2 bits over o0|o1
 |---|---|---|---|
 | all eight | none | 1,602 | does not fit with code and output |
 | all but T6 | T6 (`&3`) | 1,387 | not built |
-| all but T4, T6 (chosen) | T4 (`&$0F`), T6 (`&3`) | 1,167 | 97 to 100 |
+| all but T4, T6 (chosen) | T4 (`&$0F`), T6 (`&3`) | 1,167 | 97 to 101 |
 | T0 T1 T2 T5 T7 (first cut) | T3 T4 T6 | 947 | 115 to 118: failed at 3% fast |
 
-A group at zone 26 is 130 cycles, 126 at 3% fast. Each mask is `lda #mask; sbx #0` (SBX, `$CB`: X = (A & X) - imm), 4 cycles against 6 for `txa; and; tay`. Segments between byte-readies are 12, 17, 23, 23, 20 cycles; no segment is longer than a byte, so lateness never builds up, and page crossings (T0 always crosses) are already in those figures.
+A group at zone 26 is 130 cycles, 126 at 3% fast. Each mask is `lda #mask; sbx #0` (SBX, `$CB`: X = (A & X) - imm), 4 cycles against 6 for `txa; and; tay`. Segments between byte-readies are 13, 17-19, 24, 23-24, 20-21 cycles with the page crossings of the actual layout (T0 and T3 always cross). With the BVC's detection delay a long segment can end a few cycles late; segments 4 and 0 win it back within the group.
 
 **Flags, the dangerous part.**
 - SBX sets the carry, so the carry is kept 1 throughout (SEC before the loop). The tables of each ADD pair carry a bias (T_f + b, T_g - b - 1, `gen_tabs.RD_BIAS`) so that each ADC takes carry 1 and gives carry 1 for every valid input: for byte3 the only bias is 95; byte0 uses 2. `rd_tables()` asserts both promises.
-- V is the byte-ready flag (SO pin) and the ALU's overflow. byte0's ADC with its bias never overflows, so it clears V and stands in for the CLV after its BVC; byte3's can overflow, so a CLV follows it. Either ADC would wipe a byte-ready landing between its own byte's BVC and itself; each sits 8 cycles after its read, a whole byte before the next.
+- V is the byte-ready flag (SO pin) and the ALU's overflow. byte0's ADC with its bias never overflows on valid GCR, so it clears V and stands in for the CLV after its BVC; byte3's can overflow, so a CLV follows it. Either ADC would wipe a byte-ready landing between its own byte's BVC and itself; each sits 8 cycles after its read, a whole byte before the next.
+- Invalid GCR (a bad bit) is not detected. A wrong index can overflow byte0's ADC (V set: the next BVC falls through and the stream slips a byte) or leave the carry 0; the block still ends and `done` is set. The caller compares the data's XOR with `ck` and takes a mismatch as a read error (weaker than the DOS's, which also flags invalid GCR as error 24).
+- `rd.s` sets CLD and port A latching (ACR bit 0) itself. It has no timeouts: a missing header, wrong density or a dead area after the sync waits forever. Fine for the lab; the kernel's reader needs a sync or revolution count.
 
 **Measured.**
 - py65 model drive (`tools/test_gcr_drive.py` `Reader`): a stream of syncs, a decoy header and block, then the target, with byte-ready every cycles-per-byte times speed. Tracks 1 to 41, every zone, disk speed 0.97 to 1.03, every third phase: byte-exact, and no byte-ready ever falls inside a V-writing instruction of the loop. A scratch sweep passes from 0.85 to 1.20 in every zone (zone 26 fails at 0.80).
-- VICE (`tests/test_gcr_write.py` `Write2`, 590 s): after wr2 writes each target sector, rd.s is poked in with its tables (the encode-to-decode switch) and reads it back. Tracks 17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41: every sector byte-exact after `rd_unperm`, the block id and the XOR checksum right.
+- VICE (`tests/test_gcr_write.py` `Write2`, 633 s): on each of tracks 17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41, rd.s reads the target sector as VICE made it from the image (DOS-format GCR), then again after wr2 has rewritten it; before each read gen_rd.s builds the tables on the drive. All 22 reads byte-exact after `rd_unperm`, block id and XOR checksum right. One phase at nominal speed per read: the speed and phase claims rest on the model.
 
-Not run: a sector written by the DOS (only wr2's are read); a table generator on the drive (the tables are poked; a generator like `gen.s` is next, to cost the encode-to-decode switch); a transfer to the C64 that undoes the permutation; JiffyDOS ROMs; the Ultimate; the physical 1541; the 1581.
+**`gen_rd.s`: the tables built on the drive (the switch cost).** Every entry is H[n] + V at base + X + Y[n], n over the 16 nibble codes: Y is a shift of the code (built in zero page), H one of five 16-byte tables, and each (X, V) pair one pass of a 16-step inner loop that writes only valid entries (the tables overlap in each other's holes). `gen_tabs.rd_gen` derives the pairs from the finished tables and checks every write and the coverage. 19,955 cycles (about 20 ms, as for the writer's), 332 bytes uploaded (121 code in the stack page, 131 jobs in zero page, 80 nibble tables at `$0790`) instead of 1,167.
+
+Not run: a sector written by a real drive's DOS (VICE's GCR from the image stands in); a transfer to the C64 that undoes the permutation; JiffyDOS ROMs; the Ultimate; the physical 1541; the 1581.
 
 ## Novaterm 80-column font (src/mod/con80.font)
 
