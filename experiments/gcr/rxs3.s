@@ -104,6 +104,7 @@ dl:     nop                     ; and has seen DATA (its loop is 9 cycles)
         sta k
         lda #DEST
         sta pg
+        jmp blk                 ; over the alignment
         .align 256
 blk:    lda pg
         sta sa+2
