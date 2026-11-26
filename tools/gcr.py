@@ -12,7 +12,7 @@ NIB = [0x0a, 0x0b, 0x12, 0x13, 0x0e, 0x0f, 0x16, 0x17,
 DEC = {c: n for n, c in enumerate(NIB)}
 
 # (first track, last track, sectors, cycles per byte at 1 MHz, gap after the data block in bytes)
-ZONES = [(1, 17, 21, 26), (18, 24, 19, 28), (25, 30, 18, 30), (31, 41, 17, 32)]   # 36..41: the extended tracks, same density as 31..35
+ZONES = [(1, 17, 21, 26), (18, 24, 19, 28), (25, 30, 18, 30), (31, 42, 17, 32)]   # 36..42: the extended tracks (VICE stops at 42), same density as 31..35
 
 
 def sectors(track):
