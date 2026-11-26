@@ -1,0 +1,267 @@
+; rxs3: the C64 side of srv built with ATNL: the host clocks every bit pair with ATN (Krill's shape,
+; fast2.md). ATN is flipped through DDRA with PRA bit 3 at 0: $3F drives it 0 (released), $37 makes
+; it an input, the pull-up asserts it. Each pair is read 14 cycles or more after its flip, so bad
+; lines, sprites and interrupts only slow it: no raster guard, no window. Per byte: lda/eor PORT, then
+; lsr, lsr between reads; the junk bits (VIC bank, TXD, ATN's pin) fold into iob, and U2 = U relocated
+; by it (U2[w ^ iob] = U[w]). Gaps into the flips follow the drive's preparation (srv.s): 18 inside a
+; byte, 21 into the second read, 23 into each loop pair's first byte, 26 into d254, 27 into the
+; checksum (marked below).
+; Receives nblk blocks of 258 bytes (sector, d254..d0, d255, checksum) as rxs2 does: block k into the
+; page dest + k, 4 bytes at rec + 4k (sector, checksum, timer A high, timer B low). mode: bit 7 blanks
+; the screen, bit 6 turns on 8 sprites (Y-expanded, side by side: the worst sprite DMA on 42 lines).
+; Lab only: takes the machine, ends at jmp * with the bus released.
+.include "rxtab.inc"
+.include "wait.inc"
+PORT = $dd00
+DDRA = $dd02
+REL  = $3f
+ASR  = $37
+DEST = $20
+REC  = $1800
+
+; one pair after the first: X the next flip, at least 14 cycles from the last flip to the read
+.macro pair fl
+        lsr
+        lsr
+        ldx #fl
+        nop
+        nop
+        eor PORT
+        stx DDRA
+.endmacro
+
+        .org $0900
+start:  sei
+        bit mode
+        bpl nb
+        lda $d011
+        and #$ef
+        sta $d011               ; DEN off: no bad lines from the next frame on
+v1:     lda $d011
+        bpl v1
+nb:     bit mode
+        bvc ns
+        ldx #7
+sp:     lda #$0d
+        sta $07f8,x             ; data at $0340
+        txa
+        asl
+        tay
+        asl
+        asl
+        asl
+        adc #40
+        sta $d000,y             ; x 40 + 16 i
+        lda #100
+        sta $d001,y
+        dex
+        bpl sp
+        lda #0
+        sta $d010
+        lda #$ff
+        sta $d017
+        sta $d015
+ns:     lda #REL
+        sta DDRA
+        lda PORT
+        and #$07
+        sta base
+        ora #$08                ; the reads after an assert see ATN's pin as 1
+        lsr
+        lsr
+        eor base
+        sta iob
+        ldx #0
+ur:     txa
+        eor iob
+        tay
+        lda U,x
+        sta U2,y
+        inx
+        bne ur
+        lda base
+        ora #$20
+        sta PORT                ; DATA held: the drive starts
+w0:     bit PORT                ; the drive is up when it holds CLK
+        bvs w0
+        ldy #0
+dl:     nop                     ; and has seen DATA (its loop is 9 cycles)
+        nop
+        dey
+        bne dl
+        lda base
+        sta PORT                ; every line released
+        lda #$ff
+        sta $dc04
+        sta $dc05
+        sta $dc06
+        sta $dc07
+        lda #$11
+        sta $dc0e
+        lda #$51
+        sta $dc0f
+        lda #0
+        sta k
+        lda #DEST
+        sta pg
+        .align 256
+blk:    lda pg
+        sta sa+2
+        sta sb+2
+        sta sc+2
+        sta sd+2
+        sta se+2
+        sta sf+2
+        ldx #ASR
+wr:     bit PORT                ; ready: CLK released
+        bvc wr
+        stx DDRA                ; the sector: F0
+        ldx #REL
+        wait 8
+        lda PORT                ;                                   14
+        stx DDRA
+        pair ASR
+        pair REL
+        lsr
+        lsr
+        ldx #ASR
+        nop
+        nop
+        eor PORT
+        ldy #254
+        wait 6                  ; 26 into d254 (the drive's rts, ldy)
+lp:     stx DDRA                ; A: F0
+        tax
+        lda U2,x
+sa:     sta a:$0001,y             ; the previous byte (the sector the first time, to buf+255)
+        ldx #REL
+        lda PORT                ;                                   17
+        stx DDRA                ;                                   21
+        pair ASR
+        pair REL
+        lsr
+        lsr
+        ldx #ASR
+        nop
+        nop
+        eor PORT
+        stx DDRA                ; B: F0 (18)
+        tax
+        lda U2,x
+sb:     sta a:$0000,y             ; A
+        ldx #REL
+        lda PORT
+        stx DDRA
+        lsr
+        lsr
+        ldx #ASR
+        dey
+        nop
+        eor PORT
+        stx DDRA
+        pair REL
+        lsr
+        lsr
+        ldx #ASR
+        nop
+        nop
+        eor PORT
+        dey
+        bne lp                  ; 23 into A's F0 (the drive's dey, bne)
+lpe:
+sc:     ldy a:$00ff               ; the sector, before d255 lands on it
+        sty secw
+        stx DDRA                ; d0: F0 (30)
+        tax
+        lda U2,x
+sd:     sta a:$0001               ; d1
+        ldx #REL
+        lda PORT
+        stx DDRA
+        pair ASR
+        pair REL
+        pair ASR                ; d255: F0
+        tax
+        lda U2,x
+se:     sta a:$0000               ; d0
+        ldx #REL
+        lda PORT
+        stx DDRA
+        pair ASR
+        pair REL
+        lsr
+        lsr
+        ldx #ASR
+        nop
+        nop
+        eor PORT
+        wait 9                  ; 27 into the checksum (the drive's dey, bne, jsr)
+        stx DDRA                ; the checksum: F0
+        tax
+        lda U2,x
+sf:     sta a:$00ff               ; d255
+        ldx #REL
+        lda PORT
+        stx DDRA
+        pair ASR
+        pair REL
+        lsr
+        lsr
+        ldx #ASR
+        nop
+        nop
+        eor PORT
+        stx DDRA                ; the ack: the drive goes busy
+        tax
+        lda U2,x
+        sta ckw
+        lda #REL                ; 16 after the ack
+        sta DDRA
+        lda k
+        asl
+        asl
+        tax
+t1:     lda $dc06
+        ldy $dc05
+        cmp $dc06
+        bne t1
+        sta REC+3,x
+        tya
+        sta REC+2,x
+        lda ckw
+        sta REC+1,x
+        lda secw
+        sta REC,x
+        inc pg
+        inc k
+        lda k
+        cmp nblk
+        beq fin
+        jmp blk
+fin:    lda #0
+        sta $dc0e
+        sta $dc0f
+        sta $d015
+        lda $d011
+        ora #$10
+        sta $d011
+        lda base
+        sta PORT
+        lda #REL
+        sta DDRA
+        inc done
+        jmp *
+.align 256
+U:      rx_u
+U2:     .res 256
+base:   .byte 0
+iob:    .byte 0
+secw:   .byte 0
+ckw:    .byte 0
+k:      .byte 0
+pg:     .byte 0
+nblk:   .byte 0
+mode:   .byte 0
+done:   .byte 0
+.assert REC >= done + 1 && REC + 4 * 21 <= DEST * 256, error, "rxs3: the records overlap"
+.assert >lp = >lpe, error, "rxs3: the loop branch crosses a page"

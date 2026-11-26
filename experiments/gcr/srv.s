@@ -40,9 +40,101 @@ nwant = $0b
 want  = $e0                     ; up to 21 (zone 3), unordered; a hit is replaced by the last
 WANT_MAX = 21
 
+.macro startcode
+        sei
+        cld
+        lda $1c0b
+        ora #$01
+        sta $1c0b               ; ACR: port A latched at byte-ready
+        lda VIA2
+        ora #$04
+        sta VIA2                ; motor on
+        lda #$ee
+        sta PCR                 ; read mode, byte-ready to V
+        lda #0
+        sta DDRA
+        lda PB                  ; the device number jumpers read back in bits 5 and 6
+        and #$60
+        ora #$01
+        sta exps
+        lda #$08
+        sta PB                  ; CLK held: busy
+hold:   lda PB                  ; until the host holds DATA
+        lsr
+        bcc hold
+        jmp next
+.endmacro
+
         .org $0010
 zstart:
-.ifdef PAIRS
+.ifdef ATNL
+; The ATN link (fast2.md, Krill's shape): the host clocks every bit pair by flipping ATN (asserted,
+; released, asserted, released a byte); the drive answers each flip with one port write: (b1,b3) with
+; ATNA set, (b5,b7) ATNA clear, (b0,b2) set, (b4,b6) clear (gen_tabs.SND_KA), so ATNA follows ATN and
+; the auto-ack never pulls DATA. No window: the host reads 14 cycles or more after its flip, whatever
+; it was doing; the drive answers within 14 (bit/bpl, sta). The host's gap into a flip must be at least
+; the drive's preparation before that poll plus 10: 8 and 6 inside a byte, 13 into the loop's first
+; byte (dey, bne), 16 into d254 and 17 into the checksum (jsr). Stream: the sector, 256 PLAs (d254..d0,
+; d255), the checksum; then busy (CLK held) on the host's ack flip, ATNA cleared when it releases ATN.
+.macro pairs4
+.local p0, p1, p2, p3
+p0:     bit PB                  ; ATN asserted?
+        bpl p0
+        sta PB                  ; b1, b3; ATNA
+        lsr
+        lsr
+        lsr
+        lsr
+p1:     bit PB                  ; released?
+        bmi p1
+        sta PB                  ; b5, b7
+        txa
+        asl
+        ora #$10
+p2:     bit PB
+        bpl p2
+        sta PB                  ; b0, b2; ATNA
+        lsr
+        lsr
+        lsr
+        lsr
+p3:     bit PB
+        bmi p3
+        sta PB                  ; b4, b6
+.endmacro
+sgo:    lda secp
+        tax
+        ora #$10
+        ldy exps
+        sty PB                  ; ready: CLK released
+        jsr sv0
+        ldy #128
+lp:     pla
+        tax
+        ora #$10
+        pairs4
+        pla
+        tax
+        ora #$10
+        pairs4
+        dey
+        bne lp
+        lda ck
+        jsr send1
+        lda #$18                ; busy: CLK held, ATNA for the ack
+e0:     bit PB
+        bpl e0
+        sta PB
+        lda #$08
+e1:     bit PB                  ; ATN released: ATNA clear
+        bmi e1
+        sta PB
+        jmp next
+send1:  tax
+        ora #$10
+sv0:    pairs4
+        rts
+.elseif .defined(PAIRS)
 ; Two bytes a handshake (sndwin2.inc): (sector, d254), 127 pairs, (d255, checksum): n counts handshakes.
 sgo:    ldy exps
         ldx #$0a
@@ -101,28 +193,9 @@ l1:     bne l2
         jmp nx
 l2:     jmp next
 .endif
-start:  sei
-        cld
-        lda $1c0b
-        ora #$01
-        sta $1c0b               ; ACR: port A latched at byte-ready
-        lda VIA2
-        ora #$04
-        sta VIA2                ; motor on
-        lda #$ee
-        sta PCR                 ; read mode, byte-ready to V
-        lda #0
-        sta DDRA
-        lda PB                  ; the device number jumpers read back in bits 5 and 6
-        and #$60
-        ora #$01
-        sta exps
-        lda #$08
-        sta PB                  ; CLK held: busy
-hold:   lda PB                  ; until the host holds DATA
-        lsr
-        bcc hold
-        jmp next
+.ifndef ATNL
+start:  startcode
+.endif
 zend:
 .assert zend <= want, error, "srv: the send code runs into the set"
 .assert want + WANT_MAX <= $100, error, "srv: the set leaves zero page"
@@ -188,3 +261,10 @@ ck:     .byte 0
 done:   .byte 0
 end:
 .assert end <= $0300, error, "srv: the page runs into the tables"
+.ifdef ATNL
+        .org $07a0              ; gen_rd's H block, dead once the tables are built
+hi:
+start:  startcode
+hiend:
+.assert hiend <= $0800, error, "srv: start leaves the table pages"
+.endif

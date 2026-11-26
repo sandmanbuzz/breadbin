@@ -328,7 +328,7 @@ class Snd(unittest.TestCase):
                         ok = True
                         break
                 if not ok:
-                    c64 = lab.mon("r"), lab.peek(xlbl["prev"], xlbl["done"], "c").hex(), \
+                    c64 = lab.mon("r"), lab.peek(xlbl.get("prev", xlbl.get("base")), xlbl["done"], "c").hex(), \
                         lab.peek(0x1e0, 0x1ff, "c").hex(), lab.mon("d c:09e6 c:0a08"), \
                         "".join(chr(c + 64 if c < 32 else c) for c in lab.peek(0x400, 0x7e7, "c") if c != 32)
                     lab.mon("device 8:")
@@ -358,7 +358,8 @@ class Srv(unittest.TestCase):
     and stamps each block's end. One track per zone, screen on and blanked. Every block is compared with
     the image. Track 19 for zone 2: most of 18's blocks are zeros, which would hide a mislabelled one."""
     TRACKS = (19, 1, 25, 31)
-    DEFS, RX = (), "rxs.s"
+    DEFS, RX, KS = (), "rxs.s", "SND_K"
+    MODES, MODEVAR = (0, 0x80), "blank"         # rxs/rxs2: bit 7 blanks; rxs3 adds bit 6, sprites
 
     def test_read_tracks(self):
         sys.path.insert(0, LAB)
@@ -369,12 +370,11 @@ class Srv(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
             srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp, self.DEFS)
-            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"),
-                              gen_tabs.SND_K2 if "PAIRS" in self.DEFS else gen_tabs.SND_K)
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), getattr(gen_tabs, self.KS))
             rx, xorg, xlbl = build_org(os.path.join(LAB, self.RX), tmp)
-        nz = slbl["zend"] - slbl["zstart"]
-        srv_z, srv_p = srv[:nz], srv[nz:]
-        self.assertEqual(len(srv_p), slbl["end"] - slbl["next"])
+        nz, np_ = slbl["zend"] - slbl["zstart"], slbl["end"] - slbl["next"]
+        srv_z, srv_p, srv_h = srv[:nz], srv[nz:nz + np_], srv[nz + np_:]
+        self.assertEqual(len(srv_h), slbl["hiend"] - slbl["hi"] if "hi" in slbl else 0)
         jobs, hblk = gen_tabs.rd_gen()
         REC, DEST = 0x1800, 0x2000
         lab = Lab("srv")
@@ -396,20 +396,22 @@ class Srv(unittest.TestCase):
                 self.assertEqual(t, tgt)
                 cur = t
                 ns = gcr.sectors(t)
-                for blank in (0, 0x80):
+                for blank in self.MODES:
                     lab.poke(grorg, grd)
                     lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
                     lab.poke(gen_tabs.RD_GEN_H, hblk)
                     self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
                     lab.poke(slbl["zstart"], srv_z)
                     lab.poke(slbl["next"], srv_p)
+                    if srv_h:
+                        lab.poke(slbl["hi"], srv_h)
                     lab.poke(SRV_TRKP, bytes([gen_tabs.rd_perm(t)]))
                     lab.poke(SRV_NWANT, bytes([ns]))
                     lab.poke(SRV_WANT, bytes(gen_tabs.rd_perm(s) for s in range(ns)))
                     lab.mon("r pc=%04x" % slbl["start"])
                     lab.mon("device c:")
                     lab.poke(xlbl["done"], b"\0", "c")
-                    lab.poke(xlbl["blank"], bytes([blank]), "c")
+                    lab.poke(xlbl[self.MODEVAR], bytes([blank]), "c")
                     lab.poke(xlbl["nblk"], bytes([ns]), "c")
                     lab.poke(REC, bytes(4 * ns), "c")
                     lab.mon("r pc=%04x" % xorg)
@@ -424,7 +426,7 @@ class Srv(unittest.TestCase):
                             ok = True
                             break
                     if not ok:
-                        c64 = lab.mon("r"), lab.peek(xlbl["prev"], xlbl["done"], "c").hex()
+                        c64 = lab.mon("r"), lab.peek(xlbl.get("prev", xlbl.get("base")), xlbl["done"], "c").hex()
                         lab.mon("device 8:")
                         print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
                               lab.peek(SRV_WANT, SRV_WANT + 20).hex(), file=sys.stderr)
@@ -447,9 +449,10 @@ class Srv(unittest.TestCase):
                             bad.append((k, s_, blk == orig[off:off + 256], ck == x))
                     per = (ends[-1] - ends[0]) / (ns - 1) / 985.248
                     rates.append((t, blank, per))
+                    mname = "blanked" if blank & 0x80 else "on+spr" if blank & 0x40 else "on"
                     print("track %2d (%d sectors), screen %-7s: first block %.1f ms, then %.1f ms a block, "
                           "track %.0f ms (%.2f revolutions); order %s" % (
-                              t, ns, "blanked" if blank else "on", ends[0] / 985.248, per, ends[-1] / 985.248,
+                              t, ns, mname, ends[0] / 985.248, per, ends[-1] / 985.248,
                               ends[-1] / 985.248 / 200.0, order), file=sys.stderr)
                     self.assertEqual(bad, [], "track %d: blocks wrong (k, sector, data ok, ck ok)" % t)
                     self.assertEqual(sorted(order), list(range(ns)), "track %d: sectors" % t)
@@ -459,7 +462,14 @@ class Srv(unittest.TestCase):
 
 class Srv2(Srv):
     """Srv with two bytes a handshake (srv.s built with PAIRS, rxs2.s; sndwin2.inc and rxwin2.inc)."""
-    DEFS, RX = ("PAIRS",), "rxs2.s"
+    DEFS, RX, KS = ("PAIRS",), "rxs2.s", "SND_K2"
+
+
+class Srv3(Srv):
+    """Srv over the ATN link (srv.s built with ATNL, rxs3.s): the host clocks each bit pair with ATN,
+    Krill's shape. Screen on, screen on with 8 sprites, blanked."""
+    DEFS, RX, KS = ("ATNL",), "rxs3.s", "SND_KA"
+    MODES, MODEVAR = (0, 0x40, 0x80), "mode"
 
 
 def gcr_header_ts(hdr):

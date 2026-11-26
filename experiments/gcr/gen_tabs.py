@@ -255,6 +255,7 @@ def write_rdgen(path):
 # 7,6. U[what the host assembles] is the true byte: the scramble, the inversion and rd_perm undone.
 SND_K = (0, 3, 4, -1)
 SND_K2 = (0, 4, 3, -1)          # sndwin2.inc: the byte shifted in the window, b, b>>4, b>>3, b<<1
+SND_KA = (0, 4, -1, 3)          # srv.s ATNL: b|ATNA, b>>4, b<<1|ATNA, (b<<1)>>4, one pair a flip
 
 
 def snd_wire(b, ks=SND_K):
