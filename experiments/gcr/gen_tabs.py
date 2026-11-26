@@ -29,6 +29,22 @@ def write2(path):
         f.write("TH:\n" + "".join("  .byte %s\n" % ",".join("$%02x" % x for x in h[i:i + 16]) for i in range(0, 256, 16)))
 
 
+def seven_tables():
+    """One table per (code position, half): every output byte of a group is one lookup, or two ORed.
+    c is the ten-bit code; o0=c0>>2, o1=(c0&3)<<6|c1>>4, o2=(c1&15)<<4|c2>>6, o3=(c2&63)<<2|c3>>8, o4=c3&255."""
+    c = [gcr.NIB[b >> 4] << 5 | gcr.NIB[b & 15] for b in range(256)]
+    return [("TA", [x >> 2 for x in c]), ("L2", [(x & 3) << 6 for x in c]), ("U4", [x >> 4 for x in c]),
+            ("L4", [(x & 15) << 4 for x in c]), ("U6", [x >> 6 for x in c]), ("L6", [(x & 63) << 2 for x in c]),
+            ("U8", [x >> 8 for x in c]), ("TH", [x & 255 for x in c])]
+
+
+def write3(path):
+    with open(path, "w") as f:
+        f.write(".align 256\n")
+        for name, t in seven_tables():
+            f.write(name + ":\n" + "".join("  .byte %s\n" % ",".join("$%02x" % x for x in t[i:i + 16]) for i in range(0, 256, 16)))
+
+
 def write(path):
     with open(path, "w") as f:
         for k, v in enc_tables().items():

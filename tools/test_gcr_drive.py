@@ -16,10 +16,11 @@ except ImportError:
 def build(src, tmp):
     gen_tabs.write(os.path.join(tmp, "tabs.inc"))
     gen_tabs.write2(os.path.join(tmp, "tabs2.inc"))
+    gen_tabs.write3(os.path.join(tmp, "tabs3.inc"))
     obj, bin_ = os.path.join(tmp, "x.o"), os.path.join(tmp, "x.bin")
     cfg = os.path.join(tmp, "x.cfg")
     with open(cfg, "w") as f:
-        f.write("MEMORY { M: start=$0a00, size=$0800, file=%O; }\nSEGMENTS { CODE: load=M, type=ro, align=$100; }\n")
+        f.write("MEMORY { M: start=$0a00, size=$2000, file=%O; }\nSEGMENTS { CODE: load=M, type=ro, align=$100; }\n")
     subprocess.run(["ca65", "-I", tmp, src, "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_], check=True)
     with open(bin_, "rb") as f:
@@ -60,10 +61,16 @@ class Encoder(unittest.TestCase):
         print("encode: %d cycles, %d code bytes" % (m.processorCycles, len(code)), file=sys.stderr)
 
     def test_encode2_matches_oracle(self):
+        self.stream("enc2.s")
+
+    def test_encode3_matches_oracle(self):
+        self.stream("enc3.s")
+
+    def stream(self, name):
         import random
         rnd = random.Random(2)
         with tempfile.TemporaryDirectory() as tmp:
-            code = build(os.path.join(LAB, "enc2.s"), tmp)
+            code = build(os.path.join(LAB, name), tmp)
         for data in (bytes(256), bytes(range(256)), bytes(rnd.randrange(256) for _ in range(256))):
             cs = 0
             for b in data:
@@ -76,7 +83,7 @@ class Encoder(unittest.TestCase):
                 y = 4 * g
                 out += bytes(mem[0x600 + y:0x600 + y + 4]) + bytes([mem[0x800 + y]])
             self.assertEqual(bytes(out), gcr.datablock(data))
-        print("encode2: %d cycles, %d bytes with tables" % (m.processorCycles, len(code)), file=sys.stderr)
+        print("%s: %d cycles, %d bytes with tables" % (name, m.processorCycles, len(code)), file=sys.stderr)
 
 
 if __name__ == "__main__":
