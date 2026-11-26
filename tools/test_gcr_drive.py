@@ -94,6 +94,7 @@ def build_org(src, tmp):
     with open(cfg, "w") as f:
         f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
     gen_tabs.write_rd(os.path.join(tmp, "rdtabs.inc"))
+    gen_tabs.write_rdgen(os.path.join(tmp, "rdgen.inc"))
     subprocess.run(["ca65", "-g", "-I", tmp, src, "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
     labels = {}
@@ -319,6 +320,30 @@ class TableGen(unittest.TestCase):
         for a, t in gen_tabs.six_tables().items():
             self.assertEqual(bytes(m.memory[a:a + 256]), bytes(t), "table at $%04x" % a)
         print("gen: %d cycles, %d bytes uploaded (NIB included)" % (m.processorCycles, len(code)), file=sys.stderr)
+
+    def test_gen_rd_matches_host_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, org, lbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
+        jobs, hblk = gen_tabs.rd_gen()
+        m = MPU()
+        for a in range(0x10000):
+            m.memory[a] = 0xa5                  # junk everywhere: holes must not matter, entries must
+        for i, b in enumerate(code):
+            m.memory[org + i] = b
+        for i, b in enumerate(hblk):
+            m.memory[gen_tabs.RD_GEN_H + i] = b
+        for i, b in enumerate(jobs):
+            m.memory[gen_tabs.RD_GEN_JOBS + i] = b
+        m.pc = org
+        while m.memory[lbl["gdone"]] == 0 and m.processorCycles < 200_000:
+            m.step()
+        self.assertEqual(m.pc, lbl["fin"] + 3, "gen_rd did not finish")
+        mem, _ = gen_tabs.rd_layout()
+        bad = [a for a, v in mem.items() if m.memory[a] != v]
+        self.assertEqual(bad, [], "entries wrong")
+        print("gen_rd: %d cycles, %d bytes uploaded (%d code, %d jobs, %d H) for %d table bytes"
+              % (m.processorCycles, len(code) + len(jobs) + len(hblk), len(code), len(jobs), len(hblk), max(mem) - min(mem) + 1),
+              file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -192,6 +192,60 @@ def write_rd(path):
             f.write("T%d = $%04x\n" % (k, at[k]))
 
 
+# --- gen_rd.s: rd's tables built on the drive ---------------------------------------------------
+# Every table entry is H[n] + V at address base + X + Y[n], n running over the 16 nibble codes in one
+# role: Y is a shift of the code (zero page, built on the drive), H a 16-byte table (uploaded), and each
+# (X, V) pair one pass of the inner loop. A table is (Y, H, its pairs); rd_gen derives V from the
+# finished tables and checks every write against them and that the writes cover every entry.
+RD_GEN_H = 0x0790                           # NIB, SIG<<4, TAU, H3, H4, then 16 zeros (built there)
+RD_GEN_JOBS = 0x74                          # the jobs: uploaded into zero page after the Y tables
+RD_GEN_ZP = {"n": 0x00, "n1": 0x10, "n2": 0x20, "n3": 0x30, "n4": 0x40, "nr1": 0x50, "z": 0x60}
+
+
+def rd_gen():
+    """(jobs bytes, H block bytes at RD_GEN_H). Jobs: per table count, base lo, base hi, Y's zero-page
+    address, H's low byte; then count pairs X, V; a zero count ends."""
+    T, (_, at), N = rd_tables(), rd_layout(), gcr.NIB
+    Y = {"n": list(N), "n1": [c << 1 for c in N], "n2": [c << 2 for c in N], "n3": [c << 3 for c in N],
+         "n4": [c << 4 & 255 for c in N], "nr1": [c >> 1 for c in N], "z": [0] * 16}
+    H = {"nib": list(N), "sig4": [x << 4 for x in RD_SIG], "tau": list(RD_TAU),
+         "h3": [T[3][(c & 15) << 4 | N[0] >> 1] for c in N], "h4": [T[4][c >> 1] for c in N], "z": [0] * 16}
+    hord = ("nib", "sig4", "tau", "h3", "h4", "z")
+    plan = (
+        (0, "n3", "sig4", {b >> 2 for b in N}),
+        (1, "n1", "z", {(a & 3) << 6 | c >> 4 for a in N for c in N}),
+        (2, "n1", "sig4", {(a & 3) << 6 | c >> 4 for a in N for c in N}),
+        (3, "n4", "h3", {b >> 1 for b in N}),
+        (4, "nr1", "h4", {0}),
+        (5, "n2", "tau", {(a & 1) << 7 | c >> 3 for a in N for c in N}),
+        (6, "z", "z", set(T[6])),
+        (7, "n", "tau", {(a & 7) << 5 for a in N}),
+    )
+    jobs = []
+    for k, y, h, xs in plan:
+        base, hv, yv, done = at[k], H[h], Y[y], set()
+        jobs += [len(xs), base & 255, base >> 8, RD_GEN_ZP[y], (RD_GEN_H + 16 * hord.index(h)) & 255]
+        for x in sorted(xs):
+            v = (T[k][yv[0] + x] - hv[0]) & 255
+            for n in range(16):
+                assert T[k][yv[n] + x] == (hv[n] + v) & 255, (k, x, n)
+                done.add(yv[n] + x)
+            jobs += [x, v]
+        assert done == set(T[k]), k
+    jobs.append(0)
+    assert RD_GEN_JOBS + len(jobs) <= 0x100
+    assert (RD_GEN_H + 16 * len(hord)) >> 8 == RD_GEN_H >> 8
+    return bytes(jobs), bytes(b for h in hord[:-1] for b in H[h])
+
+
+def write_rdgen(path):
+    with open(path, "w") as f:
+        f.write("RD_GEN_H = $%04x\n" % RD_GEN_H)
+        for k, v in RD_GEN_ZP.items():
+            f.write("Y_%s = $%02x\n" % (k, v))
+        f.write("JOBS = $%02x\n" % RD_GEN_JOBS)
+
+
 def rd_image():
     """The tables as one contiguous block: {first address: bytes} (holes zero)."""
     mem, _ = rd_layout()

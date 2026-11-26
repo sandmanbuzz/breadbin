@@ -170,7 +170,7 @@ class Write2(unittest.TestCase):
     42-track image; per track seek.s steps the head, cap.s finds a header (and leaves the drive at
     `jmp *` with interrupts off, so zero page and the stack page can be filled), gen.s builds the
     tables on the drive (seek and cap have clobbered them: a decode-to-encode switch), wr2 writes, and
-    rd.s reads the sector back with its own tables (the switch back), decoded on the fly."""
+    rd.s reads the sector back, decoded on the fly, with tables gen_rd.s builds (the switch back)."""
     TRACKS = (17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41)
 
     def header_here(self, lab, cap):
@@ -196,7 +196,8 @@ class Write2(unittest.TestCase):
             wr2, org, lbl = build_org(os.path.join(LAB, "wr2.s"), tmp)
             gen, gorg, glbl = build_org(os.path.join(LAB, "gen.s"), tmp)
             rd, rorg, rlbl = build_org(os.path.join(LAB, "rd.s"), tmp)
-        rdimg = gen_tabs.rd_image()
+            grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
+        jobs, hblk = gen_tabs.rd_gen()
         gen = gen[:glbl["upload"] - gorg]
         lab = Lab("wr2", tracks=42)
         wrote = []
@@ -219,10 +220,12 @@ class Write2(unittest.TestCase):
                     lab.poke(a, bs)
                 self.assertTrue(lab.run(org, lbl["done"]), "wr2 did not finish on track %d" % t)
                 print("wrote track %d sector %d (%d cycles/byte)" % (t, s_, cpb), file=sys.stderr)
-                lab.poke(rorg, rd)                # and read it back, decoded on the fly
+                lab.poke(grorg, grd)              # read it back: rd's tables built on the drive
+                lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
+                lab.poke(gen_tabs.RD_GEN_H, hblk)
+                self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
+                lab.poke(rorg, rd)                # then decoded on the fly
                 lab.poke(rlbl["hdr"], bytes(hdr)[::-1])
-                for a, bs in rdimg.items():
-                    lab.poke(a, bs)
                 self.assertTrue(lab.run(rorg, rlbl["done"]), "rd did not finish on track %d" % t)
                 page = lab.peek(0x100, 0x1ff)
                 got = bytes(gen_tabs.rd_unperm(page[(0x100 - i) & 0xff]) for i in range(1, 256))
