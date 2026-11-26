@@ -4,7 +4,7 @@
 ; lines, sprites and interrupts only slow it: no raster guard, no window. Per byte: lda/eor PORT, then
 ; lsr, lsr between reads; the junk bits (VIC bank, TXD, ATN's pin) fold into iob, and U2 = U relocated
 ; by it (U2[w ^ iob] = U[w]). Gaps into the flips follow the drive's preparation (srv.s): 18 inside a
-; byte, 21 into the second read, 23 into each loop pair's first byte (d253 .. d1), 28 into d255, 29
+; byte, 21 into the second read, 23 into each loop pair's first byte (d253 .. d1), 28 into d255, 30
 ; into the checksum (marked below).
 ; Receives nblk blocks of 258 bytes (sector, d254..d0, d255, checksum) as rxs2 does: block k into the
 ; page dest + k, 4 bytes at rec + 4k (sector, checksum, timer A high, timer B low). mode: bit 7 blanks
@@ -194,7 +194,7 @@ se:     sta a:$0000             ; d0
         nop
         nop
         eor PORT
-        wait 11                 ; 29 into the checksum (the drive's rts, lda, jsr)
+        wait 12                 ; 30 into the checksum (the drive's rts, lda abs, jsr: 20)
         stx DDRA                ; the checksum: F0
         tax
         lda U2,x

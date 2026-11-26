@@ -374,7 +374,7 @@ class Srv(unittest.TestCase):
             rx, xorg, xlbl = build_org(os.path.join(LAB, self.RX), tmp)
         nz, np_ = slbl["zend"] - slbl["zstart"], slbl["end"] - slbl["next"]
         srv_z, srv_p, srv_h = srv[:nz], srv[nz:nz + np_], srv[nz + np_:]
-        self.assertEqual(len(srv_h), slbl["hiend"] - slbl["hi"] if "hi" in slbl else 0)
+        self.assertEqual(len(srv), nz + np_ + (slbl["hiend"] - slbl["hi"] if "hi" in slbl else 0))
         jobs, hblk = gen_tabs.rd_gen()
         REC, DEST = 0x1800, 0x2000
         lab = Lab("srv")

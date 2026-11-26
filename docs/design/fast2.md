@@ -148,7 +148,7 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
 - **The active drive resets anyway.** v2 gives its drive back by a reset (the proposal above), so only the passive drives need the gentle exit.
 
 **Proposed path.**
-1. Lab, one drive on VICE: an ATN-clocked `srv` send and a Krill-shaped host loop. Measure ms a block and revolutions a track with the screen on, and again with all 8 sprites on. Expected: 3 revolutions a track or better in every zone. **Done (below): 3 to 4, one revolution better than CLK/DATA everywhere; zones 1 and 2 reach 3 at about 70 cycles a byte, zone 3 needs about 66.**
+1. Lab, one drive on VICE: an ATN-clocked `srv` send and a Krill-shaped host loop. Measure ms a block and revolutions a track with the screen on, and again with all 8 sprites on. Expected: 3 revolutions a track or better in every zone. **Built and measured (below); the expectation is not met: 3 to 4 revolutions, one better than CLK/DATA everywhere. About 70 cycles a byte should reach 3 in zones 1 and 2.**
 2. Our own silencer that returns to the DOS. Lab test: drive 9 holds a file open for write across a fast burst on drive 8, then the file is closed and verified.
 3. The bus probe and the fallback rule above, decided with the owner before the module is built.
 
@@ -166,7 +166,7 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
 
 The sector byte enters the loop inline. A `JSR` at that point pushes its return address over d255 (`$0100`) and d0 (`$01FF`): the first run had exactly those two bytes and the checksum wrong. After the loop, `PLA` takes d255; then a `JSR` sends d255 and another sends the checksum. Busy (CLK held) follows on the host's ack flip; `ATNA` is cleared when the host releases ATN.
 
-**Host.** Each read comes at least 14 cycles after its flip. The gap into each flip is at least the drive's preparation plus 10: 18 inside a byte, 21 into the second pair, 23 into the first byte of a loop pair, 28 into d255, 29 into the checksum.
+**Host.** Each read comes at least 14 cycles after its flip. The gap into each flip is at least the drive's preparation plus 10: 18 inside a byte, 21 into the second pair, 23 into the first byte of a loop pair, 28 into d255, 30 into the checksum (`lda ck` is absolute: the drive's preparation is 20).
 - The bits that are not data (VIC bank, TXD, ATN's own pin, which reads 1 while it is an input) fold into one constant, `iob`. The table is relocated once by it (`U2[w ^ iob] = U[w]`).
 - 155 cycles per two bytes (77.5 a byte) without bad lines, about 20.3 ms for 258 bytes.
 - No raster guard and no sprite check.
@@ -183,10 +183,12 @@ The sector byte enters the loop inline. A `JSR` at that point pushes its return 
 With the screen on, every zone saves one revolution a track over the CLK/DATA link. That is 2.6 to 3.3× v1's 113 ms a block on hardware. Sprites cost correctness nothing. They cost time only where a zone sits on the edge of an interleave step.
 
 **Why not 3 revolutions everywhere.** After a block passes the head, the next wanted header must come round after the send. Take a data block as about 8.5 ms of disk.
-- **Zone 3 (track 1).** Interleave 3 leaves 3 × 9.5 − 8.5 ≈ 20 ms for ready, the send and the turnaround. The send alone is 20.3 ms, so zone 3 misses even blanked.
+- **Zone 3 (track 1).** Interleave 3 leaves 3 × 9.5 − 8.5, less the header, sync and gap before the data (about 0.6 ms): about 19.4 ms for ready, the send and the turnaround. The send alone is 20.3 ms, so zone 3 misses even blanked.
 - **Zones 1 and 2.** These are within about 1 ms with the screen on. Bad lines add about 6% (1.2 ms), and sprites a little more on track 25.
 
-Getting the send to about 70 cycles a byte (−1.5 ms) should bring zones 1 and 2 to 3 revolutions with the screen on, sprites allowed. Zone 3 needs about 66, or a different read order.
+Getting the send to about 70 cycles a byte (−2.0 ms, 18.3 ms) should bring zones 1 and 2 to 3 revolutions with the screen on, sprites allowed. Zone 3 would fit blanked at 70 but sits on the edge with the screen on (bad lines bring 18.3 to about 19.4 ms), so it wants less than 70 or a different read order.
+
+**How firm these are.** Each cell is one run. Revolutions are measured from the start, so they include a random wait of up to one sector for the first header. Differences of a tenth of a revolution (2.99 against 3.13) are noise; the one-revolution steps are not.
 
 The levers on the host:
 - Have `rd` emit wire-order bytes, so the host needs no `U` lookup (−6 a byte).
@@ -195,7 +197,7 @@ The levers on the host:
 **Not tested yet.**
 - A second drive on the bus. Without a silencer, a stock drive pulls DATA on every ATN edge, so the link fails. That is step 2.
 - NTSC. Nothing depends on a window, but VICE has only run PAL.
-- Hardware. The bus rise time matters only for the ready poll, as before.
+- Hardware: the bus rise time matters on every pair, not only for ready. Between a flip and the drive's answer, ATN and `ATNA` disagree, and the 1541 pulls DATA in hardware. A line the answer releases must then rise in what is left of the 14-cycle read gap: about 1 µs at worst, if the drive answers at 13. Krill's loader runs on this same budget on real drives, but our margin on hardware is unmeasured.
 - The drive's 14-cycle answer bound against the host's 14-cycle read gap is Krill's proven figure, not measured here. A host-gap sweep in VICE would find the edge.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
