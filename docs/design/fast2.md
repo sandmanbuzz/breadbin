@@ -64,6 +64,23 @@ Where the time goes:
 
 By the arithmetic above (T is 29.8 to 43.9 ms plus the end of the decode), the server loop should give about 40 to 55 ms a block across a track, against v1's 113. Step 2 measures it.
 
+## Step 2 measured: the server loop (2026-11-26)
+
+`srv.s` (drive) and `rxs.s` (C64). The host asks for every sector of the track. The drive takes each wanted sector as its header comes round and decodes it in the pass, then sends the sector number, the block and the checksum: 258 bytes in snd's protocol. The header's sector and track are decoded with `rd`'s own tables and compared in permuted form, so the server needs no tables of its own. In read mode the code is the $0200 page plus 159 bytes of zero page. `rd`'s loop, snd's window and the host's window are shared include files (`rdloop.inc`, `sndwin.inc`, `rxwin.inc`). VICE, `test_gcr_write.Srv`: every block byte-exact, checksum right:
+
+| track (sectors) | screen on: ms a block | revolutions a track | blanked: ms a block | revolutions |
+|---|---|---|---|---|
+| 1 (21) | 58.1 | 6.08 | 48.1 | 5.03 |
+| 18 (19) | 63.2 | 5.97 | 42.1 | 4.01 |
+| 25 (18) | 55.6 | 5.01 | 45.1 | 4.08 |
+| 31 (17) | 58.7 | 4.98 | 47.1 | 3.98 |
+
+v1 is 113 to 115 ms a block on hardware, so the screen-on figure is about 2×, with one request a track instead of an `M-E` a block. The first block takes 43 to 58 ms: the wait for a wanted header, the read and the send. The steady rate is the send time rounded up to whole sectors. That leaves T as the only lever, and every sector it gains under one sector time saves a sector a block:
+- **Two bytes a handshake.** Eight pairs in one window, about 85 cycles. This halves the round trips, about 85 cycles a byte blanked (T about 22 ms, interleave 3 to 4). The drive prepares two bytes before ready; the host does the second store after busy.
+- **A shorter guard.** With a window that ends at most 2 lines after the raster read, `cmp #2` is enough. That makes the wait probability 2/8 rather than 3/8, worth about 15 to 20 cycles a byte with the screen on. It needs a cycle check against the bad line's start, cycle 12 to 15 of the line.
+- **The drive's preparation.** About 15 cycles a byte while the drive is the critical path (blanked).
+- **Out of reach with a handshake per byte or two:** interleave 2 (T under one sector, about 37 cycles a byte). That takes a host-clocked or block-synchronous protocol, with the multi-drive caveat above.
+
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
 Once v2 is a module, run three configurations end to end, same workloads, VICE and hardware: `fast` v1, "JiffyDOS everywhere" (`JIFFY=1`, JiffyDOS ROMs in the C64 and drives), and `fast` v2. Each run states the pool size, the ms a block for sequential read and for write, and the caveats. The questions it answers:
@@ -75,7 +92,7 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 
 0. **Bootstrap.** Every lab piece is poked and started by the debugger. Under a live DOS its stack is in page 1 (`$0100` up from the DOS's stack pointer) and its buffer pointers in zero page, so `gen.s`, `gen_rd.s` and the jobs cannot be written there by `M-W`. A short loader in a DOS buffer (`M-W`, `M-E`) takes the drive (`SEI`, its own stack pointer), then receives the rest on the fast protocol. Hater finding on `gen_rd` (2026-11-26).
 1. **Sender with the permutation folded in** (lab; done, measured above). `rd` then the send of the stack page in v1's protocol, to a host receive loop in the lab. Measure T, with the screen on.
-2. **Server loop** (lab). Command, seek, header map of the track (one revolution, or learnt from reads), read a set, send in arrival order. Measure ms a block across a track, per zone.
+2. **Server loop** (lab; done for one track, measured above: no command loop, seek or header map yet). Command, seek, header map of the track (one revolution, or learnt from reads), read a set, send in arrival order. Measure ms a block across a track, per zone.
 3. **Timeouts.** A sync or revolution count everywhere `rd` and the server wait. The lab code has none; a resident server without them hangs the drive on a missing sector.
 4. **Errors.** `rd` does not see invalid GCR (`fast-io.md` 18.20). The host compares the checksum. On a mismatch it retries and then falls back to a DOS read, which means resetting the drive to the DOS: costly, rare, and it must be safe.
 5. **Write mode.** Switch, `wr2` per sector, verify by reading back (a mode switch again, or a raw compare against the written GCR, which `rd`'s tables cannot do; open).
