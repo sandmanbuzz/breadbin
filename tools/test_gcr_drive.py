@@ -93,7 +93,8 @@ def build_org(src, tmp):
     cfg = os.path.join(tmp, "y.cfg")
     with open(cfg, "w") as f:
         f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
-    subprocess.run(["ca65", "-g", src, "-o", obj], check=True)
+    gen_tabs.write_rd(os.path.join(tmp, "rdtabs.inc"))
+    subprocess.run(["ca65", "-g", "-I", tmp, src, "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
     labels = {}
     with open(lbl) as f:
@@ -187,6 +188,118 @@ class Writer(unittest.TestCase):
             print("wr2 track %2d (%d cycles/byte): every phase lands, store offsets %d..%d after byte-ready" %
                   (track, cpb, min(spread), max(spread)), file=sys.stderr)
         print("wr2: %d code bytes" % len(code), file=sys.stderr)
+
+
+V_WRITERS = {0x69, 0x65, 0x75, 0x6d, 0x7d, 0x79, 0x61, 0x71, 0xe9, 0xe5, 0xf5, 0xed, 0xfd, 0xf9, 0xe1, 0xf1,
+             0xb8, 0x24, 0x2c, 0x28, 0x40}
+
+
+def step(m, mem):
+    """One instruction, with LAX abs ($AF) and SBX imm ($CB) added (py65 has no illegal opcodes)."""
+    if mem[m.pc] == 0xcb:
+        r = (m.a & m.x) - mem[m.pc + 1]
+        m.x = r & 255
+        m.p = (m.p & ~0x83) | (r & 0x80) | (0 if r & 255 else 0x02) | (0 if r < 0 else 0x01)
+        m.pc += 2
+        m.processorCycles += 2
+    elif mem[m.pc] == 0xaf:
+        a = mem[m.pc + 1] | mem[m.pc + 2] << 8
+        v = mem[a]
+        m.a = m.x = v
+        m.p = (m.p & ~0x82) | (v & 0x80) | (0 if v else 0x02)
+        m.pc += 3
+        m.processorCycles += 4
+    else:
+        m.step()
+
+
+@unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
+class Reader(unittest.TestCase):
+    """rd.s against a model read head: a stream of syncs, headers and data blocks with a byte-ready
+    every cpb * speed cycles (the disk's speed varies, the CPU's clock does not). A byte-ready that
+    falls inside an instruction that writes V (ADC, CLV, BIT...) is counted as lost: the real CPU
+    may lose it, so the reader must never be there when one comes."""
+    def run_one(self, code, org, lbl, img, track, speed, phase, data):
+        from py65.memory import ObservableMemory
+        cpb = gcr.cycles_per_byte(track)
+        hdr = gcr.header(track, 3, 0x30, 0x41)
+        other = gcr.header(track, 2, 0x30, 0x41)
+        junk = bytes((i * 7 + 1) & 255 for i in range(256))
+        sync = [(0xff, True)] * 5
+        stream = []
+        for h, d in ((other, junk), (hdr, data)):
+            stream += sync + [(b, False) for b in h] + [(0x55, False)] * 9
+            stream += sync + [(b, False) for b in gcr.datablock(d)] + [(0x55, False)] * 12
+        period = cpb * speed
+
+        def index(t):
+            return int((t + phase) // period)
+        mem = ObservableMemory()
+        m = MPU(memory=mem)
+        now = [0]
+
+        def rd(a):
+            cur = stream[index(now[0]) % len(stream)]
+            if a == 0x1c00:
+                return 0x04 | (0 if cur[1] else 0x80)
+            return cur[0]
+        mem.subscribe_to_read([0x1c00, 0x1c01], rd)
+        mem.subscribe_to_write([0x1c00, 0x1c01, 0x1c03, 0x1c0c], lambda a, v: None)
+        for a, bs in img.items():
+            for i, b in enumerate(bs):
+                mem[a + i] = b
+        for i, b in enumerate(code):
+            mem[org + i] = b
+        for i, b in enumerate(hdr[::-1]):
+            mem[lbl["hdr"] + i] = b
+        m.pc = org
+        last, lost = index(0), 0
+        while mem[lbl["done"]] == 0 and m.processorCycles < 400_000:
+            pc, op = m.pc, mem[m.pc]
+            now[0] = m.processorCycles + 4
+            step(m, mem)
+            cur = index(m.processorCycles)
+            for i in range(last + 1, cur + 1):
+                if not stream[i % len(stream)][1]:
+                    if op in V_WRITERS and lbl["loop"] <= pc < lbl["hdr"]:
+                        lost += 1
+                        self.lost_at = getattr(self, "lost_at", []) + [pc]
+                    else:
+                        m.p |= 0x40
+            last = cur
+        where = "track %d speed %.2f phase %d" % (track, speed, phase)
+        self.assertTrue(mem[lbl["done"]], where + ": rd did not finish")
+        frame = ([7] + list(data))[:256]
+        got = [mem[(0x100 - i) & 0xff | 0x100] for i in range(256)]
+        self.assertEqual(got, [gen_tabs.rd_perm(b) for b in frame], where)
+        cs = 0
+        for b in data:
+            cs ^= b
+        self.assertEqual(mem[lbl["d255"]], gen_tabs.rd_perm(data[255]), where)
+        self.assertEqual(mem[lbl["ck"]], gen_tabs.rd_perm(cs), where)
+        return lost
+
+    def test_rd_every_zone(self):
+        import random
+        with tempfile.TemporaryDirectory() as tmp:
+            code, org, lbl = build_org(os.path.join(LAB, "rd.s"), tmp)
+        img = gen_tabs.rd_image()
+        self.assertLessEqual(org + len(code), min(img), "rd.s overlaps its tables")
+        rnd = random.Random(5)
+        data = bytes(rnd.randrange(256) for _ in range(256))
+        for track in (1, 17, 18, 24, 25, 30, 31, 35, 36, 40, 41):
+            cpb = gcr.cycles_per_byte(track)
+            n = 0
+            for speed in (0.97, 0.985, 1.0, 1.015, 1.03):
+                for phase in range(0, cpb, 3):
+                    lost = self.run_one(code, org, lbl, img, track, speed, phase, data)
+                    self.assertEqual(lost, 0, "track %d speed %.3f phase %d: %d byte-ready lost to a V write"
+                                     % (track, speed, phase, lost))
+                    n += 1
+            print("rd track %2d (%d cycles/byte): %d runs (speed 0.97..1.03, every 3rd phase) decode exactly"
+                  % (track, cpb, n), file=sys.stderr)
+        print("rd: %d code bytes, tables %d bytes at $%04x" % (len(code), len(next(iter(img.values()))), min(img)),
+              file=sys.stderr)
 
 
 @unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
