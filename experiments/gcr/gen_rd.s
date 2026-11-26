@@ -15,7 +15,8 @@ xs   = $73
 HPG  = RD_GEN_H & $ff00
 
         .org $0100
-start:  cld
+start:  sei                     ; the DOS's IRQ would push into this page and run jobs from zero page
+        cld
         ldx #15
 sh:     lda RD_GEN_H,x          ; NIB
         sta Y_n,x

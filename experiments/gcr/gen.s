@@ -11,7 +11,8 @@
 ; the derived parts go in page 7, scratch until the writer's code arrives there.
 ; In: nothing. Out: tables built, `fin` reached (jmp *). Clobbers A, X, Y, flags.
         .org $0100
-start:  ldx #15
+start:  sei                     ; the DOS's IRQ would use the stack and run jobs in zero page
+        ldx #15
 gl:     lda GTH,x               ; m
         lsr
         lsr
