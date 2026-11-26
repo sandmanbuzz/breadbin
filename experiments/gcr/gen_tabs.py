@@ -254,21 +254,22 @@ def write_rdgen(path):
 # The host's jif_rx window assembles the four reads with its bit 6/7 pairs into bits 1,0 / 3,2 / 5,4 /
 # 7,6. U[what the host assembles] is the true byte: the scramble, the inversion and rd_perm undone.
 SND_K = (0, 3, 4, -1)
+SND_K2 = (0, 4, 3, -1)          # sndwin2.inc: the byte shifted in the window, b, b>>4, b>>3, b<<1
 
 
-def snd_wire(b):
+def snd_wire(b, ks=SND_K):
     r = 0
-    for i, k in enumerate(SND_K):
+    for i, k in enumerate(ks):
         v = (b >> k if k >= 0 else b << -k) & 0x0A
         data, clk = (v >> 1) & 1, (v >> 3) & 1          # 1: the line pulled, the host reads 0
         r |= (data ^ 1) << (2 * i + 1) | (clk ^ 1) << (2 * i)
     return r
 
 
-def snd_u():
+def snd_u(ks=SND_K):
     u = [None] * 256
     for b in range(256):
-        u[snd_wire(b)] = rd_unperm(b)
+        u[snd_wire(b, ks)] = rd_unperm(b)
     assert None not in u
     return bytes(u)
 
@@ -278,8 +279,8 @@ def write_snd(path, d255, ck):
         f.write("RD_D255 = $%04x\nRD_CK = $%04x\n" % (d255, ck))
 
 
-def write_rx(path):
-    u = snd_u()
+def write_rx(path, ks=SND_K):
+    u = snd_u(ks)
     with open(path, "w") as f:
         f.write(".macro rx_u\n")
         for i in range(0, 256, 16):

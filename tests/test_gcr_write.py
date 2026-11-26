@@ -354,8 +354,9 @@ class Srv(unittest.TestCase):
     """srv.s, the lab drive server (fast2.md step 2): asked for every sector of a track, it reads them in
     the order the headers come round and sends each as it is decoded; rxs.s receives them on the C64
     and stamps each block's end. One track per zone, screen on and blanked. Every block is compared with
-    the image."""
-    TRACKS = (18, 1, 25, 31)
+    the image. Track 19 for zone 2: most of 18's blocks are zeros, which would hide a mislabelled one."""
+    TRACKS = (19, 1, 25, 31)
+    DEFS, RX = (), "rxs.s"
 
     def test_read_tracks(self):
         sys.path.insert(0, LAB)
@@ -365,9 +366,10 @@ class Srv(unittest.TestCase):
         seek, _ = assemble("seek.s")
         with tempfile.TemporaryDirectory() as tmp:
             grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
-            srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp)
-            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"))
-            rx, xorg, xlbl = build_org(os.path.join(LAB, "rxs.s"), tmp)
+            srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp, self.DEFS)
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"),
+                              gen_tabs.SND_K2 if "PAIRS" in self.DEFS else gen_tabs.SND_K)
+            rx, xorg, xlbl = build_org(os.path.join(LAB, self.RX), tmp)
         nz = slbl["zend"] - slbl["zstart"]
         srv_z, srv_p = srv[:nz], srv[nz:]
         self.assertEqual(len(srv_p), slbl["end"] - slbl["next"])
@@ -451,6 +453,11 @@ class Srv(unittest.TestCase):
                     self.assertEqual(sorted(order), list(range(ns)), "track %d: sectors" % t)
         finally:
             lab.close()
+
+
+class Srv2(Srv):
+    """Srv with two bytes a handshake (srv.s built with PAIRS, rxs2.s; sndwin2.inc and rxwin2.inc)."""
+    DEFS, RX = ("PAIRS",), "rxs2.s"
 
 
 def gcr_header_ts(hdr):

@@ -57,7 +57,7 @@ The host need not know the interleave. It asks for the set, and the drive serves
 | blanked (no bad lines, no guard) | 29,385 | 29.8 | 114 |
 
 Where the time goes:
-- **Blanked: the drive is the critical path.** After busy (cycle 49) it spends about 46 cycles before it signals ready: the loop, `PLA` and the shifts. With the handshake latency, that is about 110 a byte. The host's own loop is about 93, so shrinking the drive alone gains about 15 cycles a byte.
+- **Blanked: the drive and the host are close.** After busy (cycle 49) the drive spends about 46 cycles before it signals ready: the loop, `PLA` and the shifts. With the handshake latency, that is about 110 a byte. The host's own loop, go to the next go with ready already there, counts to 105 (hater, 2026-11-26; an earlier count here said 93). So shrinking the drive alone gains at most about 9 cycles a byte.
 - **Screen on: the guard costs about 54 cycles a byte.** It waits whenever a bad line is under 3 lines away, which is 3/8 of the time, and the check itself runs every byte.
 - **The floor of a per-byte handshake** is about 90 to 100 cycles: four pairs about 10.5 cycles apart (the drive's 7-cycle poll for go sets the spacing), the store, status and busy, and the two edges. That is about 25 ms a block: interleave 3 to 4, about 35 ms a block.
 - **Faster means no handshake per byte.** One option: the host clocks each pair on ATN, which is badline-proof and needs no guard, about 60 cycles a byte with the screen on. Caveat: every other drive on the bus pulls DATA in hardware when ATN falls, and the owner's bus has several. That needs a hardware look before anything is built on it. Clocking on CLK with one bit on DATA works on a shared bus, but is no faster than today blanked.
@@ -75,11 +75,42 @@ By the arithmetic above (T is 29.8 to 43.9 ms plus the end of the decode), the s
 | 25 (18) | 55.6 | 5.01 | 45.1 | 4.08 |
 | 31 (17) | 58.7 | 4.98 | 47.1 | 3.98 |
 
+Track 18 is weak evidence of the decode: 17 of its 19 blocks in the test image are zeros (hater, 2026-11-26). The test now uses track 19 (19 distinct blocks) for zone 2.
+
 v1 is 113 to 115 ms a block on hardware, so the screen-on figure is about 2×, with one request a track instead of an `M-E` a block. The first block takes 43 to 58 ms: the wait for a wanted header, the read and the send. The steady rate is the send time rounded up to whole sectors. That leaves T as the only lever, and every sector it gains under one sector time saves a sector a block:
-- **Two bytes a handshake.** Eight pairs in one window, about 85 cycles. This halves the round trips, about 85 cycles a byte blanked (T about 22 ms, interleave 3 to 4). The drive prepares two bytes before ready; the host does the second store after busy.
+- **Two bytes a handshake.** Done, below: one revolution a track saved in every zone.
 - **A shorter guard.** With a window that ends at most 2 lines after the raster read, `cmp #2` is enough. That makes the wait probability 2/8 rather than 3/8, worth about 15 to 20 cycles a byte with the screen on. It needs a cycle check against the bad line's start, cycle 12 to 15 of the line.
-- **The drive's preparation.** About 15 cycles a byte while the drive is the critical path (blanked).
+- **The drive's preparation.** At most about 9 cycles a byte (blanked), because the host's loop is 105.
 - **Out of reach with a handshake per byte or two:** interleave 2 (T under one sector, about 37 cycles a byte). That takes a host-clocked or block-synchronous protocol, with the multi-drive caveat above.
+
+## Step 2b: two bytes a handshake (2026-11-26)
+
+**The margin model** (lab script, not in the repo; the numbers are what matters). The drive sees go in a 7-cycle poll, so each drive write lands L to L+7 drive cycles after the host's go, where L, the go-detect latency, is unknown. A drive cycle is 1/0.985 of a PAL C64 cycle (1/1.023 NTSC). For each pair, take the read's distance from the earliest moment the pair can be late on the wire and from the latest moment the next pair can be early. The worst of these over all pairs is the window's margin. L's floor is fitted so that v1's proven window (drive 6, 17, 27, 38, busy 49; host 16, 26, 37, 48) sits centred. That gives v1 a worst margin of 1.27 cycles at PAL. A new window has to match it.
+
+**The window.** Two bytes go out between one go and one busy. The drive no longer precomputes shifts. It sends each byte with `SAX` while shifting it inside the window: b (b1, b3), `lsr`×4 to b>>4 (b5, b7), `asl` to b>>3 (b4, b6), then `lda zb; asl` to b<<1 (b0, b2). Its preparation is two `PLA`s. The table is `gen_tabs.SND_K2`.
+- **Drive** (`sndwin2.inc`): writes at 6, 18, 28, 39 | 49, 61, 72, 83, busy at 94.
+- **Host** (`rxwin2.inc`): reads at 17, 27, 38, 48 | 59, 70, 81, 92, busy at 108. Both stores are `abs,Y`: the previous handshake's second byte in the 13 cycles after go, this one's first byte after busy.
+
+The model gives 1.29 at PAL. Busy at 92 tops out at 1.04, so 94 is the shortest window that keeps v1's margin.
+
+**Results.** `srv.s` built with `PAIRS`, the C64 side `rxs2.s`. VICE, `test_gcr_write.Srv2` against `Srv` (one byte), same tracks, same tip. Every block byte-exact, checksum right. Each cell is ms a block / revolutions a track:
+
+| track (sectors) | 1 byte, screen on | 2 bytes, screen on | 1 byte, blanked | 2 bytes, blanked |
+|---|---|---|---|---|
+| 1 (21) | 58.1 / 6.12 | **47.7 / 4.99** | 48.0 / 5.03 | **38.1 / 4.00** |
+| 19 (19) | 64.4 / 6.08 | **53.3 / 5.04** | 42.1 / 4.03 | **31.4 / 2.99** |
+| 25 (18) | 55.6 / 5.03 | **45.1 / 4.08** | 45.1 / 4.08 | **34.7 / 3.11** |
+| 31 (17) | 58.9 / 5.01 | **47.0 / 3.99** | 46.9 / 4.01 | **35.3 / 2.99** |
+
+Every cell drops by exactly one revolution a track, about 20% faster. Against v1's 113 ms a block on hardware, that is 2.1 to 2.5× with the screen on and 3.0 to 3.6× blanked.
+
+**Caveats.**
+- **NTSC needs its own host window.** At NTSC the drift between the clocks over 92 cycles is 3.5 cycles more than at PAL. The PAL reads model at −1.17, which is broken. The best NTSC reads for the same drive window are 18, then gaps 10, 11, 11, 12, 11, 11, 12, modelled at 1.24. So the module carries two host windows (about 70 bytes each) and picks one at install. VICE has only run PAL. The same model puts v1's own one-byte window at 0.33 on NTSC. That is a v1 finding, unmeasured; fast-io.md's margin sweep was never done.
+- **CLK rise.** The drive releases ready 12 cycles before its first go poll, as v1's `d_send` does. With 4, a slow CLK edge on a loaded bus reads as go (hater, 2026-11-26). VICE's bus is instant, so only hardware tests this. The 1-byte `sndwin.inc` has the same fix now. It costs 0.3 ms a block blanked (`Snd`: 115.3 cycles a byte, was 114) and nothing with the screen on.
+- **The raster guard** (`cmp #3`) covers the 108 cycles: from the `$d012` read, a bad line 3 lines away is at least 138 cycles off. The shorter guard (`cmp #2`) no longer fits.
+- **Sprites.** The lab receivers do not check `$d015`; `jif_first` does (`src/kernel/iec.s`). The module must too.
+
+**What is left on T.** Blanked, zone 1 is at 4 revolutions. To reach 3 it needs the send under about 1.9 sector times (18 ms, about 70 cycles a byte, from about 77 now). The host loop is now the critical path: its window is 108 cycles, plus the store, the loop and the ready poll. Three bytes a handshake model the same way, at a third of the round trip each, and would get there. Screen on, the guard's wait is what remains, about 3/8 of handshakes.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 

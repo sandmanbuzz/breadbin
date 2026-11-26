@@ -1,6 +1,7 @@
 ; srv: the lab's drive server (docs/design/fast2.md step 2). Reads a set of sectors of the track under
 ; the head in the order their headers come round, and sends each to the host as it is decoded: the
-; sector number, d254..d0, d255, the checksum (258 bytes, the byte protocol of snd). Done when the set
+; sector number, d254..d0, d255, the checksum (258 bytes, the byte protocol of snd; with PAIRS defined,
+; two bytes a handshake, sndwin2.inc). Done when the set
 ; is empty: `done` set, CLK left held (busy).
 ;
 ; Lab code: no timeouts (a sector that is not on the track hangs it), no id or header checksum compare,
@@ -13,7 +14,8 @@
 ; Header. A sync, then the raw GCR bytes o0..o4 of $08, checksum, sector, track: o0 is $52 for a
 ; header ($55 for a data block). Sector and track are decoded with rd's tables (byte2 = T4[o2&$0F] ^
 ; T5[o3], byte3 = T6[o3&$03] + T7[o4] + 1) and compared in their permuted form. The work after o4 is
-; under 230 cycles (the set search is 7 a sector); the data block's sync is 14 bytes on (at least 364).
+; under 300 cycles (the set search is 11 a sector, 21 at most); the data block's sync is 14 bytes on
+; (at least 364).
 .setcpu "6502X"
 .include "rdtabs.inc"
 VIA2 = $1c00
@@ -24,6 +26,7 @@ PB   = $1800
 
 zb    = $00                     ; sndwin.inc's
 z1    = $01
+zb2   = $01                     ; sndwin2.inc's (PAIRS)
 z2    = $02
 z3    = $03
 n     = $04                     ; bytes left in this stage
@@ -39,6 +42,39 @@ WANT_MAX = 21
 
         .org $0010
 zstart:
+.ifdef PAIRS
+; Two bytes a handshake (sndwin2.inc): (sector, d254), 127 pairs, (d255, checksum): n counts handshakes.
+sgo:    ldy exps
+        ldx #$0a
+        lda #128
+        sta n
+        lda #0
+        sta stg
+        pla
+        sta zb2
+        lda secp
+        sta zb
+        .include "sndwin2.inc"
+        dec n
+        beq last
+        pla
+        sta zb
+        pla
+        sta zb2
+        lda zb
+        jmp nx2
+last:   lda stg
+        bne l2
+        inc stg
+        inc n
+        pla                     ; d255
+        sta zb
+        lda ck
+        sta zb2
+        lda zb
+        jmp nx2
+l2:     jmp next
+.else
 sgo:    ldy exps
         ldx #$0a
         lda #1
@@ -64,6 +100,7 @@ l1:     bne l2
         lda ck
         jmp nx
 l2:     jmp next
+.endif
 start:  sei
         cld
         lda $1c0b

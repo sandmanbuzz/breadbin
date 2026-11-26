@@ -40,10 +40,10 @@ w0:     bit PORT                ; the drive is up when it holds CLK
         sta $dc05
         sta $dc06
         sta $dc07
-        lda #$51
-        sta $dc0f               ; B: counts A's underflows, loaded
         lda #$11
         sta $dc0e               ; A: from $FFFF, continuous
+        lda #$51
+        sta $dc0f               ; B: counts A's underflows, loaded (after A's load: no stray underflow)
         lda #0
         sta k
         lda #DEST

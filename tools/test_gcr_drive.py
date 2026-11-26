@@ -86,8 +86,9 @@ class Encoder(unittest.TestCase):
         print("%s: %d cycles, %d bytes with tables" % (name, m.processorCycles, len(code)), file=sys.stderr)
 
 
-def build_org(src, tmp):
-    """A lab program that carries its own .org (the drive-side ones): (bytes, start, labels)."""
+def build_org(src, tmp, defs=()):
+    """A lab program that carries its own .org (the drive-side ones): (bytes, start, labels). defs: ca65
+    symbols to define (-D)."""
     import re
     obj, bin_, lbl = (os.path.join(tmp, "y." + e) for e in ("o", "bin", "lbl"))
     cfg = os.path.join(tmp, "y.cfg")
@@ -95,7 +96,7 @@ def build_org(src, tmp):
         f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
     gen_tabs.write_rd(os.path.join(tmp, "rdtabs.inc"))
     gen_tabs.write_rdgen(os.path.join(tmp, "rdgen.inc"))
-    subprocess.run(["ca65", "-g", "-I", tmp, src, "-o", obj], check=True)
+    subprocess.run(["ca65", "-g", "-I", tmp] + ["-D" + d for d in defs] + [src, "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
     labels = {}
     with open(lbl) as f:
