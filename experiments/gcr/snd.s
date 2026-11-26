@@ -85,6 +85,7 @@ sw:     cpy PB                  ; go?                               cycle 0
 last:   lda ckd
         bne fin
         inc ckd
+        inc n                   ; 1: after the checksum, last again, and done
         lda RD_CK
         jmp nx
 fin:    inc sdone

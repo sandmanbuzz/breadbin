@@ -313,7 +313,7 @@ class Snd(unittest.TestCase):
                 lab.mon("device c:")
                 lab.poke(xlbl["done"], b"\0", "c")
                 lab.poke(xlbl["blank"], bytes([blank]), "c")
-                lab.poke(0x0a00, bytes(256), "c")
+                lab.poke(xlbl["buf"], bytes(256), "c")
                 lab.mon("r pc=%04x" % xorg)
                 ok = False
                 for _ in range(30):
@@ -325,8 +325,15 @@ class Snd(unittest.TestCase):
                     if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
                         ok = True
                         break
+                if not ok:
+                    c64 = lab.mon("r"), lab.peek(xlbl["prev"], xlbl["done"], "c").hex(), \
+                        lab.peek(0x1e0, 0x1ff, "c").hex(), lab.mon("d c:09e6 c:0a08"), \
+                        "".join(chr(c + 64 if c < 32 else c) for c in lab.peek(0x400, 0x7e7, "c") if c != 32)
+                    lab.mon("device 8:")
+                    print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
+                          lab.mon("m 8:1800 8:180f"), file=sys.stderr)
                 self.assertTrue(ok, "the C64 did not receive the block (blank %d)" % blank)
-                got = lab.peek(0x0a00, 0x0aff, "c")
+                got = lab.peek(xlbl["buf"], xlbl["buf"] + 255, "c")
                 ck = lab.peek(xlbl["ck"], xlbl["ck"], "c")[0]
                 tm = lab.peek(xlbl["tlo"], xlbl["thi"], "c")
                 cyc = 0xFFFF - (tm[0] | tm[1] << 8)

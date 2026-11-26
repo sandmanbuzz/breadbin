@@ -7,7 +7,6 @@
 ; lines, so no raster guard). Lab only: takes the machine and ends at jmp *.
 .include "rxtab.inc"
 PORT = $dd00
-buf  = $0a00
 
         .org $0900
 start:  sei
@@ -94,6 +93,8 @@ tail:   window st2
         lda $d011
         ora #$10
         sta $d011
+        lda gox
+        sta PORT                ; leave the bus idle: a held DATA would start the next send before we wait
         inc done
         jmp *
 .align 256
@@ -108,3 +109,5 @@ tlo:    .byte 0
 thi:    .byte 0
 blank:  .byte 0
 done:   .byte 0
+.align 256
+buf:    .res 256                ; after everything: the received bytes overwrite nothing
