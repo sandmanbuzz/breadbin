@@ -15,6 +15,20 @@ def enc_tables():
     }
 
 
+def ah_tables():
+    """A[b] = c >> 2 and H[b] = c & 255, c the ten-bit code of the byte (high nibble's code over
+    the low one's). Every output byte of a group is shifts and ORs of these (enc2.s)."""
+    c = [gcr.NIB[b >> 4] << 5 | gcr.NIB[b & 15] for b in range(256)]
+    return [x >> 2 for x in c], [x & 255 for x in c]
+
+
+def write2(path):
+    a, h = ah_tables()
+    with open(path, "w") as f:
+        f.write(".align 256\nTA:\n" + "".join("  .byte %s\n" % ",".join("$%02x" % x for x in a[i:i + 16]) for i in range(0, 256, 16)))
+        f.write("TH:\n" + "".join("  .byte %s\n" % ",".join("$%02x" % x for x in h[i:i + 16]) for i in range(0, 256, 16)))
+
+
 def write(path):
     with open(path, "w") as f:
         for k, v in enc_tables().items():

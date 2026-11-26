@@ -15,20 +15,21 @@ except ImportError:
 
 def build(src, tmp):
     gen_tabs.write(os.path.join(tmp, "tabs.inc"))
+    gen_tabs.write2(os.path.join(tmp, "tabs2.inc"))
     obj, bin_ = os.path.join(tmp, "x.o"), os.path.join(tmp, "x.bin")
     cfg = os.path.join(tmp, "x.cfg")
     with open(cfg, "w") as f:
-        f.write("MEMORY { M: start=$0800, size=$0400, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
+        f.write("MEMORY { M: start=$0a00, size=$0800, file=%O; }\nSEGMENTS { CODE: load=M, type=ro, align=$100; }\n")
     subprocess.run(["ca65", "-I", tmp, src, "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_], check=True)
     with open(bin_, "rb") as f:
         return f.read()
 
 
-def run(code, mem, entry=0x0800, limit=2_000_000):
+def run(code, mem, entry=0x0a00, limit=2_000_000):
     m = MPU()
     for i, b in enumerate(code):
-        m.memory[0x800 + i] = b
+        m.memory[0xa00 + i] = b
     for a, b in mem.items():
         m.memory[a] = b
     m.memory[0x1ff] = 0x00           # return to $0100: RTS pops here
@@ -58,6 +59,26 @@ class Encoder(unittest.TestCase):
             self.assertEqual(got, gcr.datablock(data))
         print("encode: %d cycles, %d code bytes" % (m.processorCycles, len(code)), file=sys.stderr)
 
+    def test_encode2_matches_oracle(self):
+        import random
+        rnd = random.Random(2)
+        with tempfile.TemporaryDirectory() as tmp:
+            code = build(os.path.join(LAB, "enc2.s"), tmp)
+        for data in (bytes(256), bytes(range(256)), bytes(rnd.randrange(256) for _ in range(256))):
+            cs = 0
+            for b in data:
+                cs ^= b
+            frame = bytes([7]) + data + bytes([cs, 0, 0])
+            m = run(code, {0x300 + i: b for i, b in enumerate(frame)})
+            mem = m.memory
+            out = bytearray()
+            for g in range(65):
+                y = 4 * g
+                out += bytes(mem[0x600 + y:0x600 + y + 4]) + bytes([mem[0x800 + y]])
+            self.assertEqual(bytes(out), gcr.datablock(data))
+        print("encode2: %d cycles, %d bytes with tables" % (m.processorCycles, len(code)), file=sys.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
+

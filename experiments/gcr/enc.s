@@ -15,7 +15,7 @@ ip      = $f8                   ; input pointer
 op      = $fa                   ; output pointer
 blk     = $fc
 
-        .org $0800
+        .org $0a00
 enc:    lda #<IN
         sta ip
         lda #>IN
