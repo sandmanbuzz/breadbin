@@ -198,7 +198,7 @@ def write_rd(path):
 # (X, V) pair one pass of the inner loop. A table is (Y, H, its pairs); rd_gen derives V from the
 # finished tables and checks every write against them and that the writes cover every entry.
 RD_GEN_H = 0x0790                           # NIB, SIG<<4, TAU, H3, H4, then 16 zeros (built there)
-RD_GEN_JOBS = 0x74                          # the jobs: uploaded into zero page after the Y tables
+RD_GEN_JOBS = 0x74                          # the jobs: zero page after the Y tables and gen_rd's $70-$73
 RD_GEN_ZP = {"n": 0x00, "n1": 0x10, "n2": 0x20, "n3": 0x30, "n4": 0x40, "nr1": 0x50, "z": 0x60}
 
 
@@ -234,6 +234,8 @@ def rd_gen():
         assert done == set(T[k]), k
     jobs.append(0)
     assert RD_GEN_JOBS + len(jobs) <= 0x100
+    assert max(RD_GEN_ZP.values()) + 16 <= 0x70 <= RD_GEN_JOBS - 4   # Y tables, then ptr/cnt/xs
+    assert max(at) + max(len(t) for t in T) - 1 < RD_GEN_H, "the tables would overwrite H"
     assert (RD_GEN_H + 16 * len(hord)) >> 8 == RD_GEN_H >> 8
     return bytes(jobs), bytes(b for h in hord[:-1] for b in H[h])
 

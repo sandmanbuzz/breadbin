@@ -8,11 +8,15 @@
 ;        (uploaded into zero page at JOBS, after the Y tables and the variables).
 ; Only valid entries are written: the packed tables overlap in each other's holes.
 ; In: JOBS and the H block uploaded. Out: tables built, `fin` reached. Clobbers A, X, Y, ZP.
+; Lab entry only: the debugger pokes and starts it. Under a live DOS the upload itself is unsafe (the
+; DOS's stack is in this page and its buffer pointers in zero page): a kernel path needs a bootstrap in
+; a DOS buffer that takes the drive first (docs/design/fast2.md).
 .include "rdgen.inc"
 ptr  = $70
 cnt  = $72
 xs   = $73
 HPG  = RD_GEN_H & $ff00
+.assert JOBS >= xs + 1, error, "gen_rd: the jobs overlap ptr/cnt/xs"
 
         .org $0100
 start:  sei                     ; the DOS's IRQ would push into this page and run jobs from zero page
