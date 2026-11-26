@@ -1,5 +1,7 @@
 """Drive-side GCR lab (experiments/gcr): our code runs in VICE's 1541 (selected in the monitor with
-`device 8:`), results are read back from the drive's RAM and, for writes, from the image."""
+`device 8:`), results are read back from the drive's RAM and, for writes, from the image. Lab tests,
+kept out of the regression suite (tests/, the shards): run a class with
+tools/ci/run.sh test-only T="experiments.gcr.test_gcr_write.Srv2"."""
 import os
 import re
 import socket
@@ -9,7 +11,7 @@ import tempfile
 import time
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from vicetest import Vice  # noqa: E402
 import gcr  # noqa: E402
