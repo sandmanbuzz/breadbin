@@ -4,8 +4,8 @@
 ; lines, sprites and interrupts only slow it: no raster guard, no window. Per byte: lda/eor PORT, then
 ; lsr, lsr between reads; the junk bits (VIC bank, TXD, ATN's pin) fold into iob, and U2 = U relocated
 ; by it (U2[w ^ iob] = U[w]). Gaps into the flips follow the drive's preparation (srv.s): 18 inside a
-; byte, 21 into the second read, 23 into each loop pair's first byte, 26 into d254, 27 into the
-; checksum (marked below).
+; byte, 21 into the second read, 23 into each loop pair's first byte (d253 .. d1), 28 into d255, 29
+; into the checksum (marked below).
 ; Receives nblk blocks of 258 bytes (sector, d254..d0, d255, checksum) as rxs2 does: block k into the
 ; page dest + k, 4 bytes at rec + 4k (sector, checksum, timer A high, timer B low). mode: bit 7 blanks
 ; the screen, bit 6 turns on 8 sprites (Y-expanded, side by side: the worst sprite DMA on 42 lines).
@@ -108,11 +108,11 @@ dl:     nop                     ; and has seen DATA (its loop is 9 cycles)
         .align 256
 blk:    lda pg
         sta sa+2
-        sta sb+2
-        sta sc+2
-        sta sd+2
         sta se+2
         sta sf+2
+        tax
+        dex
+        stx sb+2                ; (pg-1):FF,y
         ldx #ASR
 wr:     bit PORT                ; ready: CLK released
         bvc wr
@@ -123,6 +123,15 @@ wr:     bit PORT                ; ready: CLK released
         stx DDRA
         pair ASR
         pair REL
+        pair ASR                ; d254: F0 (18; the drive's pla)
+        tax
+        lda U2,x
+        sta secw
+        ldx #REL
+        lda PORT                ;                                   16
+        stx DDRA
+        pair ASR
+        pair REL
         lsr
         lsr
         ldx #ASR
@@ -130,11 +139,11 @@ wr:     bit PORT                ; ready: CLK released
         nop
         eor PORT
         ldy #254
-        wait 6                  ; 26 into d254 (the drive's rts, ldy)
-lp:     stx DDRA                ; A: F0
+        wait 3                  ; 23 into d253 (the drive's dey, bne)
+lp:     stx DDRA                ; A (d253, d251 .. d1): F0
         tax
         lda U2,x
-sa:     sta a:$0001,y             ; the previous byte (the sector the first time, to buf+255)
+sa:     sta a:$0000,y           ; the previous byte (d254 .. d2) at buf + y
         ldx #REL
         lda PORT                ;                                   17
         stx DDRA                ;                                   21
@@ -146,10 +155,10 @@ sa:     sta a:$0001,y             ; the previous byte (the sector the first time
         nop
         nop
         eor PORT
-        stx DDRA                ; B: F0 (18)
+        stx DDRA                ; B (d252 .. d0): F0 (18)
         tax
         lda U2,x
-sb:     sta a:$0000,y             ; A
+sb:     sta a:$00ff,y           ; A at buf - 1 + y
         ldx #REL
         lda PORT
         stx DDRA
@@ -169,22 +178,11 @@ sb:     sta a:$0000,y             ; A
         eor PORT
         dey
         bne lp                  ; 23 into A's F0 (the drive's dey, bne)
-lpe:
-sc:     ldy a:$00ff               ; the sector, before d255 lands on it
-        sty secw
-        stx DDRA                ; d0: F0 (30)
+lpe:    wait 6                  ; 28 into d255 (the drive's dey, bne, pla, jsr)
+        stx DDRA                ; d255: F0
         tax
         lda U2,x
-sd:     sta a:$0001               ; d1
-        ldx #REL
-        lda PORT
-        stx DDRA
-        pair ASR
-        pair REL
-        pair ASR                ; d255: F0
-        tax
-        lda U2,x
-se:     sta a:$0000               ; d0
+se:     sta a:$0000             ; d0
         ldx #REL
         lda PORT
         stx DDRA
@@ -196,7 +194,7 @@ se:     sta a:$0000               ; d0
         nop
         nop
         eor PORT
-        wait 9                  ; 27 into the checksum (the drive's dey, bne, jsr)
+        wait 11                 ; 29 into the checksum (the drive's rts, lda, jsr)
         stx DDRA                ; the checksum: F0
         tax
         lda U2,x

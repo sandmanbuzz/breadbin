@@ -454,6 +454,12 @@ class Srv(unittest.TestCase):
                           "track %.0f ms (%.2f revolutions); order %s" % (
                               t, ns, mname, ends[0] / 985.248, per, ends[-1] / 985.248,
                               ends[-1] / 985.248 / 200.0, order), file=sys.stderr)
+                    if bad:
+                        k, s_ = bad[0][:2]
+                        off = d64_offset(t, s_) if s_ < ns else 0
+                        print("first bad block %d sector %d ck %02x\n got %s\nwant %s" % (
+                            k, s_, rec[4 * k + 1], got[256 * k:256 * k + 256].hex(),
+                            orig[off:off + 256].hex()), file=sys.stderr)
                     self.assertEqual(bad, [], "track %d: blocks wrong (k, sector, data ok, ck ok)" % t)
                     self.assertEqual(sorted(order), list(range(ns)), "track %d: sectors" % t)
         finally:

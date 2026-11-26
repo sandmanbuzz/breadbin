@@ -74,7 +74,7 @@ zstart:
 ; the auto-ack never pulls DATA. No window: the host reads 14 cycles or more after its flip, whatever
 ; it was doing; the drive answers within 14 (bit/bpl, sta). The host's gap into a flip must be at least
 ; the drive's preparation before that poll plus 10: 8 and 6 inside a byte, 13 into the loop's first
-; byte (dey, bne), 16 into d254 and 17 into the checksum (jsr). Stream: the sector, 256 PLAs (d254..d0,
+; byte (dey, bne), 18 into d255 and 19 into the checksum (pla, jsr). Stream: the sector, 256 PLAs (d254..d0,
 ; d255), the checksum; then busy (CLK held) on the host's ack flip, ATNA cleared when it releases ATN.
 .macro pairs4
 .local p0, p1, p2, p3
@@ -107,18 +107,20 @@ sgo:    lda secp
         ora #$10
         ldy exps
         sty PB                  ; ready: CLK released
-        jsr sv0
         ldy #128
+        jmp lpa                 ; no jsr: it would push over d255 ($0100) and d0 ($01FF)
 lp:     pla
         tax
         ora #$10
-        pairs4
+lpa:    pairs4                  ; (sector, d254), (d253, d252) .. (d1, d0)
         pla
         tax
         ora #$10
         pairs4
         dey
         bne lp
+        pla                     ; d255, from $0100
+        jsr send1
         lda ck
         jsr send1
         lda #$18                ; busy: CLK held, ATNA for the ack
