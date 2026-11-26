@@ -106,8 +106,8 @@ Boot stages for reference: (a) machine KERNAL (stock or JiffyDOS) LOADs the boot
 1. Ultimate: C64 Ultimate, firmware 1.1.0, core 1.49 (from the illegal-ops entry); no REST password; reachable over the LAN. [OBSERVED: HN Setup; HN 2026-10-31 cache session request / REU-not-cause entry (core 1.49 in docs/wip.md "Cache session state")]
 2. REU: the boot banner shows "reu: 32 x 64k" (= 2 MB; CLAUDE.md says 2 MB REU; LOAD REU tests used the end of 2 MB). The Setup table row "REU: configured size" is blank. [OBSERVED: HN 2026-10-30 tests on hardware; HN 2026-11-02 UCI LOAD REU at end of a 2 MB REU]
 3. Command Interface (UCI) enabled; DOS target identifies as "ULTIMATE-II DOS V1.2"; control target "CONTROL TARGET V1.1". [OBSERVED: HN 2026-11-01 UCI as measured]
-4. Machine KERNAL: JiffyDOS (`JiffyDOS-C64.bin`) in the normal state; stock KERNAL by setting Kernal ROM to "" and `machine:reboot` ("changing Kernal ROM over the REST config API does not take effect on machine:reset; it needs machine:reboot"). [OBSERVED: HN 2026-10-31 stage 2 on hardware; experiments/iec-stall/README.md "Running a hardware job"]
-5. Normal configuration: JiffyDOS KERNAL, Software IEC on (device 11, /USB0/), drive A a 1541 with the JiffyDOS 1541-II ROM (`JiffyDOS_1541-II.bin`) on bus 9, the physical 1541 on bus 8, turbo off. Drive B disabled. "DMA Load Mimics ID" normally 8, set to 9 for ucirun runs. [OBSERVED: experiments/iec-stall/README.md; HN Setup; HN 2026-11-01 UCI v1 first run; HN 2026-10-31]
+4. Machine KERNAL: JiffyDOS (`JiffyDOS-C64.bin`) in the normal state; stock KERNAL by setting Kernal ROM to "" and `machine:reboot` ("changing Kernal ROM over the REST config API does not take effect on machine:reset; it needs machine:reboot"). [OBSERVED: HN 2026-10-31 stage 2 on hardware; tools/hw/README.md "Running a hardware job"]
+5. Normal configuration: JiffyDOS KERNAL, Software IEC on (device 11, /USB0/), drive A a 1541 with the JiffyDOS 1541-II ROM (`JiffyDOS_1541-II.bin`) on bus 9, the physical 1541 on bus 8, turbo off. Drive B disabled. "DMA Load Mimics ID" normally 8, set to 9 for ucirun runs. [OBSERVED: tools/hw/README.md; HN Setup; HN 2026-11-01 UCI v1 first run; HN 2026-10-31]
 6. Boot-stall experiments configuration ("clean bus"): Drive A and Software IEC disabled, stock KERNAL host, 1581 removed, root on device 8, kernel loaded by DMA (`plainboot.py`/`dmaboot.py`, `$BA` mimicked as 8); a physical-disk boot via `load"*",8,1` was used in the 2026-11-07 attempts. [OBSERVED: HN various; experiments README]
 7. Turbo: Off in experiments; turbo 4/16/48/64 MHz made no difference to the disk code ("the Ultimate holds I/O accesses to 1 MHz timing or the drive sets every pace" is INFERRED); the code needs 1 MHz. [OBSERVED: HN 2026-10-31 stage 2 on hardware; INFERRED: the explanation]
 8. Software IEC setting: "Software IEC enabled" in normal state; disabled for clean-bus experiments and for nibbler copies; 2026-11-07 config: "Ultimate Software IEC off, drive A on bus 9 with no image, JiffyDOS KERNAL active". [OBSERVED: HN 2026-11-07; nibsetup.sh]
@@ -230,14 +230,14 @@ Drive-side: a talker sends a byte in about 1.8 ms; a block read about 0.55 s; bo
 ## 7. Tools in the repo for hardware experiments
 
 ### 7.1 Rules
-1. Lock: `tools/with-lock -r ultimate -- <command>`; one holder at a time; `-t SECONDS` limits the wait (exit 75 on timeout; default wait an hour); lock files in `$BREADBIN_LOCKDIR` (default `/tmp/breadbin-locks`). Hardware runs "announce the write first, restore the configuration by trap, and read it back". [OBSERVED: tools/with-lock header; docs/process.md "The machine lock"; docs/wip.md "Rules of the road"; experiments/iec-stall/README.md]
+1. Lock: `tools/with-lock -r ultimate -- <command>`; one holder at a time; `-t SECONDS` limits the wait (exit 75 on timeout; default wait an hour); lock files in `$BREADBIN_LOCKDIR` (default `/tmp/breadbin-locks`). Hardware runs "announce the write first, restore the configuration by trap, and read it back". [OBSERVED: tools/with-lock header; docs/process.md "The machine lock"; docs/wip.md "Rules of the road"; tools/hw/README.md]
 2. Never read the screen with long DMA during a disk transfer; do not run other VICE instances during timing tests. [experiments README; CLAUDE.md]
 3. Address: via `BREADBIN_ULTIMATE` or gitignored `.breadbin-local.env` at the repo root (read by tools/ultimate.py `load_local_env`). Never commit it. [tools/ultimate.py; experiments README]
 4. A/B method: alternate variants on the same drive, at least five of each; "one run says nothing". Fix count and stopping rule before boot 1 (R13). [experiments README; HN R13]
 5. Normal state to restore after every run: JiffyDOS KERNAL (`JiffyDOS-C64.bin`), Software IEC on, drive A 1541 JiffyDOS 1541-II ROM on bus 9, physical 1541 on bus 8, turbo off, "DMA Load Mimics ID" 8. Kernal ROM change needs `machine:reboot`. [experiments README]
 6. Physical-disk writes: owner's go needed per write (write-physical.sh header); the physical disk is overwritten.
 
-### 7.2 Scripts (experiments/iec-stall/, all take `BREADBIN_ULTIMATE`)
+### 7.2 Scripts (tools/hw/, all take `BREADBIN_ULTIMATE`)
 - `plainboot.py IMAGE.prg`: DMA boot, root on device 8, reports "OK login after Ns" or STUCK (170 s limit) and appends a stall dump if the kernel has the IEC variables. No DMA read for the first 20 s.
 - `dmaboot.py IMAGE.prg` (+ `IMAGE.lbl`): like plainboot, dumps IEC variables and stack on stall; `BLANK=1` turns the screen off.
 - `decode.py IMAGE.prg`: decodes stall dumps. `stockload.py build/breadbin.prg`: control, 5 stock-KERNAL loads compared byte-for-byte.
@@ -245,17 +245,17 @@ Drive-side: a talker sends a byte in about 1.8 ms; a block read about 0.55 s; bo
 - `bisect.sh COMMIT [N]`: builds a commit in a worktree, writes its image with mcdup, boots N times, restore trap.
 - `atnprobe.py`, `romwin.py`, `envdump.py`, `drvram.sh/.s/.py`, `mcscan.s/.py`, `bench_basic.py` (feed/screen helpers), `uci.s`/`uci.py`/`ucirun.py`/`ucirun.sh` (UCI bench; ucirun.sh sets DMA Load Mimics ID 9 and restores by trap).
 - Disk copy: `mcdup.sh`/`mcdup.py` (slow, verifying, 683 sectors 25-27 min; `--base IMAGE` copies only differing sectors), `nibsetup.sh up|down`, `nibtest.py`, `nibcopy.py`, `write-physical.sh IMAGE.d64` (preflight, takes the lock itself, EXIT-trap restore; exit 0/1/2). Nibbler PRG (not in git) via `NIBBLER=<local path>`.
-- `disksum/disksum.py` + `disksum.s` (read-only whole-disk checksum compare; stalls at sector 0; host test `python3 -m unittest experiments/iec-stall/disksum/test_disksum.py`, 8 tests).
+- `disksum/disksum.py` + `disksum.s` (read-only whole-disk checksum compare; stalls at sector 0; host test `python3 -m unittest experiments/io-stall-2026/disksum/test_disksum.py`, 8 tests).
 - `tools/ultimate.py`: REST client (`Ultimate`, `from_env`, mount/readmem/writemem/pause/resume/reset/reboot/run_prg/drives etc.). `tools/ultimatetest.py`: `UltimateTarget` (same interface as `tools/vicetest.py`; `boot()` mounts image, resets, types `load"*",<BREADBIN_ULTIMATE_BUS or 8>,1`, `run`); `tools/fake_ultimate.py` is the test fake.
 - Tag-archived kernel experiments: `archive/iec-bit-waits`, `iec-gap`, `iec-irqoff`, `iec-nocli`, `iec-pulse-hist` (each one commit; see 1.3).
 
 ### 7.3 How a run is started (commands only)
 - Host tests first: `make test-host`.
 - Boot-series on the physical drive (stock KERNAL, clean bus):
-  `tools/with-lock -r ultimate -- sh -c 'BREADBIN_ULTIMATE=<set> python3 experiments/iec-stall/plainboot.py build/breadbin.prg'`
+  `tools/with-lock -r ultimate -- sh -c 'BREADBIN_ULTIMATE=<set> python3 tools/hw/plainboot.py build/breadbin.prg'`
   (configuration by hand or via `cabletest.sh LABEL N IMAGE.prg`, which sets it and restores).
 - Write an image to the physical disk:
-  `BREADBIN_ULTIMATE=<set> NIBBLER=<local nibbler PRG> experiments/iec-stall/write-physical.sh build/breadbin.d64`
+  `BREADBIN_ULTIMATE=<set> NIBBLER=<local nibbler PRG> tools/hw/write-physical.sh build/breadbin.d64`
 - Boot Breadbin on the Ultimate without keys: `ucirun.sh 'cmd' ...`; tests: `BREADBIN_TARGET=ultimate BREADBIN_ULTIMATE=<set> python3 -m unittest tests.test_system.Boot.test_02_echo ...` (run from the `tests/` directory per HN R8), with `BREADBIN_ULTIMATE_BUS=9` if drive A is on 9. Hardware list: HN "Hardware list".
 - Check a class's target (`grep -n "Vice(\|make_target" tests/test_system.py`) before a hardware run: only Boot, keyboard, console use `make_target`.
 

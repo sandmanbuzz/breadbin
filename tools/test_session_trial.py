@@ -1,4 +1,4 @@
-"""Host tests for experiments/iec-stall/session.py (the hardware trial runner), against the fake
+"""Host tests for tools/hw/session.py (the hardware trial runner), against the fake
 Ultimate only. A small scripted C64 stand-in turns the runner's keystrokes and PRG runs into
 screen text on a virtual clock, so a 90-minute plan runs in a second and no real device is touched.
 """
@@ -14,7 +14,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "hw"))
 
 import fake_ultimate  # noqa: E402
 import mkimage  # noqa: E402
@@ -532,7 +532,7 @@ class Session1(Base):
         self.assertTrue(any("ticks label: $004a" in c for c in self.comments()))
 
     def test_the_session1_plan_file_runs_end_to_end(self):
-        plan = os.path.join(HERE, "..", "experiments", "iec-stall", "plans", "session1.plan")
+        plan = os.path.join(HERE, "..", "tools", "hw", "plans", "session1.plan")
         sim = Sim(self.fake, self.prg, loads=["ok"] * 38, boots=["ok"] * 36, labels=self.labels)
         self.plan(open(plan).read())
         self.run_session(sim)
@@ -675,7 +675,7 @@ class Session2(Base):
         self.assertEqual(len([r for r in rows if r["arm"] == "J" and r["outcome"] != "skipped"]), 4)
 
     def test_the_session2_plan_file_runs_end_to_end(self):
-        plan = os.path.join(HERE, "..", "experiments", "iec-stall", "plans", "session2.plan")
+        plan = os.path.join(HERE, "..", "tools", "hw", "plans", "session2.plan")
         sim = Sim(self.fake, self.prg, loads=["ok"] * 16, boots=["ok"] * 44, labels=self.labels)
         self.plan(open(plan).read())
         self.run_session(sim)
@@ -720,7 +720,7 @@ class Session3(Base):
         self.assertEqual([session.arm_kernel(a) for a in "ZSGHT"], ["dma", "disk", "dma", "disk", "disk"])
         self.assertEqual([session.arm_stock(a) for a in "ZSGHTKD"], [False, True, False, False, True, False, False])
         self.assertEqual([session.ARM_FAIL_LIMITS[a] for a in "ZSGH"], [4, 4, 4, 4])
-        plans = os.path.join(HERE, "..", "experiments", "iec-stall", "plans")
+        plans = os.path.join(HERE, "..", "tools", "hw", "plans")
         whole = session.expand(session.parse_plan(open(os.path.join(plans, "session3.plan")).read()))
         self.assertEqual("".join(a for _, _, a in whole), "DZ" * 8 + "TS" * 8 + "DG" * 8 + "KH" * 8)
         parts = []

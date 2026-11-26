@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run mcdup.py on the stock KERNAL with a clean bus, restoring the Ultimate's configuration afterwards.
-#   BREADBIN_ULTIMATE=host tools/with-lock -r ultimate -- experiments/iec-stall/mcdup.sh [--dst 8|10] [--image F]
+#   BREADBIN_ULTIMATE=host tools/with-lock -r ultimate -- tools/hw/mcdup.sh [--dst 8|10] [--image F]
 # (take the lock around the whole script: it reconfigures the machine)
 H=$BREADBIN_ULTIMATE; here=$(cd "$(dirname "$0")" && pwd)
 put(){ curl -s -m10 -X PUT "http://$H/v1/configs/$1?value=$2" >/dev/null; }

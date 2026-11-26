@@ -1,6 +1,6 @@
 """Host-only tests for disksum.py: the checksum definition, the d64 layout and the comparer. No hardware.
 
-    python3 -m unittest experiments/iec-stall/disksum/test_disksum.py
+    python3 -m unittest experiments/io-stall-2026/disksum/test_disksum.py
 """
 import os
 import random

@@ -1,4 +1,4 @@
-"""Host tests for experiments/iec-stall/session5.py (session 5 acceptance runner), against the fake Ultimate
+"""Host tests for tools/hw/session5.py (session 5 acceptance runner), against the fake Ultimate
 only, on a virtual clock. A scripted C64 stand-in turns the runner's keystrokes into screen text and results.
 No real device is touched; the tools disk is built with ca65/ld65 from a stand-in release tree made of this
 repo's build (skipped when it is not built)."""
@@ -15,7 +15,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(ROOT, "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(ROOT, "tools", "hw"))
 
 import fake_ultimate  # noqa: E402
 import mkimage  # noqa: E402
@@ -586,7 +586,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.fake.config_puts, [])
 
     def test_the_committed_plan(self):
-        order = session5.parse_plan(open(os.path.join(ROOT, "experiments", "iec-stall", "plans",
+        order = session5.parse_plan(open(os.path.join(ROOT, "tools", "hw", "plans",
                                                       "session5.plan")).read())
         self.assertEqual(order, [("1", "W", 300), ("2", "B", 300), ("3", "R", 50)])
 

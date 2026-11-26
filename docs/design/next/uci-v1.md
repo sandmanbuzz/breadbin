@@ -17,14 +17,14 @@ kernel never touches `$DF1B-$DF1F`.
 1. VICE, stock and JiffyDOS ROMs: boot unchanged; `mount uci /u` says "no such device"; smoke, Drives, Persistence, REU tests pass;
    `make size` delta quoted.
 2. Bench: `mount uci /u`; `mount` lists it; `ls /u/Temp` and `ls -l` match the host.
-3. `cat` of a pattern file made by the standalone `experiments/iec-stall/uci.py write` shows the right bytes; `wc` says 32768.
+3. `cat` of a pattern file made by the standalone `tools/hw/uci.py write` shows the right bytes; `wc` says 32768.
 4. `cp /bin/as /u/Temp/as`; `/u/Temp/as` runs; `cd /u/Temp; ./as` runs.
 5. A 100 KB write completes, `ls -l` says 102400, and the standalone tool reads the same bytes after a reset.
 6. `cp /u/Temp/a /u/Temp/b`, `mv`, `rm`, `mkdir`, `rmdir` and the error cases give the same messages as on c64fs.
 
 ## 2. The smallest transport
 
-Registers, as used by the working tool `experiments/iec-stall/uci.s` (VERIFIED on the bench): `$DF1C` control (write `$01` PUSH_CMD,
+Registers, as used by the working tool `tools/hw/uci.s` (VERIFIED on the bench): `$DF1C` control (write `$01` PUSH_CMD,
 `$02` DATA_ACC, `$04` ABORT, `$08` CLR_ERR; read bit 7 data available, bit 6 status available, bits 5-4 state 00 idle / 01 busy /
 10 last / 11 more, bit 3 error); `$DF1D` command FIFO (write) and ID `$C9` (read); `$DF1E` data; `$DF1F` status text. **Polled**: the
 completion IRQ hung the interface on 1.1.0 (measured).
@@ -183,7 +183,7 @@ and IEC are never reached. That covers the namei hook, the sites, the slots and 
 (probe absent -> ENODEV; full matrix at the milestone).
 
 **Minimal hardware run** (~15 minutes, under `tools/with-lock`): mount the image, reset, type through the key buffer by DMA (`feed`
-in `experiments/iec-stall/bench_basic.py`; works because `kbd.s` keeps `$0277`/`$C6`), read screen RAM; section 1 items 2-6; cross-check
+in `tools/hw/bench_basic.py`; works because `kbd.s` keeps `$0277`/`$C6`), read screen RAM; section 1 items 2-6; cross-check
 bytes with the standalone `uci.py` after a reset. `/Temp` (Ultimate RAM disk) for speed, one USB/SD path for persistence.
 
 ## 8. Risks

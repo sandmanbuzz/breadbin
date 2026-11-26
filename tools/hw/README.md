@@ -1,4 +1,13 @@
-# IEC stall on the physical 1541
+# Hardware tools (`tools/hw/`)
+
+The one place for the scripts that drive the real C64 Ultimate and the physical 1541: boot and run, drive and
+machine inspection, disk imaging, the UCI bench, and the trial runners (`session.py`, `session5.py`, `plans/`).
+Agent entry points that wrap these live in `.blocks/` (see `.blocks/INDEX.md`); typing and screen reads go through
+`tools/ultimatetest.py`. Everything here takes `BREADBIN_ULTIMATE` and runs under `tools/with-lock -r ultimate`.
+Moved here on 2026-11-26 from `experiments/iec-stall/`; the closed IEC-stall investigation's results and one-shot
+scripts are archived in `experiments/io-stall-2026/`. Historical entries in `docs/` were path-updated, not rewritten.
+
+## IEC stall tools (history, still working)
 
 Stage 2 of the bus driver (`src/kernel/iec.s`, M0-4) works against the Ultimate's emulated 1541
 and under VICE, but stalls the root mount on a physical 1541 in most boots. Findings and the
@@ -40,7 +49,7 @@ The copy path uses one nibbler and one way to start it.
 
   ```sh
   tools/with-lock -r ultimate -- sh -c '
-    cd experiments/iec-stall &&
+    cd tools/hw/ &&
     BREADBIN_ULTIMATE=host ./nibsetup.sh up IMAGE_ON_THE_ULTIMATE &&
     BREADBIN_ULTIMATE=host NIBBLER=/path/local/keym.d.nibbler.prg python3 nibcopy.py IMAGE_ON_THE_ULTIMATE ;
     BREADBIN_ULTIMATE=host ./nibsetup.sh down'
@@ -51,10 +60,10 @@ The copy path uses one nibbler and one way to start it.
 
 ## Writing an image to the physical 1541: one command
 
-`write-physical.sh IMAGE.d64` is the supported way to put a disk image on the physical 1541 (device 8). Run it from the repository root or from `experiments/iec-stall`. It takes the `ultimate` lock itself.
+`write-physical.sh IMAGE.d64` is the supported way to put a disk image on the physical 1541 (device 8). Run it from the repository root or from `tools/hw/`. It takes the `ultimate` lock itself.
 
 ```sh
-BREADBIN_ULTIMATE=HOST NIBBLER=/local/keym.d.nibbler.prg experiments/iec-stall/write-physical.sh build/breadbin.d64
+BREADBIN_ULTIMATE=HOST NIBBLER=/local/keym.d.nibbler.prg tools/hw/write-physical.sh build/breadbin.d64
 ```
 
 - **Duration:** about 50 s on the bench (the owner's observation). The copy waits up to 1,500 s before it reports a timeout, so a long wait is not by itself a failure.
@@ -95,7 +104,7 @@ dforge.prg (30,529 bytes, load `$0801`) is on the Ultimate's SD card at `SD/dfor
 
 **Usage:**
 ```sh
-BREADBIN_ULTIMATE=host python3 experiments/iec-stall/dfcopy.py build/breadbin.d64
+BREADBIN_ULTIMATE=host python3 tools/hw/dfcopy.py build/breadbin.d64
 ```
 
 **Timing comparison:**

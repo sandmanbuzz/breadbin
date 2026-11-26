@@ -13,7 +13,7 @@ and prints one row per arm: loops, the histogram of stolen cycles (delta - loop 
 largest gap in cycles and microseconds. Changes no configuration; leaves the machine resumed.
 
     BREADBIN_ULTIMATE=host tools/with-lock -r ultimate -- \
-        python3 experiments/iec-stall/haltprobe.py [--idle 60 --r1 60 --r01 30 --r1000 60 --reu 30] [--blank]
+        python3 tools/hw/haltprobe.py [--idle 60 --r1 60 --r01 30 --r1000 60 --reu 30] [--blank]
 
 Importable: run(u, ...) takes any object with the Ultimate client's methods (tools/fake_ultimate.py
 stands in for it in tools/test_haltprobe.py).
