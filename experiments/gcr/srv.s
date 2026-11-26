@@ -1,0 +1,153 @@
+; srv: the lab's drive server (docs/design/fast2.md step 2). Reads a set of sectors of the track under
+; the head in the order their headers come round, and sends each to the host as it is decoded: the
+; sector number, d254..d0, d255, the checksum (258 bytes, the byte protocol of snd). Done when the set
+; is empty: `done` set, CLK left held (busy).
+;
+; Lab code: no timeouts (a sector that is not on the track hangs it), no id or header checksum compare,
+; no ATN check. The head must be on the track and the density set (seek.s); rd's tables built (gen_rd).
+; In (zero page, poked by the host): trkp = rd_perm(track), nwant, want[0..nwant-1] = rd_perm(sector).
+;
+; Drive memory (read mode, fast2.md): zero page holds the variables, the send code and the set; the
+; stack page the output; $0200 the reader; $0300-$078E the tables. Entry: start, in zero page.
+;
+; Header. A sync, then the raw GCR bytes o0..o4 of $08, checksum, sector, track: o0 is $52 for a
+; header ($55 for a data block). Sector and track are decoded with rd's tables (byte2 = T4[o2&$0F] ^
+; T5[o3], byte3 = T6[o3&$03] + T7[o4] + 1) and compared in their permuted form. The work after o4 is
+; under 230 cycles (the set search is 7 a sector); the data block's sync is 14 bytes on (at least 364).
+.setcpu "6502X"
+.include "rdtabs.inc"
+VIA2 = $1c00
+DATA = $1c01
+DDRA = $1c03
+PCR  = $1c0c
+PB   = $1800
+
+zb    = $00                     ; sndwin.inc's
+z1    = $01
+z2    = $02
+z3    = $03
+n     = $04                     ; bytes left in this stage
+stg   = $05                     ; the send stage: 0 the sector, 1 the stream, 2 the checksum
+exps  = $06                     ; the port value for ready
+secp  = $07                     ; the sector being sent (permuted)
+o2    = $08
+o3    = $09
+trkp  = $0a
+nwant = $0b
+want  = $e0                     ; up to 21 (zone 3), unordered; a hit is replaced by the last
+WANT_MAX = 21
+
+        .org $0010
+zstart:
+sgo:    ldy exps
+        ldx #$0a
+        lda #1
+        sta n
+        lda #0
+        sta stg
+        lda secp
+        .include "sndwin.inc"
+        dec n
+        beq last
+        pla
+        jmp nx
+last:   ldx stg
+        inc stg
+        cpx #1
+        bcs l1
+        ldx #$0a                ; the sector is out: the stream, 256 bytes (n is 0), d255 the last
+        pla
+        jmp nx
+l1:     bne l2
+        inc n                   ; the checksum, one byte
+        ldx #$0a
+        lda ck
+        jmp nx
+l2:     jmp next
+start:  sei
+        cld
+        lda $1c0b
+        ora #$01
+        sta $1c0b               ; ACR: port A latched at byte-ready
+        lda VIA2
+        ora #$04
+        sta VIA2                ; motor on
+        lda #$ee
+        sta PCR                 ; read mode, byte-ready to V
+        lda #0
+        sta DDRA
+        lda PB                  ; the device number jumpers read back in bits 5 and 6
+        and #$60
+        ora #$01
+        sta exps
+        lda #$08
+        sta PB                  ; CLK held: busy
+hold:   lda PB                  ; until the host holds DATA
+        lsr
+        bcc hold
+        jmp next
+zend:
+.assert zend <= want, error, "srv: the send code runs into the set"
+.assert want + WANT_MAX <= $100, error, "srv: the set leaves zero page"
+.assert nwant < zstart, error, "srv: the variables run into the code"
+
+        .org $0200
+next:   lda nwant
+        bne find
+        inc done
+        jmp *
+find:   bit VIA2                ; a sync
+        bmi find
+        lda DATA
+        clv
+h0:     bvc h0
+        clv
+        lda DATA
+        cmp #$52                ; a header?
+        bne find
+h1:     bvc h1                  ; o1: not needed
+        clv
+h2:     bvc h2
+        clv
+        lda DATA
+        sta o2
+h3:     bvc h3
+        clv
+        lda DATA
+        sta o3
+h4:     bvc h4
+        clv
+        ldy DATA                ; o4
+        and #$03                ; A is o3
+        tax
+        lda T6,x
+        sec
+        adc T7,y                ; rd_perm(track)
+        cmp trkp
+        bne find
+        lda o2
+        and #$0f
+        tax
+        lda T4,x
+        ldx o3
+        eor T5,x                ; rd_perm(sector)
+        ldx nwant
+sl:     cmp want-1,x
+        beq hit
+        dex
+        bne sl
+        beq find
+hit:    sta secp
+        ldy nwant
+        lda want-1,y
+        sta want-1,x
+        dec nwant
+        .include "rdloop.inc"
+        lda d255
+        sta $0100               ; over the block id: the 256th PLA
+        jmp sgo
+d255:   .byte 0
+ck:     .byte 0
+done:   .byte 0
+end:
+.assert end <= $0300, error, "srv: the page runs into the tables"

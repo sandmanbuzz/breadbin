@@ -39,48 +39,13 @@ w0:     bit PORT                ; the drive is up when it holds CLK
         sta $dc0f               ; timer B from $FFFF, counting cycles
         lda #0
         sta cnt
-.macro window st
-.local w1, safe, go
-        ldx gox
-w1:     bit PORT                ; the drive releases CLK when its byte is ready
-        bvc w1
-        bit blank
-        bmi go
-safe:   sec                     ; no bad line in the next 100 cycles (jif_safe)
-        lda $d011
-        sbc $d012
-        and #7
-        cmp #3
-        bcc safe
-go:     stx PORT                ; go                                0
-        ldx prev                ; (the previous byte, stored now)    4
-        lda U,x                 ;                                   8
-st:     sta buf+255             ; (its low byte walks down)         12
-        lda PORT                ; bits 0, 1                         16
-        lsr
-        lsr
-        nop
-        eor PORT                ; bits 2, 3                         26
-        lsr
-        lsr
-        bit $02
-        eor PORT                ; bits 4, 5                         37
-        lsr
-        lsr
-        bit $02
-        eor PORT                ; bits 6, 7                         48
-        eor iob
-        bit $02
-        bit PORT                ; status                            59
-        sty PORT                ; busy                              63
-        sta prev
-.endmacro
-la:     window st1
+.include "rxwin.inc"
+la:     window st1, buf+255
         dec st1+1
         dec cnt
         beq tail
         jmp la
-tail:   window st2
+tail:   window st2, buf+255
         lda #0
         sta $dc0f               ; stop
         ldx prev

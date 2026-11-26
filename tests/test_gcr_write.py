@@ -347,6 +347,112 @@ class Snd(unittest.TestCase):
             lab.close()
 
 
+SRV_TRKP, SRV_NWANT, SRV_WANT = 0x0a, 0x0b, 0xe0      # srv.s: trkp, nwant, want
+
+
+class Srv(unittest.TestCase):
+    """srv.s, the lab drive server (fast2.md step 2): asked for every sector of a track, it reads them in
+    the order the headers come round and sends each as it is decoded; rxs.s receives them on the C64
+    and stamps each block's end. One track per zone, screen on and blanked. Every block is compared with
+    the image."""
+    TRACKS = (18, 1, 25, 31)
+
+    def test_read_tracks(self):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        from test_gcr_drive import build_org
+        cap, _ = assemble("cap.s")
+        seek, _ = assemble("seek.s")
+        with tempfile.TemporaryDirectory() as tmp:
+            grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
+            srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp)
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"))
+            rx, xorg, xlbl = build_org(os.path.join(LAB, "rxs.s"), tmp)
+        nz = slbl["zend"] - slbl["zstart"]
+        srv_z, srv_p = srv[:nz], srv[nz:]
+        self.assertEqual(len(srv_p), slbl["end"] - slbl["next"])
+        jobs, hblk = gen_tabs.rd_gen()
+        REC, DEST = 0x1800, 0x2000
+        lab = Lab("srv")
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        rates = []
+        try:
+            _, cur, _ = Write2.header_here(self, lab, cap)
+            lab.mon("device c:")
+            lab.poke(xorg, rx, "c")
+            lab.mon("device 8:")
+            for tgt in self.TRACKS:
+                cpb = gcr.cycles_per_byte(tgt)
+                lab.poke(0x300, seek)
+                lab.poke(0x04, bytes([2 * abs(tgt - cur), 1 if tgt > cur else 0xff,
+                                      {26: 3, 28: 2, 30: 1, 32: 0}[cpb] << 5]))
+                self.assertTrue(lab.run(0x300, 0x03), "seek to %d" % tgt)
+                _, t, _ = Write2.header_here(self, lab, cap)
+                self.assertEqual(t, tgt)
+                cur = t
+                ns = gcr.sectors(t)
+                for blank in (0, 0x80):
+                    lab.poke(grorg, grd)
+                    lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
+                    lab.poke(gen_tabs.RD_GEN_H, hblk)
+                    self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
+                    lab.poke(slbl["zstart"], srv_z)
+                    lab.poke(slbl["next"], srv_p)
+                    lab.poke(SRV_TRKP, bytes([gen_tabs.rd_perm(t)]))
+                    lab.poke(SRV_NWANT, bytes([ns]))
+                    lab.poke(SRV_WANT, bytes(gen_tabs.rd_perm(s) for s in range(ns)))
+                    lab.mon("r pc=%04x" % slbl["start"])
+                    lab.mon("device c:")
+                    lab.poke(xlbl["done"], b"\0", "c")
+                    lab.poke(xlbl["blank"], bytes([blank]), "c")
+                    lab.poke(xlbl["nblk"], bytes([ns]), "c")
+                    lab.poke(REC, bytes(4 * ns), "c")
+                    lab.mon("r pc=%04x" % xorg)
+                    ok = False
+                    for _ in range(40):
+                        lab.s.sendall(b"x\n")
+                        time.sleep(1.0)
+                        lab.s.sendall(b"\n")
+                        lab._read()
+                        lab.mon("device c:")
+                        if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
+                            ok = True
+                            break
+                    if not ok:
+                        c64 = lab.mon("r"), lab.peek(xlbl["prev"], xlbl["done"], "c").hex()
+                        lab.mon("device 8:")
+                        print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
+                              lab.peek(SRV_WANT, SRV_WANT + 20).hex(), file=sys.stderr)
+                    lab.mon("device c:")
+                    rec = lab.peek(REC, REC + 4 * ns - 1, "c")
+                    got = lab.peek(DEST, DEST + 256 * ns - 1, "c")
+                    lab.mon("device 8:")
+                    self.assertTrue(ok, "track %d: the C64 did not receive every block (blank %d)" % (t, blank))
+                    order, ends, bad = [], [], []
+                    for k in range(ns):
+                        s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
+                        order.append(s_)
+                        ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
+                        off = d64_offset(t, s_) if s_ < ns else 0
+                        blk = got[256 * k:256 * k + 256]
+                        x = 0
+                        for b in blk:
+                            x ^= b
+                        if s_ >= ns or blk != orig[off:off + 256] or ck != x:
+                            bad.append((k, s_, blk == orig[off:off + 256], ck == x))
+                    per = (ends[-1] - ends[0]) / (ns - 1) / 985.248
+                    rates.append((t, blank, per))
+                    print("track %2d (%d sectors), screen %-7s: first block %.1f ms, then %.1f ms a block, "
+                          "track %.0f ms (%.2f revolutions); order %s" % (
+                              t, ns, "blanked" if blank else "on", ends[0] / 985.248, per, ends[-1] / 985.248,
+                              ends[-1] / 985.248 / 200.0, order), file=sys.stderr)
+                    self.assertEqual(bad, [], "track %d: blocks wrong (k, sector, data ok, ck ok)" % t)
+                    self.assertEqual(sorted(order), list(range(ns)), "track %d: sectors" % t)
+        finally:
+            lab.close()
+
+
 def gcr_header_ts(hdr):
     d = gcr.decode(hdr)
     return d[3], d[2]
