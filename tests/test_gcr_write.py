@@ -72,16 +72,16 @@ class Lab:
         self.s.sendall((cmd + "\n").encode())
         return self._read(timeout)
 
-    def poke(self, addr, data):
+    def poke(self, addr, data, dev="8"):
         for i in range(0, len(data), 16):
-            self.mon("> 8:%04x %s" % (addr + i, " ".join("%02x" % b for b in data[i:i + 16])))
+            self.mon("> %s:%04x %s" % (dev, addr + i, " ".join("%02x" % b for b in data[i:i + 16])))
 
-    def peek(self, a, b):
-        out = self.mon("m 8:%04x 8:%04x" % (a, b))
+    def peek(self, a, b, dev="8"):
+        out = self.mon("m %s:%04x %s:%04x" % (dev, a, dev, b))
         mem = {}
         if os.environ.get('LABDBG'):
             print("peek", repr(out), file=sys.stderr)
-        for m in re.finditer(r">8:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})", out):
+        for m in re.finditer(r">%s:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})" % dev.upper(), out):
             for i, h in enumerate(m.group(2).split()):
                 mem[int(m.group(1), 16) + i] = int(h, 16)
         return bytes(mem[x] for x in range(a, b + 1))
@@ -266,6 +266,70 @@ class Write2(unittest.TestCase):
             self.assertEqual(b[off:off + 256], data, "track %d" % t)
         diff = {i // 256 for i in range(len(a)) if a[i] != b[i]}
         self.assertEqual(diff, want, "sectors changed beyond the targets: %s" % sorted(diff - want))
+
+
+class Snd(unittest.TestCase):
+    """snd.s: rd reads the sector under the head, snd sends it to the C64 in fast.km's byte protocol with
+    the permutation undone in its port tables; rx64.s receives it in the kernel's jif_rx window and
+    times the transfer on CIA 1 timer B."""
+
+    def test_send_block(self):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        from test_gcr_drive import build_org
+        cap, _ = assemble("cap.s")
+        with tempfile.TemporaryDirectory() as tmp:
+            rd, rorg, rlbl = build_org(os.path.join(LAB, "rd.s"), tmp)
+            grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
+            gen_tabs.write_snd(os.path.join(tmp, "sndtab.inc"), rlbl["d255"], rlbl["ck"])
+            snd, sorg, slbl = build_org(os.path.join(LAB, "snd.s"), tmp)
+            rx, xorg, xlbl = build_org(os.path.join(LAB, "rx64.s"), tmp)
+        jobs, hblk = gen_tabs.rd_gen()
+        lab = Lab("snd")
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        try:
+            hdr, t, s_ = Write2.header_here(self, lab, cap)
+            off = d64_offset(t, s_)
+            data = orig[off:off + 256]
+            lab.poke(grorg, grd)
+            lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
+            lab.poke(gen_tabs.RD_GEN_H, hblk)
+            self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
+            lab.poke(rorg, rd)
+            lab.poke(rlbl["hdr"], bytes(hdr)[::-1])
+            self.assertTrue(lab.run(rorg, rlbl["done"]), "rd did not finish")
+            lab.poke(sorg, snd)
+            lab.mon("r pc=%04x" % sorg)
+            lab.mon("device c:")
+            lab.poke(xorg, rx, "c")
+            lab.poke(xlbl["done"], b"\0", "c")
+            lab.mon("r pc=%04x" % xorg)
+            ok = False
+            for _ in range(30):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.s.sendall(b"\n")
+                lab._read()
+                lab.mon("device c:")
+                if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
+                    ok = True
+                    break
+            self.assertTrue(ok, "the C64 did not receive the block: drive %s" % lab.mon("device 8:"))
+            got = lab.peek(0x0a00, 0x0aff, "c")
+            ck = lab.peek(xlbl["ck"], xlbl["ck"], "c")[0]
+            tm = lab.peek(xlbl["tlo"], xlbl["thi"], "c")
+            cyc = 0xFFFF - (tm[0] | tm[1] << 8)
+            x = 0
+            for b in data:
+                x ^= b
+            print("track %d sector %d: %s, checksum %s; 257 bytes in %d C64 cycles (%.1f ms PAL, %.1f a byte)"
+                  % (t, s_, "matches" if got == data else "DIFFERS", "ok" if ck == x else "BAD", cyc,
+                     cyc / 985.248, cyc / 257), file=sys.stderr)
+            self.assertEqual(got, data)
+            self.assertEqual(ck, x)
+        finally:
+            lab.close()
 
 
 def gcr_header_ts(hdr):

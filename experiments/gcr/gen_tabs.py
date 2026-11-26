@@ -248,6 +248,28 @@ def write_rdgen(path):
         f.write("JOBS = $%02x\n" % RD_GEN_JOBS)
 
 
+# --- snd.s: the sender's nibble tables, the permutation undone ---------------------------------------
+def snd_stab(n):
+    """The port for a nibble's bits 0 and 1 (CLK, DATA; a 0 pulls the line), and bits 2 and 3 one place
+    down (the sender shifts them up): src/mod/fast.s d_stab."""
+    n = ~n
+    return ((n & 1) << 3 | (n & 4) | (n & 2) | (n & 8) >> 3) & 15
+
+
+def snd_tables():
+    """(lo, hi): 16 bytes each, indexed by a permuted nibble, giving the port bits of the true one."""
+    return (bytes(snd_stab(RD_TAU.index(t)) for t in range(16)),
+            bytes(snd_stab(RD_SIG.index(s)) for s in range(16)))
+
+
+def write_snd(path, d255, ck):
+    lo, hi = snd_tables()
+    with open(path, "w") as f:
+        f.write("RD_D255 = $%04x\nRD_CK = $%04x\n" % (d255, ck))
+        f.write(".macro snd_lo\n.byte %s\n.endmacro\n" % ",".join("$%02x" % x for x in lo))
+        f.write(".macro snd_hi\n.byte %s\n.endmacro\n" % ",".join("$%02x" % x for x in hi))
+
+
 def rd_image():
     """The tables as one contiguous block: {first address: bytes} (holes zero)."""
     mem, _ = rd_layout()
