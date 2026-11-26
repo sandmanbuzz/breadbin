@@ -168,7 +168,8 @@ class Write(unittest.TestCase):
 class Write2(unittest.TestCase):
     """wr2.s, the on-the-fly encoder-writer, in every zone and on the extended tracks: one VICE, a
     42-track image; per track seek.s steps the head, cap.s finds a header (and leaves the drive at
-    `jmp *` with interrupts off, so zero page and the stack page can be filled), wr2 writes it."""
+    `jmp *` with interrupts off, so zero page and the stack page can be filled), gen.s builds the
+    tables on the drive (seek and cap have clobbered them: a decode-to-encode switch), wr2 writes."""
     TRACKS = (17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41)
 
     def header_here(self, lab, cap):
@@ -192,6 +193,8 @@ class Write2(unittest.TestCase):
         seek, _ = assemble("seek.s")
         with tempfile.TemporaryDirectory() as tmp:
             wr2, org, lbl = build_org(os.path.join(LAB, "wr2.s"), tmp)
+            gen, gorg, glbl = build_org(os.path.join(LAB, "gen.s"), tmp)
+        gen = gen[:glbl["upload"] - gorg]
         lab = Lab("wr2", tracks=42)
         wrote = []
         try:
@@ -206,8 +209,10 @@ class Write2(unittest.TestCase):
                 self.assertEqual(t, tgt, "seek landed on track %d" % t)
                 cur = t
                 data = bytes((i * 37 + t) & 255 for i in range(256))
+                lab.poke(gorg, gen)               # the tables, built on the drive (seek and cap clobbered them)
+                self.assertTrue(lab.run(gorg, 0x0750), "gen did not finish")
                 lab.poke(org, wr2)                # code first: its .res bytes would wipe hdr, k and the slides
-                for a, bs in sorted(gen_tabs.wr2_image(data, hdr, cpb, lbl).items()):
+                for a, bs in sorted(gen_tabs.wr2_image(data, hdr, cpb, lbl, tables=False).items()):
                     lab.poke(a, bs)
                 self.assertTrue(lab.run(org, lbl["done"]), "wr2 did not finish on track %d" % t)
                 print("wrote track %d sector %d (%d cycles/byte)" % (t, s_, cpb), file=sys.stderr)

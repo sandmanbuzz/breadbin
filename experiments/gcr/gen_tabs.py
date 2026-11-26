@@ -62,12 +62,12 @@ def six_tables():
 WR2_SLIDES = ("z0", "z1", "z2", "z3", "z4", "zt")
 
 
-def wr2_image(data, hdr, cpb, lbl):
+def wr2_image(data, hdr, cpb, lbl, tables=True):
     """Everything wr2.s needs in drive RAM besides its code: {address: bytes}. The ring at $0100 holds
     $07 and d0..d254; the last group (d255, checksum, 0, 0) goes in precomputed; each slide's branch
-    offset skips (cpb - 26) / 2 fewer NOPs than all three."""
+    offset skips (cpb - 26) / 2 fewer NOPs than all three. tables=False: gen.s builds them on the drive."""
     blk = gcr.datablock(data)
-    img = {a: bytes(t) for a, t in six_tables().items()}
+    img = {a: bytes(t) for a, t in six_tables().items()} if tables else {}
     img[0x0100] = bytes([7]) + bytes(data[:255])
     img[lbl["hdr"]] = bytes(hdr)[::-1]
     img[lbl["k"]] = blk[320:325]

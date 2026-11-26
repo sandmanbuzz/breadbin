@@ -577,6 +577,32 @@ Read: `src/drives/drivecode1541.s`, `src/install.s`, `src/save.s`, `src/resident
 
 Not run: any Krill code; the decode loop's cycle counts (read off the source's comments); a physical 1541; the Ultimate; a c64fs-shaped workload.
 
+### 18.19 Our own GCR encoder: written on the fly, open-loop, every zone to track 41 (VICE, 2026-11-26)
+
+Lab code in `experiments/gcr/`; oracle `tools/gcr.py` (host, 4 bytes to 5, header and data frames, zone table to track 42). Tests: `tools/test_gcr_drive.py` (py65: encoders, the writer against a model drive, the table generator) and `tests/test_gcr_write.py` (VICE's 1541 driven from the monitor with `device 8:`).
+
+**Encoder speed, one 260-byte frame, drive cycles (py65, all byte-exact against the oracle).**
+
+| Version | Cycles | Bytes | Note |
+|---|---|---|---|
+| `enc.s` | 24,405 | 613 | baseline, shifts |
+| `enc2.s` | 10,986 | 768 | two tables (c>>2, c&255), ORs |
+| `enc3.s` | 4,959 | 2,560 | seven position tables, unrolled: a floor, does not fit a 2 KB drive |
+| `wr2.s` | 0 extra | 248 + 1,536 tables | encodes **while writing**: the encode hides inside the byte times |
+
+**`wr2.s`: the writer (one page, `$0700`).** The 1541's bit clock and CPU share the 16 MHz crystal, so a written byte is exactly 26, 28, 30 or 32 cycles (tracks 1-17, 18-24, 25-30, 31-42). After the last sync byte-ready the writer is open-loop: every group of four data bytes takes exactly five byte times, and each `sta $1C01` lands a fixed distance after its byte-ready. Model drive: stores 10 to 20 cycles after byte-ready in every zone at every start phase (6 cycles of slack at 26).
+- Data: the frame ring in the stack page (`$0100` = `$07`, then d0..d254), read with `pla`; SP is the pointer and the loop counter (`tsx; cpx #$ff`, which also keeps carry clear). The last group (d255, checksum, 0, 0) comes in as 5 precomputed GCR bytes: the host has the cycles.
+- Tables (c is the ten-bit code of a byte): TA = c>>2 in zero page (`lda zp,x`, 4 cycles), U4 = c>>4, P = (c&3)<<6 | c>>8, Q = (c&15)<<4 | c>>6, L6 = (c&63)<<2, TH = c&255 at `$0200`-`$0600`. P and Q are two of the seven position tables each holding a disjoint pair; the halves are split with `eor/and/eor` (((a ^ t) & m) ^ t).
+- Zones: before each store a `bcc` (carry is always clear) jumps into a three-NOP slide; its offset byte is patched per zone (3, 5, 7, 9 cycles). Segment cycles at 26: 30, 27, 27, 23, 23 = 130.
+- State exploited: PCR is ours (`$EE`), so write and read mode are constant stores; the header compare counts down over a reversed copy (no `cpx`). Entry: header (10 GCR bytes, reversed), k (5 + 2 gap bytes) and the slide offsets poked; exits at `jmp *` with `done` set, read mode, port A input. Interrupts off, no stack use, zero page and `$0100`-`$06FF` are its own: the DOS is gone until reset.
+- Measured (VICE, stock ROMs, one 42-track image): tracks 1, 17, 18, 24, 25, 30, 31, 35, 36, 40, 41, each found by `seek.s` (stepping plus density bits) and a header hunt, each written sector byte-exact in the image, no other sector changed.
+
+**`gen.s`: the tables built on the drive (the switch cost).** Every table entry is f(high nibble's code) | g(low nibble's code). The generator runs from the stack page before the ring arrives, derives the five g tables from the 16-byte nibble table into page 7 (scratch until the writer arrives), and patches the f parts and each row's base into its inner loop's operands. 20,424 cycles (about 20 ms, about one track step), 177 bytes uploaded instead of 1,536.
+
+**Decode versus encode on one drive.** Both code pages fit; both table sets do not. The switch is a table rebuild (about 20 ms), so the place to switch is where the head moves anyway: collect writes, sort by track, encode once per run, switch back (a write-coalescing flush in the REU cache is the natural home; kernel work, not started). Verify does not fit the writer's page (8 bytes free); verify by reading back with the reader, which compares the same GCR the DOS verify does.
+
+Not run: JiffyDOS ROMs; the Ultimate; the physical 1541 (and whether its head reaches 41); a link (data is poked from the monitor); the reader; the 1581.
+
 ## Novaterm 80-column font (src/mod/con80.font)
 
 808 bytes (101 glyphs), reordered by `tools/soft80_render.py` from `misc/font80.novaterm` in Novaterm 9.6's `novaterm-source.tgz` (zimmers.net, `pub/cbm/c64/comm/Novaterm/`); the input is not in the repo. Author: Nick Rossi (Novaterm's author). Evidence: the owner's assertion of 2026-11-20 that the author released the source free and that the C64OS author includes NovaText from it; the tarball has no licence text. Dating (owner, 2026-11-20): the release is undated, estimated around 2000 from secondhand records; the zip is stamped 2013-08-17, its members run 1995 to 2000-04-08, and the stripped build outputs share 2000-02-24 12:35, so the public release is on or shortly after 2000-02-24. `misc/font80.novaterm` is dated 1995-11-05. Credit and greetings to the Novaterm scene are in the module header (`src/mod/con80.s`).

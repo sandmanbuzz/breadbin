@@ -189,6 +189,25 @@ class Writer(unittest.TestCase):
         print("wr2: %d code bytes" % len(code), file=sys.stderr)
 
 
+@unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
+class TableGen(unittest.TestCase):
+    """gen.s builds wr2's tables on the drive: what a decode/encode switch costs."""
+    def test_gen_matches_host_tables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, org, lbl = build_org(os.path.join(LAB, "gen.s"), tmp)
+        m = MPU()
+        for i, b in enumerate(code):
+            m.memory[org + i] = b
+        self.assertEqual(bytes(code[lbl["GTH"] - org:lbl["upload"] - org]), bytes(gcr.NIB))
+        code = code[:lbl["upload"] - org]       # what goes over the link
+        m.pc = org
+        while m.memory[0x0750] == 0 and m.processorCycles < 100_000:
+            m.step()
+        for a, t in gen_tabs.six_tables().items():
+            self.assertEqual(bytes(m.memory[a:a + 256]), bytes(t), "table at $%04x" % a)
+        print("gen: %d cycles, %d bytes uploaded (NIB included)" % (m.processorCycles, len(code)), file=sys.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
 
