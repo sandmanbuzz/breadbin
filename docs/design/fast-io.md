@@ -272,7 +272,7 @@ Physical ceiling at 300 rpm with 223 payload bytes per sector (Transwarp docs): 
 
 Corrections to earlier sections:
 - **Transwarp is GPLv3** (`transwarp.s`): excluded by policy, and it also needs pre-encoded files, a blanked screen, sprites and IRQs off, cannot save, and hangs with a second drive on the bus.
-- **Krill's v194 is permissive** (copyright 2022 Gunnar Ruthenberg, attribution requested), supports DMA, sprites and badlines, standard DOS format, and tolerates other drives on the bus.
+- **Krill's v194 is permissive** (copyright 2022 Gunnar Ruthenberg, attribution requested), supports DMA, sprites and badlines, standard DOS format, and tolerates other drives on the bus: by uploading a silencer to each, which resets that drive after the session (open channels lost); see fast2.md, "Krill's shape".
 - Spindle 3.1 and Sparkle 2.2/3.4 specs: Sparkle resident `$2A0`, three zero-page bytes, 124-cycle drive GCR loop, 269 to 314 rpm tolerance; Spindle 18 cycles per bit pair; neither measured.
 
 ### Shortlist (what survives the cuts)

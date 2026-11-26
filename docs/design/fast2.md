@@ -60,7 +60,7 @@ Where the time goes:
 - **Blanked: the drive and the host are close.** After busy (cycle 49) the drive spends about 46 cycles before it signals ready: the loop, `PLA` and the shifts. With the handshake latency, that is about 110 a byte. The host's own loop, go to the next go with ready already there, counts to 105 (hater, 2026-11-26; an earlier count here said 93). So shrinking the drive alone gains at most about 9 cycles a byte.
 - **Screen on: the guard costs about 54 cycles a byte.** It waits whenever a bad line is under 3 lines away, which is 3/8 of the time, and the check itself runs every byte.
 - **The floor of a per-byte handshake** is about 90 to 100 cycles: four pairs about 10.5 cycles apart (the drive's 7-cycle poll for go sets the spacing), the store, status and busy, and the two edges. That is about 25 ms a block: interleave 3 to 4, about 35 ms a block.
-- **Faster means no handshake per byte.** One option: the host clocks each pair on ATN, which is badline-proof and needs no guard, about 60 cycles a byte with the screen on. Caveat: every other drive on the bus pulls DATA in hardware when ATN falls, and the owner's bus has several. That needs a hardware look before anything is built on it. Clocking on CLK with one bit on DATA works on a shared bus, but is no faster than today blanked.
+- **Faster means no handshake per byte.** One option: the host clocks each pair on ATN, which is badline-proof and needs no guard: 72 to 75 cycles a byte with the screen on in Krill's loader (see "Krill's shape" below; an earlier estimate here said 60). Caveat: every other drive on the bus pulls DATA in hardware when ATN falls, and the owner's bus has several; Krill silences them. Clocking on CLK with one bit on DATA works on a shared bus, but is no faster than today blanked.
 
 By the arithmetic above (T is 29.8 to 43.9 ms plus the end of the decode), the server loop should give about 40 to 55 ms a block across a track, against v1's 113. Step 2 measures it.
 
@@ -112,6 +112,46 @@ Every cell drops by exactly one revolution a track, about 20% faster. Against v1
 
 **What is left on T.** Blanked, zone 1 is at 4 revolutions. To reach 3 it needs the send under about 1.9 sector times (18 ms, about 70 cycles a byte, from about 77 now). The host loop is now the critical path: its window is 108 cycles, plus the store, the loop and the ready poll. Three bytes a handshake model the same way, at a third of the round trip each, and would get there. Screen on, the guard's wait is what remains, about 3/8 of handshakes.
 
+## Screen on is the target (owner, 2026-11-26)
+
+Blanking is close to undesirable. An interactive process cannot keep a background process from doing I/O, so blanking during I/O shows the user blank screens at random. Making it opt-in, or agreed between processes, costs more bytes than it is worth. Blanking stays for long kernel events only, such as module loads. From here on, the screen-on figures are the ones that count; the blanked columns above are secondary. The owner's pointer: Krill's loader reaches the low 70s cycles a byte with the screen on, so study its shape.
+
+## Krill's shape (v194 source read, 2026-11-26)
+
+Read from the v194 tree (`docs/Protocol.txt`, `src/hal/hal-c64-c128.inc` `RECEIVE`, `src/drives/drivecode1541.s` `sendloop`, `src/install.s` silencer). It is studied here, not copied; if code is taken, the credit is "Loader by Krill" (BSD-style, fast-io.md).
+
+**The host clocks every bit pair on ATN.** Each pair is a handshake of its own:
+1. The host flips ATN (a `DDRA` store).
+2. The drive's loop (`bit VIA1_PRB; bpl *-3; sta VIA1_PRB`) puts the next pair on CLK and DATA within 14 drive cycles.
+3. The host reads at least 10 cycles after its flip, then flips again.
+
+That is 18 host cycles a pair, four pairs a byte: 72, plus a `jmp` for 75 a byte. The drive side is 69. There is no window: the data stays on the bus until the next edge. A bad line, sprite DMA or an interrupt between an edge and the read only delays the read. So it needs **no raster guard, no sprite check and no NTSC window** (the NTSC build only shifts one read by a cycle with an indexed address).
+
+Other details:
+- The drive's `ATNA` bit rides along in each port write, mirroring ATN, so the drive's own ATN acknowledge never pulls DATA.
+- The block-ready signal leaves DATA released as a presence bit: one port read tells ready, present and absent apart.
+
+**The price is ATN, and Krill pays it by silencing every other drive.** Every stock device acknowledges ATN by pulling DATA, in hardware on the 1541 (ATN XOR `ATNA`). So at install, Krill finds each other device on the bus and uploads a silencer by `M-W`/`M-E`:
+- The silencer takes over the drive: interrupts off, VIA1 reconfigured.
+- It mirrors ATN onto `ATNA` in a tight loop. It dispatches through `jmp ($1800)`, using the port value itself as the vector's low byte.
+- A VIA2 timer watchdog fires once ATN has been idle for about 65 ms. It runs a job that does `jmp ($fffc)`: **the passive drive is reset.** It loses its open channels and its DOS state.
+
+fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half true. Krill tolerates their presence, not their state. A device that cannot be silenced breaks the protocol: anything not 1541-family, such as a printer, SD2IEC, or a drive whose ROM the silencer does not know.
+
+**What that means for us.**
+- **Speed.** At 75 cycles a byte, a 258-byte send is about 19.6 ms, screen on. That is about 2 sector times: interleave 3 in zone 3 (3 revolutions a track, about 29 ms a block) and interleave 2 to 3 in zone 0. That is about our blanked column above or better, but with the screen on and sprites allowed. For comparison:
+  - Our two-byte window costs about 73 cycles a byte blanked and about 100 with the screen on (an estimate: the guard waits on 3/8 of handshakes, now spread over two bytes).
+  - Measured screen on, it is 4 to 5 revolutions a track.
+  - The ATN shape would save one to two revolutions a track over our best screen-on figure. No CLK/DATA window can get there with the screen on, because the guard is the cost.
+- **The multi-drive price is real for an OS.** A loader in a demo can reset the other drives. Breadbin cannot reset drive 9 under an open file. Our own silencer would have to return to the DOS intact: `M-E` runs it in the DOS's command context, so it can restore VIA1, clear the ATN flag the edges left in the interrupt flag register, and `RTS`, rather than reset. It would also need an exit signal the kernel controls (not only a timeout), so the kernel can talk to drive 9 right after a burst from drive 8.
+- **Probing decides the link.** The ATN link is used only if every other device on the bus is a silenceable 1541-family drive. That is a probe per bus change, not per transfer. Otherwise fall back to the CLK/DATA two-byte window, which is safe on any bus but needs the guard. Two host receive loops cost about 70 bytes.
+- **The active drive resets anyway.** v2 gives its drive back by a reset (the proposal above), so only the passive drives need the gentle exit.
+
+**Proposed path.**
+1. Lab, one drive on VICE: an ATN-clocked `srv` send and a Krill-shaped host loop. Measure ms a block and revolutions a track with the screen on, and again with all 8 sprites on. Expected: 3 revolutions a track or better in every zone.
+2. Our own silencer that returns to the DOS. Lab test: drive 9 holds a file open for write across a fast burst on drive 8, then the file is closed and verified.
+3. The bus probe and the fallback rule above, decided with the owner before the module is built.
+
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
 Once v2 is a module, run three configurations end to end, same workloads, VICE and hardware: `fast` v1, "JiffyDOS everywhere" (`JIFFY=1`, JiffyDOS ROMs in the C64 and drives), and `fast` v2. Each run states the pool size, the ms a block for sequential read and for write, and the caveats. The questions it answers:
@@ -134,4 +174,5 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 - **Resident and DOS-free.** Is it acceptable that, while `fast` v2 is loaded, the drive is not a CBM DOS device (no command channel, no directory from the DOS) until it is reset? v1 is a guest of the DOS; v2 would be the drive's OS.
 - **Out-of-order delivery.** The host receives the blocks of a request in the order the disk serves them. Is that acceptable at the block-layer interface, or must the module reorder?
 - **Disk swaps.** The DOS's own change detection is gone (the server would have to watch the write-protect sensor itself, as the DOS does). v1's held-block rule (18.16) would carry over.
+- **The ATN link** (Krill's shape, above). It requires silencing every other drive on the bus for the length of a burst, and falling back to the CLK/DATA window when any device cannot be silenced. Is that acceptable for Breadbin's bus, given a silencer that returns to the DOS rather than resetting it?
 - **Hardware first or VICE first.** SBX (`$CB`) on the Ultimate's emulated drive is unverified. One `rd` run under the lock would settle it before more is built on it.
