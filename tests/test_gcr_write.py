@@ -1,0 +1,179 @@
+"""Drive-side GCR lab (experiments/gcr): our code runs in VICE's 1541 (selected in the monitor with
+`device 8:`), results are read back from the drive's RAM and, for writes, from the image."""
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from vicetest import Vice  # noqa: E402
+import gcr  # noqa: E402
+
+IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
+LAB = os.path.join(ROOT, "experiments", "gcr")
+PROMPT = re.compile(r"\((?:C|8):\$[0-9a-f]{4}\) $")
+
+
+def assemble(name):
+    """ca65 + ld65 a lab program that carries its own .org; returns (bytes, labels)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = os.path.join(tmp, "x.cfg")
+        with open(cfg, "w") as f:
+            f.write("MEMORY { M: start=$0300, size=$0500, file=%O; }\nSEGMENTS { CODE: load=M, type=ro; }\n")
+        subprocess.run(["ca65", "-I", tmp, os.path.join(LAB, name), "-o", os.path.join(tmp, "x.o")], check=True)
+        subprocess.run(["ld65", "-C", cfg, os.path.join(tmp, "x.o"), "-o", os.path.join(tmp, "x.bin"),
+                        "-Ln", os.path.join(tmp, "x.lbl")], check=True)
+        with open(os.path.join(tmp, "x.bin"), "rb") as f:
+            code = f.read()
+        lbl = {}
+        with open(os.path.join(tmp, "x.lbl")) as f:
+            for ln in f:
+                m = re.match(r"al ([0-9A-F]{6}) \.(\S+)", ln)
+                if m:
+                    lbl[m.group(2)] = int(m.group(1), 16)
+    return code, lbl
+
+
+class Lab:
+    """A booted VICE whose monitor is switched to the drive CPU."""
+    def __init__(self, tag):
+        self.img = os.path.join(ROOT, "build", "lab_%s.d64" % tag)
+        with open(IMAGE, "rb") as f, open(self.img, "wb") as g:
+            g.write(f.read())
+        self.v = Vice(self.img, warp=True)
+        self.v.wait_shell()
+        self.v.run("ls /bin")             # touch the disk: head on a real track, drive initialised
+        self.s = self.v.sock
+        self.v._cmd("m 0 1")                    # enter the monitor
+        self.mon("device 8:")
+
+    def _read(self, timeout=30):
+        """Read until a prompt has arrived and the stream has been quiet for a moment."""
+        out, end = "", time.time() + timeout
+        while time.time() < end:
+            self.s.settimeout(max(0.05, end - time.time()) if not PROMPT.search(out) else 0.25)
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                if PROMPT.search(out):
+                    return out
+                continue
+            out += d.decode(errors="replace")
+        raise TimeoutError(out[-300:])
+
+    def mon(self, cmd, timeout=30):
+        self.s.sendall((cmd + "\n").encode())
+        return self._read(timeout)
+
+    def poke(self, addr, data):
+        for i in range(0, len(data), 16):
+            self.mon("> 8:%04x %s" % (addr + i, " ".join("%02x" % b for b in data[i:i + 16])))
+
+    def peek(self, a, b):
+        out = self.mon("m 8:%04x 8:%04x" % (a, b))
+        mem = {}
+        if os.environ.get('LABDBG'):
+            print("peek", repr(out), file=sys.stderr)
+        for m in re.finditer(r">8:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})", out):
+            for i, h in enumerate(m.group(2).split()):
+                mem[int(m.group(1), 16) + i] = int(h, 16)
+        return bytes(mem[x] for x in range(a, b + 1))
+
+    def enter(self):
+        """Stop the running emulator by sending a bare line, wait for the monitor's prompt."""
+        self.s.sendall(b"\n")
+        self._read()
+        self.mon("device 8:")
+
+    def run(self, pc, done, secs=60):
+        """Point the drive CPU at pc, let it run, poll the done byte."""
+        self.mon("> 8:%04x 00" % done)
+        self.mon("r pc=%04x" % pc)
+        end = time.time() + secs
+        while time.time() < end:
+            self.s.sendall(b"x\n")
+            time.sleep(1.0)
+            self.enter()
+            if self.peek(done, done)[0]:
+                return True
+        print("drive regs:", self.mon("r"), self.mon("m 8:1c00 8:1c0f"), file=sys.stderr)
+        return False
+
+    def close(self):
+        self.v.close()
+
+
+class Capture(unittest.TestCase):
+    def test_raw_capture(self):
+        code, lbl = assemble("cap.s")
+        lab = Lab("cap")
+        try:
+            lab.poke(0x300, code)
+            self.assertTrue(lab.run(0x300, 0x03), "capture did not finish")
+            raw = lab.peek(0x400, 0x6ff)
+            print("RAW", raw.hex(), file=sys.stderr)
+            with open("/tmp/cap.bin", "wb") as f:
+                f.write(raw)
+        finally:
+            lab.close()
+
+
+class Write(unittest.TestCase):
+    def test_write_block(self):
+        cap, _ = assemble("cap.s")
+        wr, _ = assemble("wr.s")
+        lab = Lab("wr")
+        try:
+            lab.poke(0x300, cap)
+            self.assertTrue(lab.run(0x300, 0x03))
+            raw = lab.peek(0x400, 0x4ff)
+            hdr = raw[:10]
+            blk = gcr.decode(hdr, strict=True) if False else None
+            t, s_ = gcr_header_ts(hdr)
+            print("target track %d sector %d" % (t, s_), file=sys.stderr)
+            data = bytes(range(256))
+            lab.poke(0x400, hdr)
+            lab.poke(0x500, gcr.datablock(data))
+            lab.poke(0x300, wr)
+            self.assertTrue(lab.run(0x300, 0x03), "write did not finish")
+            lab.poke(0x300, cap)                  # read it back raw
+            self.assertTrue(lab.run(0x300, 0x03))
+            rb = lab.peek(0x400, 0x6ff)
+            print("READBACK", rb.hex(), file=sys.stderr)
+            lab.mon("detach 8")
+            time.sleep(1)
+            lab.v._cmd("x")
+        finally:
+            lab.close()
+        off = d64_offset(t, s_)
+        with open(lab.img, "rb") as f:
+            f.seek(off)
+            got = f.read(256)
+        print("image sector matches:", got == data, got[:8].hex(), file=sys.stderr)
+        self.assertEqual(got, data)
+        with open(IMAGE, "rb") as f, open(lab.img, "rb") as g:
+            a, b = f.read(), g.read()
+        diff = sorted({i // 256 for i in range(len(a)) if a[i] != b[i]})
+        print("sectors that differ from the original image:", diff, "(target block %d)" % (off // 256), file=sys.stderr)
+        self.assertEqual(diff, [off // 256])
+
+
+def gcr_header_ts(hdr):
+    d = gcr.decode(hdr)
+    return d[3], d[2]
+
+
+def d64_offset(t, s):
+    n = 0
+    for tr in range(1, t):
+        n += gcr.sectors(tr)
+    return (n + s) * 256
+
+
+if __name__ == "__main__":
+    unittest.main()
