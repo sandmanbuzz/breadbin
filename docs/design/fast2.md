@@ -316,19 +316,38 @@ The levers on the host:
 
 **The device 10 confound.** The first run failed massively: DATA read low on asserts. `busscan.s` found device 10 on the external bus, the FNX-1591, answering ATN. A 1581's ATN acknowledge is an enable (CIA port B bit 4), not an XOR, so with it clear and interrupts off the drive never pulls DATA (Krill's `drvslnc81`, studied). `mute81.s` (21 bytes, by `M-W`/`M-E`) does that for about 6.5 s, then resets the drive through its vector. With it, device 10 is silent. That is a 1581 silencer of sorts already; one that returns to the DOS is open.
 
-**Results** (2026-11-26, 2 runs of 16,384 flips each unless stated):
+**Results** (2026-11-26, 16,384 flips a run; the PAL clock in the PAL, NTSC-50 and NTSC-50/L modes, the NTSC clock in NTSC mode; PAL-60 and PAL-60/L match NTSC, in the mode table below):
 
-| Clock | G | Bad samples | Read after the flip |
-|---|---|---|---|
-| PAL | 13 | about 1,570 to 1,630 (10 %) | 13.2 µs |
-| PAL | 14 | 0 | 14.2 µs |
-| NTSC | 14 | about 4 % | 13.7 µs |
-| NTSC | 15, 16 | 0 | 14.7, 15.6 µs |
+| Clock | G | Runs | Bad samples a run | Read after the flip |
+|---|---|---|---|---|
+| PAL | 11 | 3 | 5,160 to 5,168 | 11.2 µs |
+| PAL | 12 | 3 | 3,376 to 3,393 | 12.2 µs |
+| PAL | 13 | 7 | 1,565 to 1,628 (10 %) | 13.2 µs |
+| PAL | 14 | 12 | 0 | 14.2 µs |
+| PAL | 15 | 5 | 0 | 15.2 µs |
+| NTSC | 11 | 3 | 5,747 to 5,912 | 10.8 µs |
+| NTSC | 12 | 3 | 4,092 to 4,105 | 11.7 µs |
+| NTSC | 13 | 3 | 2,388 to 2,392 | 12.7 µs |
+| NTSC | 14 | 3 | 665 to 695 (4 %) | 13.7 µs |
+| NTSC | 15, 16 | 5 each | 0 | 14.7, 15.6 µs |
 
-- The last answer lands about **14.05 µs** after the host's `DDRA` write.
-- The error rate falls by about a seventh per host cycle of G: the drive's 7-cycle poll phase, uniformly spread. Errors are the same on rising and falling edges, so the software answer limits the link, not the rise time of the lines.
-- **PAL at G = 14 has about 0.15 µs of margin.** That is what Krill runs with ("the drive needs max. 14 cycles to respond"); his `NTSC_COMPATIBILITY` build makes the reads indexed, one cycle later, and is a build option, not detected.
-- **NTSC needs G = 15** (about 0.6 µs margin).
+- **The bracket:** the last answer is later than 13.7 µs (NTSC G = 14 fails) and no later than 14.2 µs (PAL G = 14 is clean). The drive runs at 1 MHz either way, so in drive cycles that is between 13.7 and 14.2.
+- **The slope is measured, not assumed:** each host cycle of G removes about 1,780 bad samples a run on PAL and 1,710 on NTSC, steady from G = 11 on. A uniform 7-cycle poll phase with a quarter of late answers invisible (below) predicts 16,384 × 3/4 / 7 = 1,755. Extending the line to zero: 13.9 host cycles on PAL, 14.4 on NTSC, both about **14.1 µs** after the `DDRA` write. The margins that follow (about 0.1 µs at PAL G = 14, 0.6 at NTSC G = 15) are this fit, on one setup.
+- The rates undercount. The 1541 pulls DATA in hardware between a flip and its answer (ATN against `ATNA`), so a late answer always reads DATA 0: `data_fall` errors are 0 in every run, as the model predicts, and a late answer whose CLK does not change and whose DATA should be 0 is invisible (about a quarter of them).
+- CLK errors are the same on rise and fall (for example 519 and 531), so CLK's rise time does not limit this bus. DATA's is on the path of every 1 bit (it rises from the hardware pull) and was not separated from the answer's latency.
+- **PAL at G = 14 is clean on this setup, with no measured margin.** That is what Krill runs with ("the drive needs max. 14 cycles to respond"); his `NTSC_COMPATIBILITY` build makes the reads indexed, one cycle later, and is a build option, not detected.
+- **NTSC needs G = 15** at least.
+
+**Review (hater gate on d129378) and what it changes.**
+1. One host: the C64U's FPGA on its external IEC buffers. ATN is asserted by turning PA3 into an input, so the line under the 7406 rises through the CIA's pull-up; a real 6526 may be slower there. The Classic tier (a real C64) was not measured. Brought to the owner.
+2. The probe flips every 49 cycles, so the drive always waits fresh in its poll. `rxs3.s` flips every 18 to 23, and at NTSC one late answer can push the drive's next poll past the next flip: lateness can chain by up to about 0.9 µs. So the rule is in µs: a read at least 14.2 µs after its flip (14 cycles PAL, 15 NTSC) **and** every flip-to-flip gap at least the drive's preparation plus 10 drive cycles in µs (one more host cycle at NTSC wherever a gap sits at that bound). To be checked inside `rxs3.s` (not tested).
+3. Undercount and DATA's rise: fixed above.
+4. The top raster line does not tell the clock everywhere: a Drean PAL-N has 312 lines (top 311) at 1.023 MHz, and the old NTSC VIC tops out at 261. Cycles a frame separate all four (about 19,656 PAL, 20,280 PAL-N, 17,095 NTSC, 16,768 old NTSC). Fixed below: the bit comes from cycles a frame.
+5. `mprobe.s`'s `frame` reads `$D011` before `$D012`, so it can return at line 256 (the 3,530-cycle misreads). Boot detection must read the low byte first and then bit 8 (`clock`'s fixed `c2`), or count cycles a line. Documented, not fixed in the probe (its top line is unaffected).
+6. Extrapolation: the G = 11 to 13 runs (already taken, left out of the first write-up) measure the slope; fixed above.
+7. Both runs used the same pattern (seed 1). Noted.
+8. `margin.py` polls by DMA from 6 s; if the probe is still on the error channel then, a halt mid-byte can hang the IEC transfer, the known harness hazard. The likely cause of the failed NTSC-50/L run, not proven. `mute81` lasts about 6.5 s; a slow run would show as mass errors, not hide them.
+9. G counts host cycles at 1 MHz: the module must run with the Ultimate's turbo off (as bus loops already do), or the bit is not enough.
 
 **The clock is not the mode name.** Measured per System Mode:
 
@@ -341,14 +360,14 @@ The levers on the host:
 | PAL-60 | 17,092 to 17,099 | 262 | NTSC | 677 and 725 bad |
 | PAL-60/L | 17,092 to 17,099 | 262 | NTSC | 653 and 717 bad |
 
-So detection must measure the machine (the top raster line, 311 against 262, or the frame length), never read a setting. The probe's frame count sometimes misreads (3,530 or 461 cycles, a race at the line wrap); the top line never did. The first NTSC-50/L run exited with an error before it reported; the rerun was clean, and the config was intact.
+So detection must measure the machine, never read a setting. On the C64U line count and clock move together, but not on every C64 (review item 4): the frame length is what to measure. The probe's frame count sometimes misreads (3,530 or 461 cycles, the race in review item 5); the top line never did. The first NTSC-50/L run exited with an error before it reported; the rerun was clean, and the config was intact.
 
 **What follows.**
-- The kernel's clock bit (the owner's rule): measured at boot from the top raster line, in boot-only code, one resident byte. A peer session is looking at the same detection.
-- The host's read gap after a flip is 14 on PAL and 15 on NTSC. Open: 15 on PAL too, for drives slower than this one, at a cycle a flip where the loop is bound by the read gap.
+- The kernel's clock bit (the owner's rule): measured at boot as cycles a frame (race-free), in boot-only code, one resident byte. A peer session is looking at the same detection.
+- The host's read gap after a flip is 14 on PAL and 15 on NTSC, with the flip-gap rule of review item 2. Open (to the owner): 15 on PAL too, since PAL 14 has no measured margin and a real C64 was not measured.
 - The silencer's own margin (`sil.s` answers in at most 13 too) is not measured here: this was the active drive alone.
 
-**Not tested.** The silencer on hardware, a stock-ROM 1541, other 1541s, the FNX-1591 as the active drive, the host-gap sweep inside the real protocol (`rxs3.s`).
+**Not tested.** A real C64 as host, the silencer on hardware, a stock-ROM 1541, other 1541s, a longer bus or a third drive (DATA's rise), the FNX-1591 as the active drive, the host-gap sweep inside the real protocol (`rxs3.s`, chained lateness), PAL-N and the old NTSC VIC.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
