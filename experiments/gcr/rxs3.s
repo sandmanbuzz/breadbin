@@ -119,6 +119,15 @@ blk:    lda pg
         ldx #ASR
 wr:     bit PORT                ; ready: CLK released
         bvc wr
+.ifdef NOWAKE                   ; the control sweeps the quiet's length: jit x 5 cycles more, +53 a block,
+        ldy jit                 ; so a block start meets a silenced drive's timeout path at every phase
+jd:     dey                     ; of its T1 (not only where the drive's ready happens to put it)
+        bne jd
+        lda jit
+        clc
+        adc #53
+        sta jit
+.endif
         stx DDRA                ; the sector: F0
         ldx #REL
 .ifdef NOWAKE                   ; the lab's negative control: the read at 15, as before the wake
@@ -268,6 +277,7 @@ iob:    .byte 0
 secw:   .byte 0
 ckw:    .byte 0
 k:      .byte 0
+jit:    .byte 1
 pg:     .byte 0
 nblk:   .byte 0
 mode:   .byte 0

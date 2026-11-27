@@ -639,10 +639,12 @@ class SilStress(Sil):
 
 
 class SilNoWake(SilStress):
-    """The wake's negative control: SilStress with rxs3 reading the first flip of a block at 14, as
-    before the wake. Drive 9 is in its blind timeout path at a block start often enough (several of the
-    76 blocks, by the arithmetic) that some must arrive bad; if none does, the wake is not shown to
-    matter. The rest of the run (holds, exit, file) must still pass."""
+    """The wake's negative control: SilStress with rxs3 reading the first flip of a block at 15, as
+    before the wake, and its quiet before each block made 5 x (1 + 53 k mod 256) cycles longer, so the
+    block starts meet drive 9's T1 at every phase (without the sweep the phase follows the drive's
+    ready, and the bad count went 4, 3, 1, 0 of 76 as unrelated timing moved). Drive 9 is in its blind
+    timeout path at enough block starts that some must arrive bad; if none does, the wake is not shown
+    to matter. The rest of the run (holds, exit, file) must still pass."""
     RXDEFS = ("NOWAKE",)
 
     def check(self, t, blank, res):
