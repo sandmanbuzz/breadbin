@@ -507,6 +507,7 @@ class Sil(Srv3):
     TRACKS = (19, 31)
     MODES = (0, 0x40)
     SILDEFS = ()                # e.g. ("TH=3", "K=6"); the defaults are sil.s's
+    SIL, DRIVE9 = "sil.s", "1541"
     test_read_tracks = None     # Srv3's, with no drive 9: not this lab's question
 
     def holds(self):
@@ -527,10 +528,11 @@ class Sil(Srv3):
         return int(m.group(1), 16)
 
     def lab9(self, tag):
-        img9 = os.path.join(ROOT, "build", "lab_%s9.d64" % tag)
+        d81 = self.DRIVE9 == "1581"
+        img9 = os.path.join(ROOT, "build", "lab_%s9.%s" % (tag, "d81" if d81 else "d64"))
         with open(img9, "wb") as f:
-            f.write(blank_d64())
-        return Lab(tag, extra=("-drive9type", "1541", "-9", img9)), img9
+            f.write(blank_d81() if d81 else blank_d64())
+        return Lab(tag, extra=("-drive9type", self.DRIVE9, "-9", img9)), img9
 
     def run_c64(self, lab, pc, done, secs=30):
         lab.mon("device c:")
@@ -566,7 +568,7 @@ class Sil(Srv3):
         from test_gcr_drive import build_org
         c = self.build()
         with tempfile.TemporaryDirectory() as tmp:
-            sil, _, sl = build_org(os.path.join(LAB, "sil.s"), tmp, self.SILDEFS)
+            sil, _, sl = build_org(os.path.join(LAB, self.SIL), tmp, self.SILDEFS)
             h9, horg, hl = build_org(os.path.join(LAB, "h9.s"), tmp)
         self.assertLessEqual(len(sil), 200)
         lab, img9 = self.lab9("sil")
@@ -622,7 +624,7 @@ class Sil(Srv3):
         finally:
             lab.close()
         with open(img9, "rb") as f:
-            data = d64_file(f.read(), b"TEST")
+            data = d64_file(f.read(), b"TEST", *((d81_offset, (40, 3)) if self.DRIVE9 == "1581" else ()))
         want = bytes((3 + 7 * i) & 255 for i in range(300 + 200))
         print("TEST on drive 9: %d bytes, %s" % (len(data), "matches" if data == want else "DIFFERS"),
               file=sys.stderr)
@@ -655,6 +657,46 @@ class SilNoWake(SilStress):
         self.assertGreater(self.nbad, 0, "no bad block without the wake: the wake is not shown to matter")
 
 
+class Sil81(Sil):
+    """Sil with a 1581 as drive 9 (sil81.s, fast2.md path step 3): its ATN acknowledge is an enable, so
+    the silencer only keeps it off and waits for the exit signal (DH x 1.92 ms of CLK and DATA held).
+    The control: a 1581 left in its DOS must break the burst too."""
+    SIL, DRIVE9 = "sil81.s", "1581"
+
+    def holds(self):
+        """A hold of 0.6 x the exit threshold and one of 1.5 x it, in h9's wms units (993 C64 cycles)."""
+        d = dict(DH=13)
+        d.update((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
+        t = d["DH"] * 256 * 15 / 2.0          # us: samples of 15 cycles at 2 MHz
+        unit = 993 / 0.985248
+        return int(0.6 * t / unit), int(1.5 * t / unit) + 1
+
+
+def blank_d81(name=b"LAB9", ident=b"L9"):
+    """A freshly formatted D81: header at 40/0, BAM at 40/1 and 40/2, an empty directory at 40/3."""
+    img = bytearray(3200 * 256)
+    o = d81_offset(40, 0)
+    img[o:o + 2] = bytes([40, 3])
+    img[o + 2] = 0x44
+    img[o + 4:o + 0x1d] = name.ljust(16, b"\xa0") + b"\xa0\xa0" + ident + b"\xa0" + b"3D" + b"\xa0\xa0"
+    for half in (0, 1):
+        o = d81_offset(40, 1 + half)
+        img[o:o + 2] = bytes([40, 2]) if half == 0 else b"\x00\xff"
+        img[o + 2:o + 8] = bytes([0x44, 0xbb]) + ident + bytes([0xc0, 0])
+        for i in range(40):
+            t = 40 * half + i + 1
+            free = set(range(40)) - ({0, 1, 2, 3} if t == 40 else set())
+            bits = sum(1 << s for s in free)
+            img[o + 0x10 + 6 * i:o + 0x16 + 6 * i] = bytes([len(free)]) + bits.to_bytes(5, "little")
+    o = d81_offset(40, 3)
+    img[o:o + 2] = b"\x00\xff"
+    return bytes(img)
+
+
+def d81_offset(t, s):
+    return ((t - 1) * 40 + s) * 256
+
+
 def blank_d64(name=b"LAB9", ident=b"L9"):
     """A freshly formatted 35-track D64: BAM at 18/0, an empty directory at 18/1."""
     img = bytearray(683 * 256)
@@ -673,17 +715,18 @@ def blank_d64(name=b"LAB9", ident=b"L9"):
     return bytes(img)
 
 
-def d64_file(img, name):
-    """The contents of a closed file in a D64's directory."""
-    t, s = 18, 1
+def d64_file(img, name, offset=None, first=(18, 1)):
+    """The contents of a closed file in a D64's directory (a D81's: offset d81_offset, first (40, 3))."""
+    off = offset or d64_offset
+    t, s = first
     while t:
-        blk = img[d64_offset(t, s):d64_offset(t, s) + 256]
+        blk = img[off(t, s):off(t, s) + 256]
         for e in range(8):
             ent = blk[32 * e:32 * e + 32]
             if ent[2] & 0x80 and ent[5:21].rstrip(b"\xa0") == name:
                 out, ft, fs = b"", ent[3], ent[4]
                 while ft:
-                    d = img[d64_offset(ft, fs):d64_offset(ft, fs) + 256]
+                    d = img[off(ft, fs):off(ft, fs) + 256]
                     out += d[2:] if d[0] else d[2:d[1] + 1]
                     ft, fs = d[0], d[1]
                 return out
