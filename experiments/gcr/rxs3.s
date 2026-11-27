@@ -1,11 +1,14 @@
 ; rxs3: the C64 side of srv built with ATNL: the host clocks every bit pair with ATN (Krill's shape,
 ; fast2.md). ATN is flipped through DDRA with PRA bit 3 at 0: $3F drives it 0 (released), $37 makes
-; it an input, the pull-up asserts it. Each pair is read 14 cycles or more after its flip, so bad
-; lines, sprites and interrupts only slow it: no raster guard, no window. Per byte: lda/eor PORT, then
+; it an input, the pull-up asserts it. Each pair is read 15 cycles or more after its flip (fast2.md
+; step 2c: 14 is clean on the PAL clock with no measured margin, the NTSC clock needs 15): every read is
+; indexed off X, which holds the next flip ($3F, $37), so it crosses a page and costs a cycle (Krill's
+; NTSC build; the dummy read is $DC00). Bad lines, sprites and interrupts only slow it: no raster
+; guard, no window. Per byte: lda/eor PORT, then
 ; lsr, lsr between reads; the junk bits (VIC bank, TXD, ATN's pin) fold into iob, and U2 = U relocated
-; by it (U2[w ^ iob] = U[w]). Gaps into the flips follow the drive's preparation (srv.s): 18 inside a
-; byte, 21 into the second read, 23 into each loop pair's first byte (d253 .. d1), 28 into d255, 30
-; into the checksum (marked below).
+; by it (U2[w ^ iob] = U[w]). Gaps into the flips follow the drive's preparation (srv.s) plus a cycle
+; (step 2c: lateness can chain at 18-cycle spacing): 19 inside a byte, 22 into the second read, 24 into
+; each loop pair's first byte (d253 .. d1), 29 into d255, 31 into the checksum (marked below).
 ; Receives nblk blocks of 258 bytes (sector, d254..d0, d255, checksum) as rxs2 does: block k into the
 ; page dest + k, 4 bytes at rec + 4k (sector, checksum, timer A high, timer B low). mode: bit 7 blanks
 ; the screen, bit 6 turns on 8 sprites (Y-expanded, side by side: the worst sprite DMA on 42 lines).
@@ -19,14 +22,14 @@ ASR  = $37
 DEST = $20
 REC  = $1800
 
-; one pair after the first: X the next flip, at least 14 cycles from the last flip to the read
+; one pair after the first: X the next flip, 15 cycles from the last flip to the read, 19 to the next
 .macro pair fl
         lsr
         lsr
         ldx #fl
         nop
         nop
-        eor PORT
+        eor PORT - fl, x
         stx DDRA
 .endmacro
 
@@ -118,24 +121,24 @@ wr:     bit PORT                ; ready: CLK released
         bvc wr
         stx DDRA                ; the sector: F0
         ldx #REL
-.ifdef NOWAKE                   ; the lab's negative control: the read at 14, as before the wake
+.ifdef NOWAKE                   ; the lab's negative control: the read at 15, as before the wake
         wait 8
 .else
         ldy #15                 ; the wake (sil.s): a silenced drive may be in its timeout path,
 dly:    dey                     ; blind for up to 65 drive cycles, so the first flip after quiet is
-        bne dly                 ; read 84 cycles on (85 us PAL, 82 NTSC)
+        bne dly                 ; read 85 cycles on (86 us PAL, 83 NTSC)
         nop
 .endif
-        lda PORT                ;                                   84
+        lda PORT - REL, x       ;                                   85
         stx DDRA
         pair ASR
         pair REL
-        pair ASR                ; d254: F0 (18; the drive's pla)
+        pair ASR                ; d254: F0 (19; the drive's pla)
         tax
         lda U2,x
         sta secw
         ldx #REL
-        lda PORT                ;                                   16
+        lda PORT - REL, x       ;                                   17
         stx DDRA
         pair ASR
         pair REL
@@ -144,16 +147,16 @@ dly:    dey                     ; blind for up to 65 drive cycles, so the first 
         ldx #ASR
         nop
         nop
-        eor PORT
+        eor PORT - ASR, x
         ldy #254
-        wait 3                  ; 23 into d253 (the drive's dey, bne)
+        wait 3                  ; 24 into d253 (the drive's dey, bne)
 lp:     stx DDRA                ; A (d253, d251 .. d1): F0
         tax
         lda U2,x
 sa:     sta a:$0000,y           ; the previous byte (d254 .. d2) at buf + y
         ldx #REL
-        lda PORT                ;                                   17
-        stx DDRA                ;                                   21
+        lda PORT - REL, x       ;                                   18
+        stx DDRA                ;                                   22
         pair ASR
         pair REL
         lsr
@@ -161,20 +164,20 @@ sa:     sta a:$0000,y           ; the previous byte (d254 .. d2) at buf + y
         ldx #ASR
         nop
         nop
-        eor PORT
-        stx DDRA                ; B (d252 .. d0): F0 (18)
+        eor PORT - ASR, x
+        stx DDRA                ; B (d252 .. d0): F0 (19)
         tax
         lda U2,x
 sb:     sta a:$00ff,y           ; A at buf - 1 + y
         ldx #REL
-        lda PORT
+        lda PORT - REL, x
         stx DDRA
         lsr
         lsr
         ldx #ASR
         dey
         nop
-        eor PORT
+        eor PORT - ASR, x
         stx DDRA
         pair REL
         lsr
@@ -182,16 +185,16 @@ sb:     sta a:$00ff,y           ; A at buf - 1 + y
         ldx #ASR
         nop
         nop
-        eor PORT
+        eor PORT - ASR, x
         dey
-        bne lp                  ; 23 into A's F0 (the drive's dey, bne)
-lpe:    wait 6                  ; 28 into d255 (the drive's dey, bne, pla, jsr)
+        bne lp                  ; 24 into A's F0 (the drive's dey, bne)
+lpe:    wait 6                  ; 29 into d255 (the drive's dey, bne, pla, jsr)
         stx DDRA                ; d255: F0
         tax
         lda U2,x
 se:     sta a:$0000             ; d0
         ldx #REL
-        lda PORT
+        lda PORT - REL, x
         stx DDRA
         pair ASR
         pair REL
@@ -200,14 +203,14 @@ se:     sta a:$0000             ; d0
         ldx #ASR
         nop
         nop
-        eor PORT
-        wait 12                 ; 30 into the checksum (the drive's rts, lda abs, jsr: 20)
+        eor PORT - ASR, x
+        wait 12                 ; 31 into the checksum (the drive's rts, lda abs, jsr: 20)
         stx DDRA                ; the checksum: F0
         tax
         lda U2,x
 sf:     sta a:$00ff               ; d255
         ldx #REL
-        lda PORT
+        lda PORT - REL, x
         stx DDRA
         pair ASR
         pair REL
@@ -216,7 +219,7 @@ sf:     sta a:$00ff               ; d255
         ldx #ASR
         nop
         nop
-        eor PORT
+        eor PORT - ASR, x
         stx DDRA                ; the ack: the drive goes busy
         tax
         lda U2,x

@@ -76,8 +76,8 @@ zstart:
 ; The ATN link (fast2.md, Krill's shape): the host clocks every bit pair by flipping ATN (asserted,
 ; released, asserted, released a byte); the drive answers each flip with one port write: (b1,b3) with
 ; ATNA set, (b5,b7) ATNA clear, (b0,b2) set, (b4,b6) clear (gen_tabs.SND_KA), so ATNA follows ATN and
-; the auto-ack never pulls DATA. No window: the host reads 14 cycles or more after its flip, whatever
-; it was doing; the drive answers within 14 (bit/bpl, sta). The host's gap into a flip must be at least
+; the auto-ack never pulls DATA. No window: the host reads 15 cycles or more after its flip, whatever
+; it was doing; the drive answers within 14 (fast2.md step 2c: about 14.1 us measured) (bit/bpl, sta). The host's gap into a flip must be at least
 ; the drive's preparation before that poll plus 10: 8 and 6 inside a byte, 13 into the loop's first
 ; byte (dey, bne), 18 into d255 (pla, jsr) and 20 into the checksum (rts, lda abs, jsr). Stream: the sector, 256 PLAs (d254..d0,
 ; d255), the checksum; then busy (CLK held) on the host's ack flip, ATNA cleared when it releases ATN.

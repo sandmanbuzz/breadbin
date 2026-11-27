@@ -364,7 +364,13 @@ So detection must measure the machine, never read a setting. On the C64U line co
 
 **What follows.**
 - The kernel's clock bit (the owner's rule): measured at boot as cycles a frame (race-free), in boot-only code, one resident byte. A peer session is looking at the same detection.
-- The host's read gap after a flip is 14 on PAL and 15 on NTSC, with the flip-gap rule of review item 2. Open (to the owner): 15 on PAL too, since PAL 14 has no measured margin and a real C64 was not measured.
+- **The read gap is 15 on both clocks (owner, 2026-11-27).** The real C64 is unavailable for the foreseeable future; 15 is inside the robust window on both clocks, and the use case should not cut the margin thin. If it works in VICE and on the Ultimate, no future problem is bought today. `rxs3.s` does it as Krill's NTSC build does: every `$DD00` read is indexed off X, which holds the next flip, so it crosses a page and costs a cycle (the dummy read hits `$DC00`). Every flip gap grows by the same cycle, which covers review item 2. Same size, opcodes only. With 15 everywhere the module does not need the clock bit for this loop.
+  - **VICE (PAL), the read at 15** (on e04ba87 plus this change, 2026-11-27):
+    - Srv3: every block byte-exact over tracks 1, 19, 25 and 31, screen on, with sprites and blanked, 3.00 to 4.06 revolutions (2.98 to 4.06 at 14). The cycle does not show: the track is bound by the disk, not the link. 591 s.
+    - Sil: the control has 19 bad blocks as designed; silenced, byte-exact, 3.00 to 4.11 revolutions. 359 s.
+    - SilStress: byte-exact, 3.03 to 4.09 revolutions. 265 s.
+    - SilNoWake (the negative control): 3 bad blocks of 72, all on track 31 (4 of 72 at 14). 264 s.
+    - Not run: the Ultimate (the next hardware run), NTSC under VICE, test-host and smoke (no kernel change).
 - The silencer's own margin (`sil.s` answers in at most 13 too) is not measured here: this was the active drive alone.
 
 **Not tested.** A real C64 as host, the silencer on hardware, a stock-ROM 1541, other 1541s, a longer bus or a third drive (DATA's rise), the FNX-1591 as the active drive, the host-gap sweep inside the real protocol (`rxs3.s`, chained lateness), PAL-N and the old NTSC VIC.
