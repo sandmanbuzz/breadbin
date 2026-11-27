@@ -149,7 +149,7 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
 
 **Proposed path.**
 1. Lab, one drive on VICE: an ATN-clocked `srv` send and a Krill-shaped host loop. Measure ms a block and revolutions a track with the screen on, and again with all 8 sprites on. Expected: 3 revolutions a track or better in every zone. **Built and measured (below); the expectation is not met: 3 to 4 revolutions, one better than CLK/DATA everywhere. About 70 cycles a byte should reach 3 in zones 1 and 2.**
-2. Our own silencer that returns to the DOS. Lab test: drive 9 holds a file open for write across a fast burst on drive 8, then the file is closed and verified.
+2. Our own silencer that returns to the DOS. Lab test: drive 9 holds a file open for write across a fast burst on drive 8, then the file is closed and verified. **Built and passed in VICE (below).**
 3. The bus probe and the fallback rule above, decided with the owner before the module is built.
 
 ## Path step 1 measured: the ATN link on one drive (2026-11-26)
@@ -195,10 +195,46 @@ The levers on the host:
 - Keep `$37` and `$3F` in X and Y as fixed flip registers, with a self-modified store address. That is the shape of Krill's 72-cycle loop.
 
 **Not tested yet.**
-- A second drive on the bus. Without a silencer, a stock drive pulls DATA on every ATN edge, so the link fails. That is step 2.
+- A second drive on the bus. Without a silencer, a stock drive pulls DATA on every ATN edge, so the link fails. That is step 2 (done in VICE, below).
 - NTSC. Nothing depends on a window, but VICE has only run PAL.
 - Hardware: the bus rise time matters on every pair, not only for ready. Between a flip and the drive's answer, ATN and `ATNA` disagree, and the 1541 pulls DATA in hardware. A line the answer releases must then rise in what is left of the 14-cycle read gap: about 1 µs at worst, if the drive answers at 13. Krill's loader runs on this same budget on real drives, but our margin on hardware is unmeasured.
 - The drive's 14-cycle answer bound against the host's 14-cycle read gap is Krill's proven figure, not measured here. A host-gap sweep in VICE would find the edge.
+
+## Path step 2 measured: the silencer (2026-11-26)
+
+**The owner on step 2 (2026-11-26).** Silencing is a corner case for Krill but everyday work for an OS: another transaction may need a drive quiet for many reasons, and a trackmo runs less risk of collision than we do. Approved as a line of inquiry, with this condition: have a handle on silencing without going beyond what is functionally robust. Know where timing can vary (drives up to 45 years old, slow edges) and account for it. That is what a credible, perhaps preferred, storage driver needs. The owner offers the hardware when it is worth it: JiffyDOS ROMs in the physical 1541 and 1581 (swappable with lead time), and PAL or NTSC at the flip of a switch.
+
+**What it is.** `sil.s`, 121 bytes, position independent. The host uploads it with `M-W` into the buffer the DOS hands out for a `#` channel; the buffer number is the first byte read from that channel (the lab read 0, `$0300`). `M-E` starts it in the DOS's command context, and it ends with `RTS`. Open files, channels and the BAM are untouched, so drive 9 is a DOS drive again afterwards. No reset, unlike the active drive.
+
+**How it follows ATN.** A 1541 pulls DATA in hardware while ATN (`PB7`) differs from `ATNA` (`PB4`). A passive drive must therefore copy every ATN edge into `ATNA` about as fast as the active drive answers.
+- **ATN released.** The drive polls VIA1's interrupt flag register (`bit IFR`/`bpl`). With interrupts off, bit 7 is the OR of the enabled flags: CA1 (the ATN assert edge, already set up by the DOS) and T1 (ours, `IER=$C0`). One test catches both the edge and the timeout, so the timeout adds nothing to the loop.
+- **On the flag.** It writes `ATNA` on first, at most 13 to 14 cycles after the edge, then checks T1 (`bvs`).
+- **ATN asserted.** It polls `PB7` and turns `ATNA` off on release.
+- **One chore per edge.** After the assert it clears CA1 (`bit PA`); after the release it restarts T1 (`stx T1CH`, which also clears T1's flag). Each chore ends by about 20 cycles after its edge. The next edge comes at least 18 host cycles later (17.6 drive cycles at NTSC), and the poll is back by 21, so that edge is still seen within 13.
+- **A first draft had a flaw.** It restarted T1 and cleared CA1 both after the assert. That pushed the release poll to about 28 cycles, and the release could then go unanswered for up to 16. Caught in review, before the first run.
+
+**The exit signal.** The host holds CLK and DATA with ATN released. K timeouts in a row that each see both lines held end it, between K × T and (K+1) × T. The lab uses T = 8.2 ms (`TH=$20`) and K = 4, so 33 to 41 ms; the host holds the lines for 60.
+- **Why only a timed level.** Under a host stall, burst data can leave any CLK/DATA level on the bus, so no level alone is safe. The active drive's busy after an ack is CLK only, which never shows both lines held.
+- **What it requires of the kernel.** The kernel must not stall a burst for K × T with ATN released while the active drive shows both lines held. This invariant goes into the module's contract.
+- **A cost of the zero-cycle timeout.** A timeout with no edge leaves `ATNA` on with ATN released for about 10 cycles, so drive 9 pulls DATA that long. This happens once every T, and only when the bus is quiet: the active drive busy, or the exit signal. Nothing reads DATA then: the host waits on CLK for ready. The kernel's slow path must not, though. Its first talk to the bus after a burst is the exit signal, so any glitch overlaps a level it holds itself.
+- **Start.** The drive holds DATA; the host answers by holding CLK; the drive releases DATA and mirrors; the host releases CLK.
+- **Return to the DOS.** T1 off in `IER`, the T1 and CA1 flags cleared (no stale ATN edge for the DOS), the port value restored, `plp`, `rts`.
+
+**The lab** (`test_gcr_write.Sil`, C64 side `h9.s` on the stock KERNAL). A second 1541 is drive 9 with a blank disk.
+1. `h9` p1: OPEN `TEST,S,W` on drive 9 and write 300 bytes (more than a buffer, so the DOS has written a block). Open `#`, read the buffer number. `M-W` the silencer, `M-E`, handshake.
+2. ATN bursts from drive 8 (`Srv3`'s send) on tracks 19 and 31, screen on and screen on + 8 sprites.
+3. Drive 8 is given back by a reset. `h9` p2: the exit signal, 200 more bytes into the same file, CLOSE, the error channel, CLOSE 15.
+4. The D64 of drive 9 is read back: `TEST` must be the 500 pattern bytes.
+
+**Results** (VICE, PAL; on f290df8, 257 s). Every block byte-exact. The error channel reads `00, OK,00,00` and `TEST` reads back all 500 bytes. Times match `Srv3` without drive 9: track 19 4.07 and 4.09 revolutions, track 31 3.03 and 3.02 (screen on, on + sprites). The control (57c1f09) runs the same burst with drive 9 left in its DOS: all 19 blocks bad. So the test sees a drive that is not silent.
+
+**Not tested yet.**
+- **Margin.** The silencer's latency against the host's read gap. A sweep of the host gap down from 14 with drive 9 on would show how much the silencer costs against the active drive alone.
+- **Hardware and NTSC**, together with the owner (above). The 13-cycle bound holds on paper at NTSC's slower drive-to-host ratio; VICE has run only PAL. VICE's VIA may not model the flag sync delay of a real 6522 (a cycle or so).
+- **JiffyDOS in drive 9.** It changes the DOS that the silencer returns to, not the silencer itself (stock VIA use). One run with the owner's JiffyDOS 1541.
+- **A 1571 or 1581 as the passive drive.** Different hardware: ATN acknowledgement in the 1581 is a CIA and gate, not `PB4` on a VIA. Out of scope for now (non-1541 devices are nice-to-have), and a reason for the probe in step 3 to refuse the ATN link.
+- **A stall test.** The host stops in mid-burst with ATN released, both lines held, for longer than K × T. By the invariant above it must not happen; a test would show what breaks (drive 9 leaves while the burst goes on, and its DATA pull ruins the rest).
+- **The DOS at `M-E`.** The lab assumes no job is running when `M-E` executes. True after an `UNLISTEN` with the file's buffer written; for a drive in the middle of a job queue (a write in flight), the silencer should wait for the job queue to be empty first. Not built.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
@@ -222,5 +258,5 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 - **Resident and DOS-free.** Is it acceptable that, while `fast` v2 is loaded, the drive is not a CBM DOS device (no command channel, no directory from the DOS) until it is reset? v1 is a guest of the DOS; v2 would be the drive's OS.
 - **Out-of-order delivery.** The host receives the blocks of a request in the order the disk serves them. Is that acceptable at the block-layer interface, or must the module reorder?
 - **Disk swaps.** The DOS's own change detection is gone (the server would have to watch the write-protect sensor itself, as the DOS does). v1's held-block rule (18.16) would carry over.
-- **The ATN link** (Krill's shape, above). It requires silencing every other drive on the bus for the length of a burst, and falling back to the CLK/DATA window when any device cannot be silenced. Is that acceptable for Breadbin's bus, given a silencer that returns to the DOS rather than resetting it?
+- **The ATN link** (Krill's shape, above). It requires silencing every other drive on the bus for the length of a burst, and falling back to the CLK/DATA window when any device cannot be silenced. Is that acceptable for Breadbin's bus, given a silencer that returns to the DOS rather than resetting it? *Owner, 2026-11-26: approved as a line of inquiry, robust without overreach (path step 2). The probe and fallback rule (step 3) are still open.*
 - **Hardware first or VICE first.** SBX (`$CB`) on the Ultimate's emulated drive is unverified. One `rd` run under the lock would settle it before more is built on it.
