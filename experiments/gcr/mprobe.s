@@ -2,11 +2,13 @@
 ; stock-shaped KERNAL the machine boots (JiffyDOS on the Ultimate is fine). Steps, res says which failed:
 ;   1 the machine: CIA1 timer A over one frame (cycles a frame) and the highest raster line
 ;   2 OPEN 15,dev,15; M-W mping.bin to $0500 and pat.bin to $0600 (32 bytes a command); before step 6,
-;     which silences: ordinary IEC while a sil.s is silenced is corrupted by its DATA glitch
+;     which silences: ordinary IEC while a sil.s is silenced is corrupted by its DATA glitch. -D LATE
+;     puts it after step 6 instead (the old order, a control that bends the upload)
 ;   3 M-E $0500, the start handshake (DATA held, we hold CLK, DATA released, we release CLK)
 ;   4 screen off (no bad lines: a stolen cycle only lengthens G), 16384 flips: each flip is a write to
 ;     DDRA, the sample a read of $DD00 G = P + 4 cycles after it; flip to flip 27 + P + Q cycles
-;   5 the error channel, CLOSE 15. Then res 0, done 1, jmp *.
+;   5 the error channel; 10 M-R $0500-$06FF back into RB ($6000; margin.py compares it), CLOSE 15.
+;     Then res 0, done 1, jmp *. A failure: done 1 with res the step; with SIL the exit signal first.
 ; Built with -D P=.. -D Q=.. -D DEV=.. (P, Q >= 2) and --bin-include-dir holding mping.bin, pat.bin.
 ; -D SDEV=n: device n, a 1581, is kept quiet by mute81.bin (it resets itself afterwards), step 6.
 ; -D SIL as well: by sil81.bin instead, which must give it back intact (fast2.md path step 3).

@@ -516,15 +516,19 @@ class Sil(Srv3):
         """h9's wms for a hold that must not end the silence and for the exit signal, in units of 993
         C64 cycles (1.008 ms PAL, longer with VIC steals). sil.s exits (K-1) T' to K T' after the hold
         starts (T = TH x 256, T' = (TH+1) x 256 + 30..38 drive cycles); sil81.s after DH x 256 samples
-        of 15 cycles at 2 MHz."""
+        of 15 cycles at 2 MHz.
+        The short hold is 92% of the silencer's lower bound, counted in units stretched by bad lines
+        (p2 runs with the screen on, sprites off: 19656 / 18656), so it stays under the bound either way
+        and tests the protocol rule near its edge (sil.s at its defaults: 22 units, 23.4 ms of 25.5)."""
         unit = 993 / 0.985248
+        slow = unit * 19656 / 18656
         if sil == "sil81.s":
             t = dict(DH=14, **self.defs())["DH"] * 256 * 15 / 2.0
-            return int(0.6 * t / unit), int(1.5 * t / unit) + 1
+            return int(0.92 * t / slow), int(1.5 * t / unit) + 1
         d = dict(TH=0x20, K=4)
         d.update(self.defs())
         t, t2 = d["TH"] * 256, (d["TH"] + 1) * 256 + 38
-        return int(0.6 * (d["K"] - 1) * t2 / unit), int(1.5 * (t + d["K"] * t2) / unit) + 1
+        return int(0.92 * (d["K"] - 1) * t2 / slow), int(1.5 * (t + d["K"] * t2) / unit) + 1
 
     def holds(self):
         """The shortest of the drives' short holds, the longest of their exit signals."""
