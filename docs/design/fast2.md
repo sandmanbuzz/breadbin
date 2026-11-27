@@ -154,7 +154,20 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
    - At install, and again after repeated checksum failures, the host scans devices 4 to 30 with `LISTEN`/`UNLISTEN` and identifies each present device by `M-R`, as Krill's installer does: `$E5C6` reads `'4'` on the 1541 family (`'7'` on a 1570/71), `$A6E9` reads `'8'` on a 1581.
    - The ATN link is used only if every other present device has a silencer that returns to the DOS. Otherwise (a printer, an SD2IEC, anything unknown) the CLK/DATA two-byte window. Silencers: `sil.s` for the 1541 family, and a 1581 one to build.
    - The 1581 silencer is simpler than `sil.s`: its ATN acknowledge is an enable bit (CIA `$4001` bit 4), not an XOR, so with that bit clear and interrupts off the drive stays off the bus. It only has to wait for the same exit signal, then restore `$4001`, clear the ATN flag and `RTS`.
-   - **Hardware (`busscan.s`, `margin.py --scan`, "All Connected"):** device 8, the physical JiffyDOS 1541: `$E5C6` `$34`, `$A6E9` `$80`. Device 9, the Ultimate's drive A: `$34`, `$80`. Device 10, the FNX-1591: `$FF`, `$38`. The signatures tell all three apart. The owner's FNX-1591 is on the bus all the time, so without the 1581 silencer this machine would never get the ATN link.
+   - **Hardware (`busscan.s`, `margin.py --scan`, "All Connected"):** device 8, the physical JiffyDOS 1541: `$E5C6` `$34`, `$A6E9` `$80`. Device 9, the Ultimate's drive A: `$34`, `$80`. Device 10, the FNX-1591: `$FF`, `$38`. The signatures tell all three apart. The owner's FNX-1591 is on the bus all the time, so without the 1581 silencer this machine would never get the ATN link. The FNX-1591 is a faithful 1581 running a pure JiffyDOS ROM (owner): it is treated as a 1581 everywhere.
+   - **`sil81.s` (61 bytes), built.** It uses the same `#` buffer upload, `M-E`, start handshake and exit signal as `sil.s`, so the host side is shared. Its port B layout is the 1541's (DATA in 0, out 1, CLK in 2, out 3, ATNA enable 4, ATN 7); jobs are at `$02`-`$0A`, and the DOS's IRQ turns the CIA's FLAG (ATN) edge into a pending-ATN bit in its RAM.
+     - The silencer: wait for the jobs, `sei`, ATNA enable off, then sample port B every 15 cycles (7.5 µs at 2 MHz).
+     - The exit: `DH` x 256 samples in a row with CLK and DATA held and ATN released (`DH` 13: 25 ms, `sil.s`'s (K-1) T' at its defaults). Then read the ICR, which drops the burst's FLAG edges and at most one controller tick, put port B back, and `RTS`.
+     - Protocol rule, as for `sil.s`: no hold of both lines with ATN released lasts 25 ms, and no ATN during the exit signal.
+   - **VICE (`Sil81`, drive 9 a 1581, on 3af0227):**
+     - Control, the 1581 left in its DOS: every block arrives wrong (19 of 19).
+     - Silenced: byte-exact on tracks 19 and 31, screen on and with 8 sprites, 3.03-4.06 revolutions a track. Drive 9 is in `sil81` after the bursts and after a 14 ms hold, and back in the DOS idle loop after a 38 ms exit signal.
+     - The open write file is finished and reads back whole, and the error channel says `00`.
+   - **Hardware (`margin.py --sil81 10 --gaps 15`, on f6ddedf, NTSC-50 clock (PAL timing), physical JiffyDOS 1541 as device 8, external bus):**
+     - Two runs, 0 bad samples of 16,384 each.
+     - After the exit signal the FNX-1591's error channel says `00, OK,00,00`, and the `#` channel opened before the silence still reads. A reset drive would answer `73` and would have lost the channel.
+     - Control, the FNX-1591 left in its DOS: 5,310 bad of 16,384 (4,085 on assert, 1,225 on release).
+     - Config restored after each run.
 
 ## Path step 1 measured: the ATN link on one drive (2026-11-26)
 
