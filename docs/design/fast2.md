@@ -262,7 +262,7 @@ The levers on the host:
 
 **Not tested yet.**
 - **Margin.** The silencer's latency against the host's read gap. A sweep of the host gap down from 14 with drive 9 on would show how much the silencer costs against the active drive alone. The wake's 84 could be swept down the same way.
-- **NTSC, on paper.** 14 host cycles is 13.7 µs at NTSC, less than the drive's 13 cycles plus a cycle of sync. This affects the active drive (srv.s) as much as the silencer. NTSC needs a read gap of 15, or a measurement on the owner's hardware. The rise budget is about 1.2 µs at PAL. The ack to release in `rxs3.s` is 16 host cycles, not 18 or more.
+- **NTSC, on paper.** 14 host cycles is 13.7 µs at NTSC, less than the drive's 13 cycles plus a cycle of sync. This affects the active drive (srv.s) as much as the silencer. NTSC needs a read gap of 15, or a measurement on the owner's hardware (since measured: 15 it is, path step 2c below). The rise budget is about 1.2 µs at PAL. The ack to release in `rxs3.s` is 16 host cycles, not 18 or more.
 - **Hardware**, together with the owner (above). VICE's VIA may not model the flag sync delay of a real 6522 (a cycle or so).
 - **JiffyDOS in drive 9.** It changes the DOS the silencer waits on and returns to, not the silencer itself (stock VIA use). One run with the owner's JiffyDOS 1541.
 - **A 1571 or 1581 as the passive drive.** Different hardware: ATN acknowledgement in the 1581 is a CIA and gate, not `PB4` on a VIA. Out of scope for now (non-1541 devices are nice-to-have), and a reason for the probe in step 3 to refuse the ATN link.
@@ -303,6 +303,52 @@ The levers on the host:
 - SilStress: the same, 2.99 to 4.09 revolutions; 500 bytes. 270 s.
 - **SilNoWake** (the wake's negative control): 4 bad blocks of 72. All 4 were with sprites on (1 on track 19, 3 on track 31); there were none with the screen alone. Sprite DMA moves the host's timing about, so more block starts land in the blind window. The rest of the run passes. So the wake is what keeps the stress runs clean.
 - Srv (348 s), Srv2 (374 s), Srv3 (593 s): every block byte-exact with the 17-cycle start hold.
+
+## Path step 2c measured: the ATN link's margin on hardware (2026-11-26)
+
+**The owner on NTSC (2026-11-26).** Measure it. If the timing must differ, the kernel sets a bit at boot so the clock is a machine fact, and the module never has to work it out at load time. The Ultimate's default here is NTSC-50 (the monitor is NTSC); every System Mode is free to switch for a measurement. The drives on the bus are a physical JiffyDOS 1541 and an FNX-1591 (a 1581 reproduction, probably no vintage CIA); both can be swapped to a stock ROM with notice.
+
+**The probe** (`experiments/gcr/`, run by `margin.py` under the `ultimate` lock):
+- `mping.s` on the drive answers every ATN flip with `srv.s`'s ATNL answer (`bit PB` / `bpl`, `sta PB`, the pairs copied), streaming a 256-byte random pattern 16 times.
+- `mprobe.s` on the C64 flips ATN through `DDRA` and stores `$DD00` G host cycles after each flip, 16,384 flips, screen off (a bad line could only lengthen G). Flip to flip is 49 cycles whatever G is. It first measures the machine: cycles a frame (CIA1 timer A from raster line 0 to line 0) and the highest raster line.
+- `margin.py` counts samples that differ from the pattern, split by line and by edge, and puts back any config it changed.
+- Physical JiffyDOS 1541 as device 8, Serial Bus Mode "C64U <-> External" (drive A off the bus).
+
+**The device 10 confound.** The first run failed massively: DATA read low on asserts. `busscan.s` found device 10 on the external bus, the FNX-1591, answering ATN. A 1581's ATN acknowledge is an enable (CIA port B bit 4), not an XOR, so with it clear and interrupts off the drive never pulls DATA (Krill's `drvslnc81`, studied). `mute81.s` (21 bytes, by `M-W`/`M-E`) does that for about 6.5 s, then resets the drive through its vector. With it, device 10 is silent. That is a 1581 silencer of sorts already; one that returns to the DOS is open.
+
+**Results** (2026-11-26, 2 runs of 16,384 flips each unless stated):
+
+| Clock | G | Bad samples | Read after the flip |
+|---|---|---|---|
+| PAL | 13 | about 1,570 to 1,630 (10 %) | 13.2 µs |
+| PAL | 14 | 0 | 14.2 µs |
+| NTSC | 14 | about 4 % | 13.7 µs |
+| NTSC | 15, 16 | 0 | 14.7, 15.6 µs |
+
+- The last answer lands about **14.05 µs** after the host's `DDRA` write.
+- The error rate falls by about a seventh per host cycle of G: the drive's 7-cycle poll phase, uniformly spread. Errors are the same on rising and falling edges, so the software answer limits the link, not the rise time of the lines.
+- **PAL at G = 14 has about 0.15 µs of margin.** That is what Krill runs with ("the drive needs max. 14 cycles to respond"); his `NTSC_COMPATIBILITY` build makes the reads indexed, one cycle later, and is a build option, not detected.
+- **NTSC needs G = 15** (about 0.6 µs margin).
+
+**The clock is not the mode name.** Measured per System Mode:
+
+| System Mode | Cycles a frame | Top line | Clock | G = 14 |
+|---|---|---|---|---|
+| PAL | 19,650 to 19,663 | 311 | PAL | clean |
+| NTSC-50 | about 19,656 | 311 | PAL | clean |
+| NTSC-50/L | 19,654 to 19,663 | 311 | PAL | clean |
+| NTSC | 17,092 to 17,107 | 262 | NTSC | about 4 % bad |
+| PAL-60 | 17,092 to 17,099 | 262 | NTSC | 677 and 725 bad |
+| PAL-60/L | 17,092 to 17,099 | 262 | NTSC | 653 and 717 bad |
+
+So detection must measure the machine (the top raster line, 311 against 262, or the frame length), never read a setting. The probe's frame count sometimes misreads (3,530 or 461 cycles, a race at the line wrap); the top line never did. The first NTSC-50/L run exited with an error before it reported; the rerun was clean, and the config was intact.
+
+**What follows.**
+- The kernel's clock bit (the owner's rule): measured at boot from the top raster line, in boot-only code, one resident byte. A peer session is looking at the same detection.
+- The host's read gap after a flip is 14 on PAL and 15 on NTSC. Open: 15 on PAL too, for drives slower than this one, at a cycle a flip where the loop is bound by the read gap.
+- The silencer's own margin (`sil.s` answers in at most 13 too) is not measured here: this was the active drive alone.
+
+**Not tested.** The silencer on hardware, a stock-ROM 1541, other 1541s, the FNX-1591 as the active drive, the host-gap sweep inside the real protocol (`rxs3.s`).
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
