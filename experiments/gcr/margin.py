@@ -109,6 +109,7 @@ def analyse(samples, pat):
     edges = {"clk_rise": 0, "clk_fall": 0, "data_rise": 0, "data_fall": 0}
     bad_assert = bad_release = 0
     first, where = [], {}
+    like = {"prev": 0, "next": 0, "neither": 0}         # a bad sample against the flips either side
     for i, s in enumerate(samples):
         ec, ed = exp[i % n]
         pc, pd = exp[(i - 1) % n] if i else (1, 1)
@@ -128,8 +129,12 @@ def analyse(samples, pat):
                 first.append([i, "%02x" % s, [ec, ed]])
             k = "%d:%02x" % (i % n, s)              # place in the pattern pass, and the sample
             where[k] = where.get(k, 0) + 1
+            like["prev" if (gc, gd) == exp[(i - 1) % n] else "next" if (gc, gd) == exp[(i + 1) % n] else "neither"] += 1
+    # the whole run against the pattern shifted by k flips: a drive k flips ahead matches at +k
+    shift = {k: sum(((s >> 6) & 1, (s >> 7) & 1) == exp[(i + k) % n] for i, s in enumerate(samples))
+             for k in range(-2, 3)}
     return {"bad": bad_assert + bad_release, "bad_on_assert": bad_assert, "bad_on_release": bad_release,
-            "errors": c, "edges": edges, "first": first,
+            "errors": c, "edges": edges, "first": first, "like": like, "shift": shift,
             "where": dict(sorted(where.items(), key=lambda kv: -kv[1])[:8])}
 
 
@@ -186,7 +191,7 @@ def main():
     a = ap.parse_args()
     rnd = random.Random(a.seed)
     pat = bytes(rnd.randrange(256) for _ in range(256))
-    u = ultimate.Ultimate.from_env()
+    u = ultimate.Ultimate.from_env(timeout=60)     # run_prg can take over 10 s (a slow reset)
     changed = {}
     out = {"gaps": {}}
     try:

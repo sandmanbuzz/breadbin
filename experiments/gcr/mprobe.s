@@ -1,7 +1,8 @@
 ; mprobe: the C64 side of the ATN-link margin probe (margin.py, fast2.md). A PRG with a SYS line, for the
 ; stock-shaped KERNAL the machine boots (JiffyDOS on the Ultimate is fine). Steps, res says which failed:
 ;   1 the machine: CIA1 timer A over one frame (cycles a frame) and the highest raster line
-;   2 OPEN 15,dev,15; M-W mping.bin to $0500 and pat.bin to $0600 (32 bytes a command)
+;   2 OPEN 15,dev,15; M-W mping.bin to $0500 and pat.bin to $0600 (32 bytes a command); before step 6,
+;     which silences: ordinary IEC while a sil.s is silenced is corrupted by its DATA glitch
 ;   3 M-E $0500, the start handshake (DATA held, we hold CLK, DATA released, we release CLK)
 ;   4 screen off (no bad lines: a stolen cycle only lengthens G), 16384 flips: each flip is a write to
 ;     DDRA, the sample a read of $DD00 G = P + 4 cycles after it; flip to flip 27 + P + Q cycles
@@ -66,6 +67,30 @@ start:  lda #1
 w0:     jsr frame
         dex
         bne w0
+; step 2 before any silencer: no ordinary IEC while a sil.s is silenced (its DATA glitch)
+        inc res                 ; 2
+        lda #15
+        ldx #DEV
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        bcc :+
+        jmp fail
+:       lda #<code
+        ldx #>code
+        ldy #$05
+        jsr mwall
+        bcc :+
+        jmp fail
+:       lda #<pat
+        ldx #>pat
+        ldy #$06
+        jsr mwall
+        bcc :+
+        jmp fail
+:                               ; res stays 2: the silencers next, then the M-E (3)
 .ifdef SIL
         lda #6
         sta res
@@ -98,7 +123,7 @@ w0:     jsr frame
         sta bufn2
   .endif
         cli
-        lda #1
+        lda #2
         sta res
 .elseif .defined(SDEV)
         lda #6
@@ -122,32 +147,10 @@ w0:     jsr frame
         jsr send14
         bcc :+
         jmp fail
-:       lda #1
+:       lda #2
         sta res
 .endif
-        inc res                 ; 2
-        lda #15
-        ldx #DEV
-        ldy #15
-        jsr SETLFS
-        lda #0
-        jsr SETNAM
-        jsr OPEN
-        bcc :+
-        jmp fail
-:       lda #<code
-        ldx #>code
-        ldy #$05
-        jsr mwall
-        bcc :+
-        jmp fail
-:       lda #<pat
-        ldx #>pat
-        ldy #$06
-        jsr mwall
-        bcc :+
-        jmp fail
-:       inc res                 ; 3
+        inc res                 ; 3
         ldx #15
         jsr CHKOUT
         bcc :+
