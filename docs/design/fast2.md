@@ -392,10 +392,11 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 5. **Write mode.** Switch, `wr2` per sector, verify by reading back (a mode switch again, or a raw compare against the written GCR, which `rd`'s tables cannot do; open).
 6. **Integration as a module** (`fast` v2 or a new name). This includes what the kernel must stop assuming about the drive (DOS channels, the `#` buffer, the status channel) while the server owns it.
 
-## Questions for the owner
+## The owner's answers (2026-11-27)
 
-- **Resident and DOS-free.** Is it acceptable that, while `fast` v2 is loaded, the drive is not a CBM DOS device (no command channel, no directory from the DOS) until it is reset? v1 is a guest of the DOS; v2 would be the drive's OS.
-- **Out-of-order delivery.** The host receives the blocks of a request in the order the disk serves them. Is that acceptable at the block-layer interface, or must the module reorder?
-- **Disk swaps.** The DOS's own change detection is gone (the server would have to watch the write-protect sensor itself, as the DOS does). v1's held-block rule (18.16) would carry over.
-- **The ATN link** (Krill's shape, above). It requires silencing every other drive on the bus for the length of a burst, and falling back to the CLK/DATA window when any device cannot be silenced. Is that acceptable for Breadbin's bus, given a silencer that returns to the DOS rather than resetting it? *Owner, 2026-11-26: approved as a line of inquiry, robust without overreach (path step 2). The probe and fallback rule (step 3) are still open.*
-- **Hardware first or VICE first.** SBX (`$CB`) on the Ultimate's emulated drive is unverified. One `rd` run under the lock would settle it before more is built on it.
+- **Resident and DOS-free: yes.** While `fast` v2 is loaded, the drive need not be a CBM DOS device. Nothing else from the DOS is expected except formatting, and we own the formatter. Validate is undesirable anyway; other DOS functions are at the fringe.
+- **Out-of-order delivery: a size and footprint call.** Dropping v1 is valid (it is opt-in today), and that leaves room for the reordering in either place. In the kernel it is future capability for any driver. In the module, needing it later for another feature is worse, except in one case: when, in a v2-only product, the kernel's cost exceeds the module's. So: in the kernel, unless the bytes say otherwise.
+- **Disk swaps: keep the risk.** We already carry it (v1's held-block rule, 18.16).
+- **Silencing: yes.** The only other device expected on an average bus is a printer, which Breadbin has not accounted for so far. Re-evaluate when explicit printer support comes in.
+- **VICE first, hardware as the answer and the gate.** VICE for iteration. Targeted hardware runs are cheap enough to answer questions, and are the usual gate.
+- **New questions.** Take the most obvious reasonable path, by the usual priorities: what the user would expect, least surprise, no lost function, unblocking, progress. Batch the major calls that would block hard; the owner passes over them occasionally.
