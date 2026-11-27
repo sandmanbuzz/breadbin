@@ -35,6 +35,7 @@ DDRA   = $dd02
 REL    = $3f
 ASR    = $37
 BUF    = $2000                 ; 64 pages of samples
+RB     = $6000                 ; the drive's $0500-$06FF read back (step 10)
 ptr    = $fb
 src    = $fd
 
@@ -54,21 +55,9 @@ src    = $fd
 .endif
 .endmacro
 
-        .org $07ff
-        .word $0801
-        .word bend, 10
-        .byte $9e, "2061", 0
-bend:   .word 0
-        .assert * = 2061, error, "SYS address"
-start:  lda #1
+.macro upload
+        lda #2
         sta res
-        jsr clock
-        ldx #120                ; let a drive the reset woke up finish its start (about 2 s)
-w0:     jsr frame
-        dex
-        bne w0
-; step 2 before any silencer: no ordinary IEC while a sil.s is silenced (its DATA glitch)
-        inc res                 ; 2
         lda #15
         ldx #DEV
         ldy #15
@@ -90,7 +79,25 @@ w0:     jsr frame
         jsr mwall
         bcc :+
         jmp fail
-:                               ; res stays 2: the silencers next, then the M-E (3)
+:
+.endmacro
+
+        .org $07ff
+        .word $0801
+        .word bend, 10
+        .byte $9e, "2061", 0
+bend:   .word 0
+        .assert * = 2061, error, "SYS address"
+start:  lda #1
+        sta res
+        jsr clock
+        ldx #120                ; let a drive the reset woke up finish its start (about 2 s)
+w0:     jsr frame
+        dex
+        bne w0
+.ifndef LATE
+        upload                  ; before any silencer: no ordinary IEC while a sil.s is silenced
+.endif
 .ifdef SIL
         lda #6
         sta res
@@ -150,6 +157,9 @@ w0:     jsr frame
 :       lda #2
         sta res
 .endif
+.ifdef LATE
+        upload                  ; the old order, after the silencers (the lab control)
+.endif
         inc res                 ; 3
         ldx #15
         jsr CHKOUT
@@ -208,19 +218,7 @@ pg:     inc ptr + 1
 x3:     dex                     ; the drive returns to its DOS
         bne x3
 .ifdef SIL
-        lda PORT
-        and #$07
-        ora #$30
-        sta PORT                ; CLK and DATA held, ATN released: the exit signal
-        ldx #4
-x4:     jsr frame
-        dex
-        bne x4
-        lda PORT
-        and #$07
-        sta PORT
-x5:     dex                     ; let it settle back into the DOS
-        bne x5
+        jsr exits
 .endif
         cli
         inc res                 ; 5
@@ -237,10 +235,59 @@ er:     jsr CHRIN
         cpy #40
         bne er
 er1:    jsr CLRCHN
+        lda #10
+        sta res                 ; 10: M-R $0500-$06FF back into RB, the silencers gone
+        lda #0
+        sta off
+rb1:    lda off                 ; chunk 0..3: low byte (off & 1) x 128, high byte page + off / 2
+        lsr a
+        sta dhi
+        lda #0
+        ror a
+        sta ptr                 ; the drive's low byte, and RB's
+        ldx #15
+        jsr CHKOUT
+        bcc :+
+        jmp fail
+:       lda #'M'
+        jsr CHROUT
+        lda #'-'
+        jsr CHROUT
+        lda #'R'
+        jsr CHROUT
+        lda ptr
+        jsr CHROUT
+        lda dhi
+        clc
+        adc #$05
+        jsr CHROUT
+        lda #128
+        jsr CHROUT
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        bcc :+
+        jmp fail
+:       lda dhi
+        clc
+        adc #>RB
+        sta ptr + 1
+        ldy #0
+rb2:    jsr CHRIN
+        sta (ptr),y
+        iny
+        cpy #128
+        bne rb2
+        jsr CLRCHN
+        inc off
+        lda off
+        cmp #4
+        bne rb1
         lda #15
         jsr CLOSE
 .ifdef SIL
-        inc res                 ; 7
+        lda #7
+        sta res
         ldx #3
         jsr CHKIN
         bcc :+
@@ -312,8 +359,29 @@ er5:    jsr CLRCHN
         lda #0
         sta res
 fail:   sei
+.ifdef SIL
+        jsr exits               ; no silencer is left on the bus by a failure (harmless if none is)
+.endif
         inc done
         jmp *
+
+.ifdef SIL
+; the exit signal: CLK and DATA held, ATN released, 4 frames (over 3: 59 ms); then the drives settle
+exits:  lda PORT
+        and #$07
+        ora #$30
+        sta PORT
+        ldx #4
+x4:     jsr frame
+        dex
+        bne x4
+        lda PORT
+        and #$07
+        sta PORT
+x5:     dex
+        bne x5
+        rts
+.endif
 
 .include "hstart.inc"
 
@@ -619,8 +687,10 @@ bufm:   .byte 0
 mks:    .byte 0
 mk2:    .res 8
 err2:   .res 41
+  .ifdef SDEV2
 bufn2:  .byte 0
 err3:   .res 41
+  .endif
 .endif
         .res <-*, 0
 code:   .incbin "mping.bin"
