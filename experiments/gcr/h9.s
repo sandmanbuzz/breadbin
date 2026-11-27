@@ -1,15 +1,18 @@
-; h9: the C64 side of the silencer lab (sil.s, test_gcr_write.Sil). Uses the stock KERNAL (banked in,
-; its variables reset), not Breadbin: the lab takes the machine. Two entries, each ends at jmp * with
-; done set and res 0 on success (else the step that failed):
-;   p1: OPEN 2,9,2,"TEST,S,W" and write n1 bytes of the pattern (3 + 7 i); OPEN 3,9,3,"#" and read
-;       the buffer number; OPEN 15,9,15; M-W sil (silb, siln bytes, poked by the test) into that
-;       buffer, M-E it; the start handshake (DATA released, then the drive holds DATA, we hold CLK,
-;       the drive releases DATA, we release CLK). Drive 9 is then silent and the bus belongs to the
-;       ATN link.
+; h9: the C64 side of the silencer lab (sil.s, sil81.s, test_gcr_write.Sil). Uses the stock KERNAL
+; (banked in, its variables reset), not Breadbin: the lab takes the machine. Three entries, each ends
+; at jmp * with done set and res 0 on success (else the step that failed). The passive drive is dv, its
+; logical files lfa, lfb, lfc (2, 3, 15 for drive 9), all poked by the test; ini 0 keeps the KERNAL's
+; state (and the files a first p1 opened on another drive).
+;   p1: OPEN lfa,dv,2,"TEST,S,W" and write n1 bytes of the pattern (3 + 7 i); OPEN lfb,dv,3,"#" and
+;       read the buffer number; OPEN lfc,dv,15; M-W sil (silb, siln bytes, poked by the test) into that
+;       buffer, M-E it; the start (hstart.inc). The drive is then silent and the bus belongs to the
+;       ATN link. With several passive drives, each p1 runs while the earlier ones are silent: only
+;       traffic the C64 paces (commands, the buffer number the drive holds), fast2.md path step 3.
 ;   p2: CLK and DATA held, ATN released, for wms x 993 cycles (1.01 ms PAL): the exit signal when long
 ;       enough. With fin 0 it ends there (the test checks that a short hold leaves drive 9 silent);
-;       else it writes n2 more bytes to file 2, CLOSE 2, CLOSE 3; reads the error channel into err;
-;       CLOSE 15.
+;       else it writes n2 more bytes to file lfa (the pattern from pat), CLOSE lfa, CLOSE lfb; reads
+;       the error channel into err; CLOSE lfc.
+;   p3: as p2 after its hold: the other drives' files once the exit signal has ended every silence.
 SETLFS = $ffba
 SETNAM = $ffbd
 OPEN   = $ffc0
@@ -28,11 +31,17 @@ PORT   = $dd00
 start:
 p1:     ldx #$ff
         txs
+        sei
+        cld
+        lda ini
+        beq :+
         jsr init
+:       lda #3
+        sta pat
         lda #1
         sta res
-        lda #2
-        ldx #9
+        lda lfa
+        ldx dv
         ldy #2
         jsr SETLFS
         lda #nm1e - nm1
@@ -43,7 +52,7 @@ p1:     ldx #$ff
         bcc :+
         jmp fail
 :
-        ldx #2
+        ldx lfa
         jsr CHKOUT
         bcc :+
         jmp fail
@@ -53,8 +62,8 @@ p1:     ldx #$ff
         jsr wpat
         jsr CLRCHN
         inc res                 ; 2: the "#" channel
-        lda #3
-        ldx #9
+        lda lfb
+        ldx dv
         ldy #3
         jsr SETLFS
         lda #1
@@ -65,7 +74,7 @@ p1:     ldx #$ff
         bcc :+
         jmp fail
 :
-        ldx #3
+        ldx lfb
         jsr CHKIN
         bcc :+
         jmp fail
@@ -78,8 +87,8 @@ p1:     ldx #$ff
         jmp fail
 :
         inc res                 ; 3: the command channel, M-W, M-E
-        lda #15
-        ldx #9
+        lda lfc
+        ldx dv
         ldy #15
         jsr SETLFS
         lda #0
@@ -94,7 +103,7 @@ p1:     ldx #$ff
         sta hi
         lda #0
         sta off
-mw:     ldx #15
+mw:     ldx lfc
         jsr CHKOUT
         bcc :+
         jmp fail
@@ -133,7 +142,7 @@ mw2:    lda silb,x
         cmp siln
         bcc mw
         inc res                 ; 4: M-E and the start handshake
-        ldx #15
+        ldx lfc
         jsr CHKOUT
         bcc :+
         jmp fail
@@ -158,6 +167,14 @@ mw2:    lda silb,x
 fail:   sei
         inc done
         jmp *
+
+p3:     ldx #$ff
+        txs
+        sei
+        cld
+        lda #5
+        sta res
+        jmp p2f
 
 p2:     ldx #$ff
         txs
@@ -189,8 +206,8 @@ x3:     dex                     ; let it settle back into the DOS
         lda #0
         sta res
         jmp fail                ; done: the hold only
-p2f:    inc res                 ; 6: file 2 again
-        ldx #2
+p2f:    inc res                 ; 6: file lfa again
+        ldx lfa
         jsr CHKOUT
         bcc :+
         jmp fail
@@ -204,11 +221,11 @@ p2f:    inc res                 ; 6: file 2 again
         jmp fail
 :
         inc res                 ; 7: closes, the error channel
-        lda #2
+        lda lfa
         jsr CLOSE
-        lda #3
+        lda lfb
         jsr CLOSE
-        ldx #15
+        ldx lfc
         jsr CHKIN
         bcc :+
         jmp fail
@@ -222,7 +239,7 @@ er:     jsr CHRIN
         cpy #40
         bne er
 er1:    jsr CLRCHN
-        lda #15
+        lda lfc
         jsr CLOSE
         lda #0
         sta res
@@ -270,8 +287,6 @@ i2:     sta $0200,x
         inx
         bne i2
         jsr RESTOR
-        lda #3
-        sta pat
         rts
 
 .include "hstart.inc"
@@ -291,6 +306,11 @@ cnth:   .byte 0
 pat:    .byte 0
 res:    .byte 0
 done:   .byte 0
+dv:     .byte 9
+lfa:    .byte 2
+lfb:    .byte 3
+lfc:    .byte 15
+ini:    .byte 1
 err:    .res 41
 siln:   .byte 0
 silb:   .res 256

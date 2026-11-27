@@ -18,7 +18,7 @@ import gcr  # noqa: E402
 
 IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
 LAB = os.path.join(ROOT, "experiments", "gcr")
-PROMPT = re.compile(r"\((?:C|8|9):\$[0-9a-f]{4}\) $")
+PROMPT = re.compile(r"\((?:C|8|9|10|11):\$[0-9a-f]{4}\) $")
 
 
 def assemble(name):
@@ -507,32 +507,47 @@ class Sil(Srv3):
     TRACKS = (19, 31)
     MODES = (0, 0x40)
     SILDEFS = ()                # e.g. ("TH=3", "K=6"); the defaults are sil.s's
-    SIL, DRIVE9 = "sil.s", "1541"
-    test_read_tracks = None     # Srv3's, with no drive 9: not this lab's question
+    DRIVES = ((9, "sil.s", "1541"),)  # the passive drives: device, silencer, type
 
-    def holds(self):
-        """h9's wms for a hold that must not end the silence and for the exit signal: sil.s exits
-        (K-1) T' to K T' after the hold starts (T = TH x 256, T' = (TH+1) x 256 + 30..38 drive
-        cycles); one wms unit is 993 C64 cycles (1.008 ms PAL, longer with VIC steals)."""
-        d = dict(TH=0x20, K=4)
-        d.update((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
-        t, t2 = d["TH"] * 256, (d["TH"] + 1) * 256 + 38
+    def defs(self):
+        return dict((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
+
+    def holds_for(self, sil):
+        """h9's wms for a hold that must not end the silence and for the exit signal, in units of 993
+        C64 cycles (1.008 ms PAL, longer with VIC steals). sil.s exits (K-1) T' to K T' after the hold
+        starts (T = TH x 256, T' = (TH+1) x 256 + 30..38 drive cycles); sil81.s after DH x 256 samples
+        of 15 cycles at 2 MHz."""
         unit = 993 / 0.985248
+        if sil == "sil81.s":
+            t = dict(DH=14, **self.defs())["DH"] * 256 * 15 / 2.0
+            return int(0.6 * t / unit), int(1.5 * t / unit) + 1
+        d = dict(TH=0x20, K=4)
+        d.update(self.defs())
+        t, t2 = d["TH"] * 256, (d["TH"] + 1) * 256 + 38
         return int(0.6 * (d["K"] - 1) * t2 / unit), int(1.5 * (t + d["K"] * t2) / unit) + 1
 
-    def pc9(self, lab):
-        lab.mon("device 9:")
+    def holds(self):
+        """The shortest of the drives' short holds, the longest of their exit signals."""
+        sh, fu = zip(*(self.holds_for(sil) for _, sil, _ in self.DRIVES))
+        return min(sh), max(fu)
+
+    def pc_of(self, lab, dev):
+        lab.mon("device %d:" % dev)
         out = lab.mon("r")
         m = re.search(r"\.;([0-9a-f]{4}) ", out)
-        self.assertTrue(m, "no drive 9 registers in %r" % out)
+        self.assertTrue(m, "no drive %d registers in %r" % (dev, out))
         return int(m.group(1), 16)
 
     def lab9(self, tag):
-        d81 = self.DRIVE9 == "1581"
-        img9 = os.path.join(ROOT, "build", "lab_%s9.%s" % (tag, "d81" if d81 else "d64"))
-        with open(img9, "wb") as f:
-            f.write(blank_d81() if d81 else blank_d64())
-        return Lab(tag, extra=("-drive9type", self.DRIVE9, "-9", img9)), img9
+        """The lab with the passive drives attached to blank images; (lab, {device: image path})."""
+        extra, imgs = [], {}
+        for dev, _, typ in self.DRIVES:
+            d81 = typ == "1581"
+            imgs[dev] = os.path.join(ROOT, "build", "lab_%s%d.%s" % (tag, dev, "d81" if d81 else "d64"))
+            with open(imgs[dev], "wb") as f:
+                f.write(blank_d81() if d81 else blank_d64())
+            extra += ["-drive%dtype" % dev, typ, "-%d" % dev, imgs[dev]]
+        return Lab(tag, extra=tuple(extra)), imgs
 
     def run_c64(self, lab, pc, done, secs=30):
         lab.mon("device c:")
@@ -563,40 +578,54 @@ class Sil(Srv3):
         finally:
             lab.close()
 
+    def h9_drive(self, lab, hl, i, dev):
+        """Point h9 at the i-th passive drive: its device and logical files (2, 3, 15 + 16 i)."""
+        lab.mon("device c:")
+        lab.poke(hl["dv"], bytes([dev, 2 + 16 * i, 3 + 16 * i, 15 + 16 * i, 1 if i == 0 else 0]), "c")
+
     def test_silenced(self):
         sys.path.insert(0, LAB)
         from test_gcr_drive import build_org
         c = self.build()
+        sils = {}
         with tempfile.TemporaryDirectory() as tmp:
-            sil, _, sl = build_org(os.path.join(LAB, self.SIL), tmp, self.SILDEFS)
+            for _, name, _ in self.DRIVES:
+                sils[name] = build_org(os.path.join(LAB, name), tmp, self.SILDEFS)[0]
             h9, horg, hl = build_org(os.path.join(LAB, "h9.s"), tmp)
-        self.assertLessEqual(len(sil), 256)
-        lab, img9 = self.lab9("sil")
+        self.assertEqual([hl[n] - hl["dv"] for n in ("lfa", "lfb", "lfc", "ini")], [1, 2, 3, 4])
+        lab, imgs = self.lab9("sil")
         with open(lab.img, "rb") as f:
             orig = f.read()
         try:
             lab.mon("device c:")
             lab.poke(horg, h9, "c")
-            lab.poke(hl["siln"], bytes([len(sil)]) + sil, "c")
-            okp1 = self.run_c64(lab, hl["p1"], hl["done"])
-            res, bufn = lab.peek(hl["res"], hl["res"], "c")[0], lab.peek(hl["bufn"], hl["bufn"], "c")[0]
-            print("p1: %s, res %d, buffer %d (sil %d bytes at $%02x00)" % (
-                "done" if okp1 else "STUCK", res, bufn, len(sil), bufn + 3), file=sys.stderr)
-            if not (okp1 and res == 0):
-                lab.mon("device 9:")
-                print("drive 9:", lab.mon("r"), lab.mon("m 9:1800 9:180f"), file=sys.stderr)
-            self.assertTrue(okp1 and res == 0, "p1 failed at step %d" % res)
+            pages = {}
+            for i, (dev, name, _) in enumerate(self.DRIVES):
+                sil = sils[name]
+                self.assertLessEqual(len(sil), 256)
+                self.h9_drive(lab, hl, i, dev)
+                lab.poke(hl["siln"], bytes([len(sil)]) + sil, "c")
+                okp1 = self.run_c64(lab, hl["p1"], hl["done"])
+                res, bufn = lab.peek(hl["res"], hl["res"], "c")[0], lab.peek(hl["bufn"], hl["bufn"], "c")[0]
+                print("p1, drive %d: %s, res %d, buffer %d (%s %d bytes at $%02x00)" % (
+                    dev, "done" if okp1 else "STUCK", res, bufn, name, len(sil), bufn + 3), file=sys.stderr)
+                if not (okp1 and res == 0):
+                    lab.mon("device %d:" % dev)
+                    print("drive %d:" % dev, lab.mon("r"), file=sys.stderr)
+                self.assertTrue(okp1 and res == 0, "p1 failed on drive %d at step %d" % (dev, res))
+                pages[dev] = ((bufn + 3) * 256, len(sil))
+            insil = lambda dev, pc: pages[dev][0] <= pc < pages[dev][0] + pages[dev][1]
             lab.mon("device 8:")
             _, cur, _ = Write2.header_here(self, lab, c["cap"])
             for tgt in self.TRACKS:
                 cur = self.seek_to(lab, c, tgt, cur)
                 for blank in self.MODES:
                     self.check(cur, blank, self.burst(lab, c, cur, blank, orig))
-            silpg, (short, full) = (bufn + 3) * 256, self.holds()
-            insil = lambda pc: silpg <= pc < silpg + len(sil)
-            pc = self.pc9(lab)
-            print("drive 9 after the bursts: pc $%04x" % pc, file=sys.stderr)
-            self.assertTrue(insil(pc), "drive 9 left sil during the bursts")
+            short, full = self.holds()
+            for dev in pages:
+                pc = self.pc_of(lab, dev)
+                print("drive %d after the bursts: pc $%04x" % (dev, pc), file=sys.stderr)
+                self.assertTrue(insil(dev, pc), "drive %d left its silencer during the bursts" % dev)
             lab.mon("reset 8")              # the active drive is given back by a reset
             for _ in range(3):
                 lab.s.sendall(b"x\n")
@@ -605,30 +634,36 @@ class Sil(Srv3):
             lab.mon("device c:")
             lab.poke(hl["wms"], bytes([short, 0]), "c")
             okh = self.run_c64(lab, hl["p2"], hl["done"])
-            pc = self.pc9(lab)
-            print("short hold, %d units: %s, drive 9 pc $%04x" % (short, "done" if okh else "STUCK", pc),
-                  file=sys.stderr)
-            self.assertTrue(okh and insil(pc), "a hold shorter than (K-1) T' ended the silence")
-            lab.mon("device c:")
-            lab.poke(hl["wms"], bytes([full, 1]), "c")
-            okp2 = self.run_c64(lab, hl["p2"], hl["done"])
-            res = lab.peek(hl["res"], hl["res"], "c")[0]
-            err = lab.peek(hl["err"], hl["err"] + 40, "c")
-            err = err[:err.index(13)] if 13 in err else err
-            print("p2: %s, res %d, error channel %r" % ("done" if okp2 else "STUCK", res, err), file=sys.stderr)
-            self.assertTrue(okp2 and res == 0, "p2 failed at step %d" % res)
-            self.assertEqual(err[:2], b"00", "drive 9's error channel")
-            pc = self.pc9(lab)
-            print("full hold, %d units: drive 9 pc $%04x" % (full, pc), file=sys.stderr)
-            self.assertFalse(insil(pc), "drive 9 still in sil after the exit signal")
+            for dev in pages:
+                pc = self.pc_of(lab, dev)
+                print("short hold, %d units: %s, drive %d pc $%04x" % (short, "done" if okh else "STUCK", dev, pc),
+                      file=sys.stderr)
+                self.assertTrue(okh and insil(dev, pc), "a hold under the bound ended drive %d's silence" % dev)
+            for i, (dev, _, _) in enumerate(self.DRIVES):
+                self.h9_drive(lab, hl, i, dev)
+                lab.poke(hl["pat"], bytes([(3 + 7 * 300) & 255]), "c")
+                if i == 0:
+                    lab.poke(hl["wms"], bytes([full, 1]), "c")
+                okp2 = self.run_c64(lab, hl["p2" if i == 0 else "p3"], hl["done"])
+                res = lab.peek(hl["res"], hl["res"], "c")[0]
+                err = lab.peek(hl["err"], hl["err"] + 40, "c")
+                err = err[:err.index(13)] if 13 in err else err
+                print("%s, drive %d: %s, res %d, error channel %r" % (
+                    "p2" if i == 0 else "p3", dev, "done" if okp2 else "STUCK", res, err), file=sys.stderr)
+                self.assertTrue(okp2 and res == 0, "finishing drive %d failed at step %d" % (dev, res))
+                self.assertEqual(err[:2], b"00", "drive %d's error channel" % dev)
+                pc = self.pc_of(lab, dev)
+                print("full hold, %d units: drive %d pc $%04x" % (full, dev, pc), file=sys.stderr)
+                self.assertFalse(insil(dev, pc), "drive %d still in its silencer after the exit signal" % dev)
         finally:
             lab.close()
-        with open(img9, "rb") as f:
-            data = d64_file(f.read(), b"TEST", *((d81_offset, (40, 3)) if self.DRIVE9 == "1581" else ()))
         want = bytes((3 + 7 * i) & 255 for i in range(300 + 200))
-        print("TEST on drive 9: %d bytes, %s" % (len(data), "matches" if data == want else "DIFFERS"),
-              file=sys.stderr)
-        self.assertEqual(data, want)
+        for dev, _, typ in self.DRIVES:
+            with open(imgs[dev], "rb") as f:
+                data = d64_file(f.read(), b"TEST", *((d81_offset, (40, 3)) if typ == "1581" else ()))
+            print("TEST on drive %d: %d bytes, %s" % (dev, len(data), "matches" if data == want else "DIFFERS"),
+                  file=sys.stderr)
+            self.assertEqual(data, want)
 
 
 class SilStress(Sil):
@@ -663,15 +698,17 @@ class Sil81(Sil):
     """Sil with a 1581 as drive 9 (sil81.s, fast2.md path step 3): its ATN acknowledge is an enable, so
     the silencer only keeps it off and waits for the exit signal (DH x 1.92 ms of CLK and DATA held).
     The control: a 1581 left in its DOS must break the burst too."""
-    SIL, DRIVE9 = "sil81.s", "1581"
+    DRIVES = ((9, "sil81.s", "1581"),)
 
-    def holds(self):
-        """A hold of 0.6 x the exit threshold and one of 1.5 x it, in h9's wms units (993 C64 cycles)."""
-        d = dict(DH=14)
-        d.update((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
-        t = d["DH"] * 256 * 15 / 2.0          # us: samples of 15 cycles at 2 MHz
-        unit = 993 / 0.985248
-        return int(0.6 * t / unit), int(1.5 * t / unit) + 1
+
+class SilMix(Sil):
+    """Two passive drives on one bus (fast2.md path step 3): a 1581 as drive 10 under sil81.s and a 1541
+    as drive 9 under sil.s, held across the bursts from drive 8, both given back by one exit signal: both
+    files finish and read back whole, both error channels say 00. The control: both left in their DOS.
+    The order is the rule: sil.s pulls DATA for 13 cycles once a quiet period, which ordinary IEC reads
+    as a level (the first run, drive 9 first: drive 10's install failed at its M-W), so the glitch-free
+    sil81 goes first and sil.s last."""
+    DRIVES = ((10, "sil81.s", "1581"), (9, "sil.s", "1541"))
 
 
 def blank_d81(name=b"LAB9", ident=b"L9"):
