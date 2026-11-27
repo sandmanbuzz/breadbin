@@ -150,7 +150,11 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
 **Proposed path.**
 1. Lab, one drive on VICE: an ATN-clocked `srv` send and a Krill-shaped host loop. Measure ms a block and revolutions a track with the screen on, and again with all 8 sprites on. Expected: 3 revolutions a track or better in every zone. **Built and measured (below); the expectation is not met: 3 to 4 revolutions, one better than CLK/DATA everywhere. About 70 cycles a byte should reach 3 in zones 1 and 2.**
 2. Our own silencer that returns to the DOS. Lab test: drive 9 holds a file open for write across a fast burst on drive 8, then the file is closed and verified. **Built and passed in VICE (below).**
-3. The bus probe and the fallback rule above, decided with the owner before the module is built.
+3. The bus probe and the fallback rule. **Decided (2026-11-27, under the owner's delegation; the owner allowed silencing):**
+   - At install, and again after repeated checksum failures, the host scans devices 4 to 30 with `LISTEN`/`UNLISTEN` and identifies each present device by `M-R`, as Krill's installer does: `$E5C6` reads `'4'` on the 1541 family (`'7'` on a 1570/71), `$A6E9` reads `'8'` on a 1581.
+   - The ATN link is used only if every other present device has a silencer that returns to the DOS. Otherwise (a printer, an SD2IEC, anything unknown) the CLK/DATA two-byte window. Silencers: `sil.s` for the 1541 family, and a 1581 one to build.
+   - The 1581 silencer is simpler than `sil.s`: its ATN acknowledge is an enable bit (CIA `$4001` bit 4), not an XOR, so with that bit clear and interrupts off the drive stays off the bus. It only has to wait for the same exit signal, then restore `$4001`, clear the ATN flag and `RTS`.
+   - **Hardware (`busscan.s`, `margin.py --scan`, "All Connected"):** device 8, the physical JiffyDOS 1541: `$E5C6` `$34`, `$A6E9` `$80`. Device 9, the Ultimate's drive A: `$34`, `$80`. Device 10, the FNX-1591: `$FF`, `$38`. The signatures tell all three apart. The owner's FNX-1591 is on the bus all the time, so without the 1581 silencer this machine would never get the ATN link.
 
 ## Path step 1 measured: the ATN link on one drive (2026-11-26)
 

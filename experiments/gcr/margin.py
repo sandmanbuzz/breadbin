@@ -55,20 +55,21 @@ def build(tmp, g, dev, pat, sdev=0):
 
 
 def scan(u, tmp):
-    """Device numbers 4..30 that answer LISTEN (busscan.s)."""
+    """Device numbers 4..30 that answer LISTEN, with their M-R identification bytes (busscan.s)."""
     o, prg, lst = (os.path.join(tmp, n) for n in ("busscan.o", "busscan.prg", "busscan.lbl"))
     subprocess.run(["ca65", "-g", os.path.join(HERE, "busscan.s"), "-o", o], check=True)
     subprocess.run(["ld65", "-t", "none", "-S", "0x07ff", "-Ln", lst, "-o", prg, o], check=True)
     lbl = {n.lstrip("."): int(v, 16) for _, v, n in (l.split() for l in open(lst))}
     u.run_prg(open(prg, "rb").read())
-    time.sleep(5.0)
+    time.sleep(10.0)                    # the scan and the M-Rs are over: no DMA during IEC traffic
     t0 = time.time()
     while not u.readmem(lbl["done"], 1)[0]:
         if time.time() - t0 > 20:
             return {"error": "timeout"}
         time.sleep(1.0)
-    st = u.readmem(lbl["st"], 31)
-    return {"present": [d for d in range(4, 31) if not st[d] & 0x80]}
+    st, e5, a6 = (u.readmem(lbl[n], 31) for n in ("st", "e5", "a6"))
+    return {"present": {d: {"e5c6": "%02x" % e5[d], "a6e9": "%02x" % a6[d]}
+                        for d in range(4, 31) if not st[d] & 0x80}}
 
 
 def expected(pat):
