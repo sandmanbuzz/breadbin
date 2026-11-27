@@ -9,8 +9,8 @@
 ;     flags: CA1 (the ATN assert edge, already enabled and set to that edge by the DOS) and T1 (ours).
 ;     One bit tells an edge and a timeout apart from nothing, so the timeout costs the loop no cycles.
 ;   - On the flag: ATNA on first, then look at T1. A pure timeout (no edge) leaves ATNA on with ATN
-;     released for about 10 cycles: drive 9 pulls DATA that long, once a period, only after T of no
-;     assert edge (quiet: the active drive busy, or the exit signal).
+;     released for about 10 cycles: drive 9 pulls DATA that long, once a period, only after T with
+;     no release edge (quiet: the active drive busy, or the exit signal).
 ;   - Asserted: poll PB7 (the release edge has no flag at the DOS's CA1 edge), ATNA off on release.
 ;   - T1 restarts on every release edge, so it only runs out after T with no edge. Each edge gets one
 ;     4-cycle chore after its write (the CA1 clear, the T1 restart), which ends by 20 cycles after the

@@ -18,7 +18,7 @@ import gcr  # noqa: E402
 
 IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
 LAB = os.path.join(ROOT, "experiments", "gcr")
-PROMPT = re.compile(r"\((?:C|8):\$[0-9a-f]{4}\) $")
+PROMPT = re.compile(r"\((?:C|8|9):\$[0-9a-f]{4}\) $")
 
 
 def assemble(name):
@@ -506,6 +506,7 @@ class Sil(Srv3):
     TRACKS = (19, 31)
     MODES = (0, 0x40)
     SILDEFS = ()                # e.g. ("TH=$10", "K=8")
+    test_read_tracks = None     # Srv3's, with no drive 9: not this lab's question
 
     def lab9(self, tag):
         img9 = os.path.join(ROOT, "build", "lab_%s9.d64" % tag)
