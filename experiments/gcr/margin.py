@@ -7,8 +7,8 @@ errors split by line and edge.
     BREADBIN_ULTIMATE=host tools/with-lock -r ultimate -- python3 experiments/gcr/margin.py \
         [--gaps 10,12,13,14,15,16] [--system NTSC] [--bus "C64U <-> External"] [--dev 8] [--repeat 1]
 
---system and --bus change Ultimate config (System Mode, Serial Bus Mode); both are put back afterwards,
-also on an error. Flip to flip is 49 cycles whatever G is (P + Q = 22). --sil81 DEV silences that 1581 by
+--system and --bus change Ultimate config (System Mode, Serial Bus Mode), --drive-off disables a drive; all are put back afterwards,
+also on an error. Flip to flip is --span cycles (49 by default) whatever G is. --sil81 DEV silences that 1581 by
 sil81.s for the run and checks it comes back: an 8-byte marker in a second open "#" channel reads back
 whole after B-P, the error channel answers. --sil41 DEV with it silences that 1541 by sil.s as well, after
 the 1581 (the order is the rule), and reads its error channel back.
@@ -35,7 +35,7 @@ def set_cfg(u, item, value):
     u.call("PUT", cfg_path(item), {"value": value})
 
 
-def build(tmp, g, dev, pat, sdev=0, sil=False, sdev2=0):
+def build(tmp, g, dev, pat, sdev=0, sil=False, sdev2=0, span=49):
     with open(os.path.join(tmp, "pat.bin"), "wb") as f:
         f.write(pat)
     o = os.path.join(tmp, "mping.o")
@@ -52,7 +52,7 @@ def build(tmp, g, dev, pat, sdev=0, sil=False, sdev2=0):
     subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "sil.bin"), o], check=True)
     o = os.path.join(tmp, "mprobe.o")
     lst = os.path.join(tmp, "mprobe.lbl")
-    subprocess.run(["ca65", "-g", "-D", "P=%d" % (g - 4), "-D", "Q=%d" % (26 - g), "-D", "DEV=%d" % dev, *(["-D", "SDEV=%d" % sdev] if sdev else []), *(["-D", "SIL"] if sil else []),
+    subprocess.run(["ca65", "-g", "-D", "P=%d" % (g - 4), "-D", "Q=%d" % (span - 23 - g), "-D", "DEV=%d" % dev, *(["-D", "SDEV=%d" % sdev] if sdev else []), *(["-D", "SIL"] if sil else []),
                     *(["-D", "SDEV2=%d" % sdev2] if sdev2 else []),
                     "--bin-include-dir", tmp, os.path.join(HERE, "mprobe.s"), "-o", o], check=True)
     prg = os.path.join(tmp, "mprobe.prg")
@@ -108,7 +108,7 @@ def analyse(samples, pat):
     c = {"clk_rise": 0, "clk_fall": 0, "data_rise": 0, "data_fall": 0, "data_steady": 0, "clk_steady": 0}
     edges = {"clk_rise": 0, "clk_fall": 0, "data_rise": 0, "data_fall": 0}
     bad_assert = bad_release = 0
-    first = []
+    first, where = [], {}
     for i, s in enumerate(samples):
         ec, ed = exp[i % n]
         pc, pd = exp[(i - 1) % n] if i else (1, 1)
@@ -126,13 +126,19 @@ def analyse(samples, pat):
                 bad_release += 1
             if len(first) < 6:
                 first.append([i, "%02x" % s, [ec, ed]])
+            k = "%d:%02x" % (i % n, s)              # place in the pattern pass, and the sample
+            where[k] = where.get(k, 0) + 1
     return {"bad": bad_assert + bad_release, "bad_on_assert": bad_assert, "bad_on_release": bad_release,
-            "errors": c, "edges": edges, "first": first}
+            "errors": c, "edges": edges, "first": first,
+            "where": dict(sorted(where.items(), key=lambda kv: -kv[1])[:8])}
 
 
 def run_one(u, prg, lbl, pat):
     u.run_prg(prg)
-    time.sleep(6.0)                     # the drive wakes from the reset, the M-W and the probe: no DMA meanwhile
+    # no DMA while IEC traffic may run (a readmem halts the CPU, mid-byte it hangs the bus): the drive
+    # wakes, the M-Ws, the probe; with silencers their installs (up to a few seconds each) and the
+    # reads back at the end too
+    time.sleep(25.0 if "silup" in lbl else 6.0)
     t0 = time.time()
     while time.time() - t0 < 20:
         if u.readmem(lbl["done"], 1)[0]:
@@ -174,6 +180,8 @@ def main():
     ap.add_argument("--mute81", type=int, default=0, help="device number of a 1581 to keep quiet (mute81.s)")
     ap.add_argument("--sil81", type=int, default=0, help="device number of a 1581 to silence by sil81.s and get back")
     ap.add_argument("--sil41", type=int, default=0, help="with --sil81: device number of a 1541 to silence by sil.s as well, after it")
+    ap.add_argument("--span", type=int, default=49, help="flip to flip in cycles (P + Q + 27)")
+    ap.add_argument("--drive-off", default="", help="an Ultimate drive (a, b) to disable for the run, enabled again after")
     ap.add_argument("--scan", action="store_true", help="only list the devices on the bus")
     a = ap.parse_args()
     rnd = random.Random(a.seed)
@@ -188,20 +196,29 @@ def main():
                 if cur != want:
                     changed[item] = cur
                     set_cfg(u, item, want)
+        if a.drive_off:
+            d = {k: v for e in u.drives()["drives"] for k, v in e.items()}[a.drive_off]
+            if d["enabled"]:
+                changed["drive " + a.drive_off] = True
+                u.call("PUT", "/v1/drives/%s:off" % a.drive_off)
         out["config"] = {"System Mode": get_cfg(u, "System Mode"), "Serial Bus Mode": get_cfg(u, "Serial Bus Mode")}
         with tempfile.TemporaryDirectory() as tmp:
             if a.scan:
                 out["scan"] = scan(u, tmp)
                 a.gaps = ""
             for g in [int(x) for x in a.gaps.split(",") if x]:
-                prg, lbl = build(tmp, g, a.dev, pat, a.mute81 or a.sil81, bool(a.sil81), a.sil41 if a.sil81 else 0)
+                prg, lbl = build(tmp, g, a.dev, pat, a.mute81 or a.sil81, bool(a.sil81), a.sil41 if a.sil81 else 0, a.span)
                 out["gaps"][g] = [run_one(u, prg, lbl, pat) for _ in range(a.repeat)]
                 print(json.dumps({g: out["gaps"][g]}), file=sys.stderr, flush=True)
     finally:
         for item, v in changed.items():
-            set_cfg(u, item, v)
+            if item.startswith("drive "):
+                u.call("PUT", "/v1/drives/%s:on" % item[6:])
+            else:
+                set_cfg(u, item, v)
         if changed:
-            out["restored"] = {k: get_cfg(u, k) for k in changed}
+            dr = {k: v for e in u.drives()["drives"] for k, v in e.items()}
+            out["restored"] = {k: (dr[k[6:]]["enabled"] if k.startswith("drive ") else get_cfg(u, k)) for k in changed}
             u.reset()
     print(json.dumps(out))
 
