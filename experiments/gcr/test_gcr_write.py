@@ -43,13 +43,14 @@ def assemble(name):
 
 class Lab:
     """A booted VICE whose monitor is switched to the drive CPU."""
-    def __init__(self, tag, tracks=35):
-        """tracks=42 pads the image to VICE's 42-track D64 (tracks 36..42 empty, 17 sectors each)."""
+    def __init__(self, tag, tracks=35, extra=()):
+        """tracks=42 pads the image to VICE's 42-track D64 (tracks 36..42 empty, 17 sectors each).
+        extra: more emulator options (a second drive)."""
         self.img = os.path.join(ROOT, "build", "lab_%s.d64" % tag)
         with open(IMAGE, "rb") as f, open(self.img, "wb") as g:
             g.write(f.read())
             g.write(bytes(256 * sum(gcr.sectors(t) for t in range(36, tracks + 1))))
-        self.v = Vice(self.img, warp=True)
+        self.v = Vice(self.img, warp=True, extra=extra)
         self.v.wait_shell()
         self.v.run("ls /bin")             # touch the disk: head on a real track, drive initialised
         self.s = self.v.sock
@@ -361,107 +362,126 @@ class Srv(unittest.TestCase):
     DEFS, RX, KS = (), "rxs.s", "SND_K"
     MODES, MODEVAR = (0, 0x80), "blank"         # rxs/rxs2: bit 7 blanks; rxs3 adds bit 6, sprites
 
-    def test_read_tracks(self):
+    def build(self):
+        """Assemble everything a burst needs; the context for seek_to and burst."""
         sys.path.insert(0, LAB)
         import gen_tabs
         from test_gcr_drive import build_org
-        cap, _ = assemble("cap.s")
-        seek, _ = assemble("seek.s")
+        c = {"cap": assemble("cap.s")[0], "seek": assemble("seek.s")[0]}
         with tempfile.TemporaryDirectory() as tmp:
-            grd, grorg, grlbl = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
+            c["grd"], c["grorg"], c["grlbl"] = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
             srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp, self.DEFS)
             gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), getattr(gen_tabs, self.KS))
-            rx, xorg, xlbl = build_org(os.path.join(LAB, self.RX), tmp)
+            c["rx"], c["xorg"], c["xlbl"] = build_org(os.path.join(LAB, self.RX), tmp)
         nz, np_ = slbl["zend"] - slbl["zstart"], slbl["end"] - slbl["next"]
-        srv_z, srv_p, srv_h = srv[:nz], srv[nz:nz + np_], srv[nz + np_:]
+        c["srv_z"], c["srv_p"], c["srv_h"] = srv[:nz], srv[nz:nz + np_], srv[nz + np_:]
         self.assertEqual(len(srv), nz + np_ + (slbl["hiend"] - slbl["hi"] if "hi" in slbl else 0))
-        jobs, hblk = gen_tabs.rd_gen()
+        c["slbl"] = slbl
+        c["jobs"], c["hblk"] = gen_tabs.rd_gen()
+        c["gen_tabs"] = gen_tabs
+        return c
+
+    def seek_to(self, lab, c, tgt, cur):
+        """Move drive 8's head to tgt (from cur), check the header under it; the track reached."""
+        cpb = gcr.cycles_per_byte(tgt)
+        lab.poke(0x300, c["seek"])
+        lab.poke(0x04, bytes([2 * abs(tgt - cur), 1 if tgt > cur else 0xff,
+                              {26: 3, 28: 2, 30: 1, 32: 0}[cpb] << 5]))
+        self.assertTrue(lab.run(0x300, 0x03), "seek to %d" % tgt)
+        _, t, _ = Write2.header_here(self, lab, c["cap"])
+        self.assertEqual(t, tgt)
+        return t
+
+    def burst(self, lab, c, t, blank, orig, tries=40):
+        """Drive 8 serves every sector of track t (the head is on it) to the C64 side; with the monitor
+        on drive 8 before and after. Returns (ok: every block received, bad: [(k, sector, data ok,
+        ck ok)], order: sectors as they came, per: ms a block)."""
+        gen_tabs, slbl, xlbl = c["gen_tabs"], c["slbl"], c["xlbl"]
         REC, DEST = 0x1800, 0x2000
+        ns = gcr.sectors(t)
+        lab.mon("device 8:")
+        lab.poke(c["grorg"], c["grd"])
+        lab.poke(gen_tabs.RD_GEN_JOBS, c["jobs"])
+        lab.poke(gen_tabs.RD_GEN_H, c["hblk"])
+        self.assertTrue(lab.run(c["grorg"], c["grlbl"]["gdone"]), "gen_rd did not finish")
+        lab.poke(slbl["zstart"], c["srv_z"])
+        lab.poke(slbl["next"], c["srv_p"])
+        if c["srv_h"]:
+            lab.poke(slbl["hi"], c["srv_h"])
+        lab.poke(SRV_TRKP, bytes([gen_tabs.rd_perm(t)]))
+        lab.poke(SRV_NWANT, bytes([ns]))
+        lab.poke(SRV_WANT, bytes(gen_tabs.rd_perm(s) for s in range(ns)))
+        lab.mon("r pc=%04x" % slbl["start"])
+        lab.mon("device c:")
+        lab.poke(c["xorg"], c["rx"], "c")
+        lab.poke(xlbl["done"], b"\0", "c")
+        lab.poke(xlbl[self.MODEVAR], bytes([blank]), "c")
+        lab.poke(xlbl["nblk"], bytes([ns]), "c")
+        lab.poke(REC, bytes(4 * ns), "c")
+        lab.mon("r pc=%04x" % c["xorg"])
+        ok = False
+        for _ in range(tries):
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.s.sendall(b"\n")
+            lab._read()
+            lab.mon("device c:")
+            if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
+                ok = True
+                break
+        if not ok:
+            c64 = lab.mon("r"), lab.peek(xlbl.get("prev", xlbl.get("base")), xlbl["done"], "c").hex()
+            lab.mon("device 8:")
+            print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
+                  lab.peek(SRV_WANT, SRV_WANT + 20).hex(), file=sys.stderr)
+        lab.mon("device c:")
+        rec = lab.peek(REC, REC + 4 * ns - 1, "c")
+        got = lab.peek(DEST, DEST + 256 * ns - 1, "c")
+        lab.mon("device 8:")
+        order, ends, bad = [], [], []
+        for k in range(ns):
+            s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
+            order.append(s_)
+            ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
+            off = d64_offset(t, s_) if s_ < ns else 0
+            blk = got[256 * k:256 * k + 256]
+            x = 0
+            for b in blk:
+                x ^= b
+            if s_ >= ns or blk != orig[off:off + 256] or ck != x:
+                bad.append((k, s_, blk == orig[off:off + 256], ck == x))
+        per = (ends[-1] - ends[0]) / (ns - 1) / 985.248 if ok else 0
+        mname = "blanked" if blank & 0x80 else "on+spr" if blank & 0x40 else "on"
+        if ok:
+            print("track %2d (%d sectors), screen %-7s: first block %.1f ms, then %.1f ms a block, "
+                  "track %.0f ms (%.2f revolutions); order %s" % (
+                      t, ns, mname, ends[0] / 985.248, per, ends[-1] / 985.248,
+                      ends[-1] / 985.248 / 200.0, order), file=sys.stderr)
+        if ok and bad:
+            k, s_ = bad[0][:2]
+            off = d64_offset(t, s_) if s_ < ns else 0
+            print("first bad block %d sector %d ck %02x\n got %s\nwant %s" % (
+                k, s_, rec[4 * k + 1], got[256 * k:256 * k + 256].hex(),
+                orig[off:off + 256].hex()), file=sys.stderr)
+        return ok, bad, order, per
+
+    def check(self, t, blank, res):
+        ok, bad, order, _ = res
+        self.assertTrue(ok, "track %d: the C64 did not receive every block (blank %d)" % (t, blank))
+        self.assertEqual(bad, [], "track %d: blocks wrong (k, sector, data ok, ck ok)" % t)
+        self.assertEqual(sorted(order), list(range(gcr.sectors(t))), "track %d: sectors" % t)
+
+    def test_read_tracks(self):
+        c = self.build()
         lab = Lab("srv")
         with open(lab.img, "rb") as f:
             orig = f.read()
-        rates = []
         try:
-            _, cur, _ = Write2.header_here(self, lab, cap)
-            lab.mon("device c:")
-            lab.poke(xorg, rx, "c")
-            lab.mon("device 8:")
+            _, cur, _ = Write2.header_here(self, lab, c["cap"])
             for tgt in self.TRACKS:
-                cpb = gcr.cycles_per_byte(tgt)
-                lab.poke(0x300, seek)
-                lab.poke(0x04, bytes([2 * abs(tgt - cur), 1 if tgt > cur else 0xff,
-                                      {26: 3, 28: 2, 30: 1, 32: 0}[cpb] << 5]))
-                self.assertTrue(lab.run(0x300, 0x03), "seek to %d" % tgt)
-                _, t, _ = Write2.header_here(self, lab, cap)
-                self.assertEqual(t, tgt)
-                cur = t
-                ns = gcr.sectors(t)
+                cur = self.seek_to(lab, c, tgt, cur)
                 for blank in self.MODES:
-                    lab.poke(grorg, grd)
-                    lab.poke(gen_tabs.RD_GEN_JOBS, jobs)
-                    lab.poke(gen_tabs.RD_GEN_H, hblk)
-                    self.assertTrue(lab.run(grorg, grlbl["gdone"]), "gen_rd did not finish")
-                    lab.poke(slbl["zstart"], srv_z)
-                    lab.poke(slbl["next"], srv_p)
-                    if srv_h:
-                        lab.poke(slbl["hi"], srv_h)
-                    lab.poke(SRV_TRKP, bytes([gen_tabs.rd_perm(t)]))
-                    lab.poke(SRV_NWANT, bytes([ns]))
-                    lab.poke(SRV_WANT, bytes(gen_tabs.rd_perm(s) for s in range(ns)))
-                    lab.mon("r pc=%04x" % slbl["start"])
-                    lab.mon("device c:")
-                    lab.poke(xlbl["done"], b"\0", "c")
-                    lab.poke(xlbl[self.MODEVAR], bytes([blank]), "c")
-                    lab.poke(xlbl["nblk"], bytes([ns]), "c")
-                    lab.poke(REC, bytes(4 * ns), "c")
-                    lab.mon("r pc=%04x" % xorg)
-                    ok = False
-                    for _ in range(40):
-                        lab.s.sendall(b"x\n")
-                        time.sleep(1.0)
-                        lab.s.sendall(b"\n")
-                        lab._read()
-                        lab.mon("device c:")
-                        if lab.peek(xlbl["done"], xlbl["done"], "c")[0]:
-                            ok = True
-                            break
-                    if not ok:
-                        c64 = lab.mon("r"), lab.peek(xlbl.get("prev", xlbl.get("base")), xlbl["done"], "c").hex()
-                        lab.mon("device 8:")
-                        print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
-                              lab.peek(SRV_WANT, SRV_WANT + 20).hex(), file=sys.stderr)
-                    lab.mon("device c:")
-                    rec = lab.peek(REC, REC + 4 * ns - 1, "c")
-                    got = lab.peek(DEST, DEST + 256 * ns - 1, "c")
-                    lab.mon("device 8:")
-                    self.assertTrue(ok, "track %d: the C64 did not receive every block (blank %d)" % (t, blank))
-                    order, ends, bad = [], [], []
-                    for k in range(ns):
-                        s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
-                        order.append(s_)
-                        ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
-                        off = d64_offset(t, s_) if s_ < ns else 0
-                        blk = got[256 * k:256 * k + 256]
-                        x = 0
-                        for b in blk:
-                            x ^= b
-                        if s_ >= ns or blk != orig[off:off + 256] or ck != x:
-                            bad.append((k, s_, blk == orig[off:off + 256], ck == x))
-                    per = (ends[-1] - ends[0]) / (ns - 1) / 985.248
-                    rates.append((t, blank, per))
-                    mname = "blanked" if blank & 0x80 else "on+spr" if blank & 0x40 else "on"
-                    print("track %2d (%d sectors), screen %-7s: first block %.1f ms, then %.1f ms a block, "
-                          "track %.0f ms (%.2f revolutions); order %s" % (
-                              t, ns, mname, ends[0] / 985.248, per, ends[-1] / 985.248,
-                              ends[-1] / 985.248 / 200.0, order), file=sys.stderr)
-                    if bad:
-                        k, s_ = bad[0][:2]
-                        off = d64_offset(t, s_) if s_ < ns else 0
-                        print("first bad block %d sector %d ck %02x\n got %s\nwant %s" % (
-                            k, s_, rec[4 * k + 1], got[256 * k:256 * k + 256].hex(),
-                            orig[off:off + 256].hex()), file=sys.stderr)
-                    self.assertEqual(bad, [], "track %d: blocks wrong (k, sector, data ok, ck ok)" % t)
-                    self.assertEqual(sorted(order), list(range(ns)), "track %d: sectors" % t)
+                    self.check(cur, blank, self.burst(lab, c, cur, blank, orig))
         finally:
             lab.close()
 
@@ -476,6 +496,139 @@ class Srv3(Srv):
     Krill's shape. Screen on, screen on with 8 sprites, blanked."""
     DEFS, RX, KS = ("ATNL",), "rxs3.s", "SND_KA"
     MODES, MODEVAR = (0, 0x40, 0x80), "mode"
+
+
+class Sil(Srv3):
+    """The silencer (sil.s, fast2.md path step 2): a second 1541 as drive 9 with a file open for write,
+    silenced across ATN-link bursts from drive 8, then given back to its DOS: the file is finished and
+    closed and must read back whole, and the error channel must say 00. The control runs the same burst
+    with drive 9 left in its DOS, which must fail (the test can see a drive that is not silent)."""
+    TRACKS = (19, 31)
+    MODES = (0, 0x40)
+    SILDEFS = ()                # e.g. ("TH=$10", "K=8")
+
+    def lab9(self, tag):
+        img9 = os.path.join(ROOT, "build", "lab_%s9.d64" % tag)
+        with open(img9, "wb") as f:
+            f.write(blank_d64())
+        return Lab(tag, extra=("-drive9type", "1541", "-9", img9)), img9
+
+    def run_c64(self, lab, pc, done, secs=30):
+        lab.mon("device c:")
+        lab.poke(done, b"\0", "c")
+        lab.mon("r pc=%04x" % pc)
+        for _ in range(secs):
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.s.sendall(b"\n")
+            lab._read()
+            lab.mon("device c:")
+            if lab.peek(done, done, "c")[0]:
+                return True
+        return False
+
+    def test_control(self):
+        c = self.build()
+        lab, _ = self.lab9("sil0")
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        try:
+            _, cur, _ = Write2.header_here(self, lab, c["cap"])
+            t = self.seek_to(lab, c, self.TRACKS[0], cur)
+            ok, bad, _, _ = self.burst(lab, c, t, 0, orig, tries=10)
+            print("control, drive 9 not silenced: %s, %d bad blocks" % (
+                "every block received" if ok else "stuck", len(bad)), file=sys.stderr)
+            self.assertFalse(ok and not bad, "a burst worked with drive 9 in its DOS: the test is blind")
+        finally:
+            lab.close()
+
+    def test_silenced(self):
+        sys.path.insert(0, LAB)
+        from test_gcr_drive import build_org
+        c = self.build()
+        with tempfile.TemporaryDirectory() as tmp:
+            sil, _, sl = build_org(os.path.join(LAB, "sil.s"), tmp, self.SILDEFS)
+            h9, horg, hl = build_org(os.path.join(LAB, "h9.s"), tmp)
+        self.assertLessEqual(len(sil), 128)
+        lab, img9 = self.lab9("sil")
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        try:
+            lab.mon("device c:")
+            lab.poke(horg, h9, "c")
+            lab.poke(hl["siln"], bytes([len(sil)]) + sil, "c")
+            okp1 = self.run_c64(lab, hl["p1"], hl["done"])
+            res, bufn = lab.peek(hl["res"], hl["res"], "c")[0], lab.peek(hl["bufn"], hl["bufn"], "c")[0]
+            print("p1: %s, res %d, buffer %d (sil %d bytes at $%02x00)" % (
+                "done" if okp1 else "STUCK", res, bufn, len(sil), bufn + 3), file=sys.stderr)
+            if not (okp1 and res == 0):
+                lab.mon("device 9:")
+                print("drive 9:", lab.mon("r"), lab.mon("m 9:1800 9:180f"), file=sys.stderr)
+            self.assertTrue(okp1 and res == 0, "p1 failed at step %d" % res)
+            lab.mon("device 8:")
+            _, cur, _ = Write2.header_here(self, lab, c["cap"])
+            for tgt in self.TRACKS:
+                cur = self.seek_to(lab, c, tgt, cur)
+                for blank in self.MODES:
+                    self.check(cur, blank, self.burst(lab, c, cur, blank, orig))
+            lab.mon("device 9:")
+            print("drive 9 after the bursts:", lab.mon("r").strip().splitlines()[-2:], file=sys.stderr)
+            lab.mon("reset 8")              # the active drive is given back by a reset
+            for _ in range(3):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            okp2 = self.run_c64(lab, hl["p2"], hl["done"])
+            res = lab.peek(hl["res"], hl["res"], "c")[0]
+            err = lab.peek(hl["err"], hl["err"] + 40, "c")
+            err = err[:err.index(13)] if 13 in err else err
+            print("p2: %s, res %d, error channel %r" % ("done" if okp2 else "STUCK", res, err), file=sys.stderr)
+            self.assertTrue(okp2 and res == 0, "p2 failed at step %d" % res)
+            self.assertEqual(err[:2], b"00", "drive 9's error channel")
+        finally:
+            lab.close()
+        with open(img9, "rb") as f:
+            data = d64_file(f.read(), b"TEST")
+        want = bytes((3 + 7 * i) & 255 for i in range(300 + 200))
+        print("TEST on drive 9: %d bytes, %s" % (len(data), "matches" if data == want else "DIFFERS"),
+              file=sys.stderr)
+        self.assertEqual(data, want)
+
+
+def blank_d64(name=b"LAB9", ident=b"L9"):
+    """A freshly formatted 35-track D64: BAM at 18/0, an empty directory at 18/1."""
+    img = bytearray(683 * 256)
+    bam = bytearray(256)
+    bam[0:4] = bytes([18, 1, 0x41, 0])
+    for t in range(1, 36):
+        n = gcr.sectors(t)
+        free = set(range(n)) - ({0, 1} if t == 18 else set())
+        bits = sum(1 << s for s in free)
+        bam[4 * t:4 * t + 4] = bytes([len(free), bits & 255, bits >> 8 & 255, bits >> 16 & 255])
+    bam[0x90:0xab] = (name.ljust(16, b"\xa0") + b"\xa0\xa0" + ident + b"\xa0" + b"2A" +
+                      b"\xa0" * 4)
+    img[d64_offset(18, 0):d64_offset(18, 0) + 256] = bam
+    o = d64_offset(18, 1)
+    img[o:o + 2] = b"\x00\xff"
+    return bytes(img)
+
+
+def d64_file(img, name):
+    """The contents of a closed file in a D64's directory."""
+    t, s = 18, 1
+    while t:
+        blk = img[d64_offset(t, s):d64_offset(t, s) + 256]
+        for e in range(8):
+            ent = blk[32 * e:32 * e + 32]
+            if ent[2] & 0x80 and ent[5:21].rstrip(b"\xa0") == name:
+                out, ft, fs = b"", ent[3], ent[4]
+                while ft:
+                    d = img[d64_offset(ft, fs):d64_offset(ft, fs) + 256]
+                    out += d[2:] if d[0] else d[2:d[1] + 1]
+                    ft, fs = d[0], d[1]
+                return out
+        t, s = blk[0], blk[1]
+    raise KeyError(name)
 
 
 def gcr_header_ts(hdr):
