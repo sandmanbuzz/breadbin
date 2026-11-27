@@ -9,7 +9,8 @@ errors split by line and edge.
 
 --system and --bus change Ultimate config (System Mode, Serial Bus Mode); both are put back afterwards,
 also on an error. Flip to flip is 49 cycles whatever G is (P + Q = 22). --sil81 DEV silences that 1581 by
-sil81.s for the run and checks it comes back: an open "#" channel still reads, the error channel answers.
+sil81.s for the run and checks it comes back: an 8-byte marker in a second open "#" channel reads back
+whole after B-P, the error channel answers.
 """
 import argparse, json, os, random, subprocess, sys, tempfile, time, urllib.parse
 
@@ -59,7 +60,9 @@ def build(tmp, g, dev, pat, sdev=0, sil=False):
 
 
 def scan(u, tmp):
-    """Device numbers 4..30 that answer LISTEN, with their M-R identification bytes (busscan.s)."""
+    """Device numbers 4..30 that answer LISTEN; from 8 on, their M-R identification bytes and the kind
+    they make (busscan.s): 1541 ($E5C6 '4'), 1581 ($A6E9 '8'), else other (no silencer: the CLK/DATA
+    window, fast2.md). A read whose STATUS has more than EOI ($40) set identifies nothing."""
     o, prg, lst = (os.path.join(tmp, n) for n in ("busscan.o", "busscan.prg", "busscan.lbl"))
     subprocess.run(["ca65", "-g", os.path.join(HERE, "busscan.s"), "-o", o], check=True)
     subprocess.run(["ld65", "-t", "none", "-S", "0x07ff", "-Ln", lst, "-o", prg, o], check=True)
@@ -71,9 +74,17 @@ def scan(u, tmp):
         if time.time() - t0 > 20:
             return {"error": "timeout"}
         time.sleep(1.0)
-    st, e5, a6 = (u.readmem(lbl[n], 31) for n in ("st", "e5", "a6"))
-    return {"present": {d: {"e5c6": "%02x" % e5[d], "a6e9": "%02x" % a6[d]}
-                        for d in range(4, 31) if not st[d] & 0x80}}
+    st, e5, a6, ms = (u.readmem(lbl[n], 31) for n in ("st", "e5", "a6", "ms"))
+    out = {}
+    for d in range(4, 31):
+        if st[d] & 0x80:
+            continue
+        if d < 8:
+            out[d] = {"kind": "other"}
+            continue
+        kind = "other" if ms[d] & 0xbf else "1541" if e5[d] == 0x34 else "1581" if a6[d] == 0x38 else "other"
+        out[d] = {"e5c6": "%02x" % e5[d], "a6e9": "%02x" % a6[d], "status": "%02x" % ms[d], "kind": kind}
+    return {"present": out}
 
 
 def expected(pat):
@@ -131,7 +142,10 @@ def run_one(u, prg, lbl, pat):
     r = {"res": res, "drive": err, "frame_cycles": 0xFFFF - (tim[0] | tim[1] << 8),
          "top_line": maxl[0] | maxl[1] << 8}
     if "err2" in lbl:
+        mk = bytes(u.readmem(lbl["mk2"], 8))
         r["sil81"] = {"buffer": u.readmem(lbl["bufn"], 1)[0], "hash_byte": "%02x" % u.readmem(lbl["hash"], 1)[0],
+                      "marker_buffer": u.readmem(lbl["bufm"], 1)[0], "marker_ok": mk == b"SILMARK\xa5",
+                      "marker_status": "%02x" % u.readmem(lbl["mks"], 1)[0],
                       "drive": bytes(u.readmem(lbl["err2"], 41)).split(b"\r")[0].decode("ascii", "replace")}
     if res == 0:
         samples = b""

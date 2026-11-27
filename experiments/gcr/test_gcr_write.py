@@ -570,7 +570,7 @@ class Sil(Srv3):
         with tempfile.TemporaryDirectory() as tmp:
             sil, _, sl = build_org(os.path.join(LAB, self.SIL), tmp, self.SILDEFS)
             h9, horg, hl = build_org(os.path.join(LAB, "h9.s"), tmp)
-        self.assertLessEqual(len(sil), 200)
+        self.assertLessEqual(len(sil), 256)
         lab, img9 = self.lab9("sil")
         with open(lab.img, "rb") as f:
             orig = f.read()
@@ -665,7 +665,7 @@ class Sil81(Sil):
 
     def holds(self):
         """A hold of 0.6 x the exit threshold and one of 1.5 x it, in h9's wms units (993 C64 cycles)."""
-        d = dict(DH=13)
+        d = dict(DH=14)
         d.update((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
         t = d["DH"] * 256 * 15 / 2.0          # us: samples of 15 cycles at 2 MHz
         unit = 993 / 0.985248

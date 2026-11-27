@@ -149,41 +149,10 @@ mw2:    lda silb,x
         lda hi
         jsr CHROUT
         jsr CLRCHN
-        sei
-        ldx #0
-        ldy #0
-h0:     bit PORT                ; DATA released first: the DOS has let go of the bus
-        bmi h05
-        dex
-        bne h0
-        dey
-        bne h0
+        jsr hstart
+        bcc :+
         jmp fail
-h05:    ldx #0
-        ldy #0
-h1:     bit PORT                ; DATA held: bit 7 reads 0
-        bpl h2
-        dex
-        bne h1
-        dey
-        bne h1
-        jmp fail
-h2:     lda PORT
-        and #$07
-        ora #$10
-        sta PORT                ; CLK held
-        ldx #0
-        ldy #0
-h3:     bit PORT
-        bmi h4                  ; DATA released: silent
-        dex
-        bne h3
-        dey
-        bne h3
-        jmp fail
-h4:     lda PORT
-        and #$07
-        sta PORT                ; CLK released
+:
         lda #0
         sta res
 fail:   sei
@@ -305,6 +274,8 @@ i2:     sta $0200,x
         sta pat
         rts
 
+.include "hstart.inc"
+
 nm1:    .byte "TEST,S,W"
 nm1e:
 nm2:    .byte "#"
@@ -322,4 +293,4 @@ res:    .byte 0
 done:   .byte 0
 err:    .res 41
 siln:   .byte 0
-silb:   .res 200
+silb:   .res 256

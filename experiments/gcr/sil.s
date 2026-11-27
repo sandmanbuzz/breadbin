@@ -30,9 +30,12 @@
 ; hold follows a timeout in quiet, the usual case); any protocol hold with both lines held must be
 ; shorter than (K-1) T', the exit signal longer than K T'. The host must not assert ATN during the
 ; exit signal: an assert just after the last sample is lost (its CA1 flag is cleared on the way out).
-; Start: wait for the DOS's jobs to finish (interrupts on), then interrupts off; hold DATA ("up"); the
-; host answers by holding CLK; release DATA and mirror. The host then releases CLK. The job loop and
-; the motor timer are frozen until the exit. VIA1's IER, ACR, T1 latches and port B are put back.
+; Start: wait for the DOS's jobs to finish (interrupts on), then interrupts off; wait for CLK released
+; (a level another drive left, such as a busy server, is no answer); hold DATA ("up"); the host
+; answers by holding CLK; release DATA and mirror. The host then releases CLK. If either wait sees
+; nothing for about 0.85 s, the drive goes back to its DOS unsilenced (any ATN edge it saw is kept for
+; the DOS). The job loop and the motor timer are frozen until the exit. VIA1's IER, ACR, T1 latches
+; and port B are put back.
 ; Lab parameters: TH (T1 high byte, latch low 0), K, N.
 .ifndef TH
 TH = $20                        ; T 8192 cycles, 8.2 ms
@@ -78,11 +81,28 @@ jw1:    lda $00,x
         pha                     ; the exit count
         ldy #$00                ; released: ATNA off, CLK and DATA released
         sty T1LL
-        lda #$02
+        sty PB
+        ldx #$00
+hr:     lda PB
+        and #$04
+        beq hu                  ; CLK released: up
+        inx
+        bne hr
+        iny
+        bne hr
+        beq out                 ; always
+hu:     lda #$02
         sta PB                  ; DATA held: up
 hs:     lda PB
         and #$04
-        beq hs                  ; until the host holds CLK
+        bne go                  ; the host holds CLK
+        inx
+        bne hs
+        iny
+        bne hs
+out:    pla                     ; the count; IER, T1 untouched so far
+        bne ex2                 ; always (K > 0)
+go:     ldy #$00
         lda #$7f
         sta IER
         lda #$c2
@@ -135,7 +155,7 @@ ex:     lda #$7f
         sta IER
         lda T1CL                ; T1's flag off
         bit PA                  ; the ATN flag off: the DOS sees no stale edge
-        pla
+ex2:    pla
         sta ACR
         pla
         sta T1LL

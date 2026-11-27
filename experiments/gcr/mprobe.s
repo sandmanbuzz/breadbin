@@ -9,10 +9,13 @@
 ; Built with -D P=.. -D Q=.. -D DEV=.. (P, Q >= 2) and --bin-include-dir holding mping.bin, pat.bin.
 ; -D SDEV=n: device n, a 1581, is kept quiet by mute81.bin (it resets itself afterwards), step 6.
 ; -D SIL as well: by sil81.bin instead, which must give it back intact (fast2.md path step 3):
-;   6 OPEN 14,SDEV,15; OPEN 3,SDEV,3,"#" and its buffer number; M-W sil81 into that buffer, M-E,
-;     the start handshake. After step 4: the exit signal (CLK and DATA held, ATN released, 4 frames).
-;   7 one more byte from channel 3 into hash (the open channel survived), SDEV's error channel
-;     into err2; CLOSE 3, CLOSE 14.
+;   6 OPEN 14,SDEV,15; OPEN 3,SDEV,3,"#" and its buffer number; OPEN 4,SDEV,4,"#" and its buffer
+;     number into bufm, B-P 4 0 and the 8-byte marker written to it; M-W sil81 into channel 3's
+;     buffer, M-E, the start handshake (hstart). After step 4: the exit signal (CLK and DATA held,
+;     ATN released, 4 frames).
+;   7 one more byte from channel 3 into hash; B-P 4 0 and 8 bytes from channel 4 into mk2, the
+;     STATUS of those reads ORed into mks (the open channels and their buffers survived); SDEV's
+;     error channel into err2; CLOSE 4, CLOSE 3, CLOSE 14.
 SETLFS = $ffba
 SETNAM = $ffbd
 OPEN   = $ffc0
@@ -130,7 +133,7 @@ w0:     jsr frame
         lda #$05
         jsr CHROUT
         jsr CLRCHN
-        jsr hshake
+        jsr hsup                ; mping holds DATA at once
         bcc :+
         jmp fail
 :       inc res                 ; 4
@@ -212,6 +215,28 @@ er1:    jsr CLRCHN
 :       jsr CHRIN
         sta hash
         jsr CLRCHN
+        jsr bp4
+        bcc :+
+        jmp fail
+:       lda #0
+        sta STATUS
+        ldx #4
+        jsr CHKIN
+        bcc :+
+        jmp fail
+:       ldy #0
+mk:     jsr CHRIN
+        sta mk2,y
+        lda STATUS
+        and #$bf                ; EOI aside
+        ora mks
+        sta mks
+        iny
+        cpy #8
+        bne mk
+        jsr CLRCHN
+        lda #4
+        jsr CLOSE
         lda #3
         jsr CLOSE
         ldx #14
@@ -236,38 +261,7 @@ fail:   sei
         inc done
         jmp *
 
-; the start handshake after an M-E (sil81, mping): the drive holds DATA, we hold CLK, the drive
-; releases DATA, we release CLK. Interrupts off on return; carry set on a timeout.
-hshake: sei
-        ldx #0
-        ldy #0
-h1:     bit PORT                ; DATA held: bit 7 reads 0
-        bpl h2
-        dex
-        bne h1
-        dey
-        bne h1
-        sec
-        rts
-h2:     lda PORT
-        and #$07
-        ora #$10
-        sta PORT                ; CLK held
-        ldx #0
-        ldy #0
-h3:     bit PORT
-        bmi h4                  ; DATA released
-        dex
-        bne h3
-        dey
-        bne h3
-        sec
-        rts
-h4:     lda PORT
-        and #$07
-        sta PORT                ; CLK released, ATN released (PRA bit 3 0), DATA out 0
-        clc
-        rts
+.include "hstart.inc"
 
 .ifdef SIL
 ; step 6: sil81 into a "#" buffer of SDEV, started; carry set on a failure
@@ -300,6 +294,8 @@ silup:  lda #6
         jsr CLRCHN
         lda STATUS
         bne su8
+        jsr mkup
+        bcs su9
         lda bufn
         clc
         adc #3
@@ -348,9 +344,66 @@ su4:    lda sme,y
         cpy #5
         bne su4
         jsr CLRCHN
-        jmp hshake
+        jmp hstart
 su8:    sec
 su9:    rts
+; step 6's marker: OPEN 4,SDEV,4,"#", its buffer number, B-P 4 0, the marker; carry set on a failure
+mkup:
+        lda #4                  ; the marker channel
+        ldx #SDEV
+        ldy #4
+        jsr SETLFS
+        lda #1
+        ldx #<hashn
+        ldy #>hashn
+        jsr SETNAM
+        jsr OPEN
+        bcs mk9
+        ldx #4
+        jsr CHKIN
+        bcs mk9
+        jsr CHRIN
+        sta bufm
+        jsr CLRCHN
+        lda STATUS
+        bne mk8
+        jsr bp4
+        bcs mk9
+        ldx #4
+        jsr CHKOUT
+        bcs mk9
+        ldy #0
+:       lda mark,y
+        jsr CHROUT
+        iny
+        cpy #8
+        bne :-
+        jsr CLRCHN
+        lda STATUS
+        bne mk8
+        clc
+        rts
+mk8:    sec
+mk9:    rts
+; B-P 4 0 on channel 14; carry set on a failure
+bp4:    ldx #14
+        jsr CHKOUT
+        bcs bp9
+        ldy #0
+:       lda bpc,y
+        jsr CHROUT
+        iny
+        cpy #bpce - bpc
+        bne :-
+        jsr CLRCHN
+        clc
+        lda STATUS
+        beq bp9
+        sec
+bp9:    rts
+bpc:    .byte "B-P 4 0"
+bpce:
+mark:   .byte "SILMARK", $a5
 hashn:  .byte "#"
 smw:    .byte "M-W", 0, 0
 sme:    .byte "M-E", 0, 0
@@ -484,6 +537,9 @@ err:    .res 41
 .ifdef SIL
 bufn:   .byte 0
 hash:   .byte 0
+bufm:   .byte 0
+mks:    .byte 0
+mk2:    .res 8
 err2:   .res 41
 .endif
         .res <-*, 0
