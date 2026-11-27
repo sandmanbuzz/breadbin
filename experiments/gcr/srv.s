@@ -59,9 +59,14 @@ WANT_MAX = 21
         sta exps
         lda #$08
         sta PB                  ; CLK held: busy
-hold:   lda PB                  ; until the host holds DATA
-        lsr
+hold:   ldx #8                  ; until the host holds DATA: 8 samples in a row, 17 cycles apart, so
+hold1:  lda PB                  ; a silenced drive's 13-cycle DATA glitch (sil.s), with up to 3 us of
+        lsr                     ; slow rise, covers at most one
         bcc hold
+        nop
+        nop
+        dex
+        bne hold1
         jmp next
 .endmacro
 

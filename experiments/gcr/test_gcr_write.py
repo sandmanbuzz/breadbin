@@ -360,6 +360,7 @@ class Srv(unittest.TestCase):
     the image. Track 19 for zone 2: most of 18's blocks are zeros, which would hide a mislabelled one."""
     TRACKS = (19, 1, 25, 31)
     DEFS, RX, KS = (), "rxs.s", "SND_K"
+    RXDEFS = ()
     MODES, MODEVAR = (0, 0x80), "blank"         # rxs/rxs2: bit 7 blanks; rxs3 adds bit 6, sprites
 
     def build(self):
@@ -372,7 +373,7 @@ class Srv(unittest.TestCase):
             c["grd"], c["grorg"], c["grlbl"] = build_org(os.path.join(LAB, "gen_rd.s"), tmp)
             srv, _, slbl = build_org(os.path.join(LAB, "srv.s"), tmp, self.DEFS)
             gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), getattr(gen_tabs, self.KS))
-            c["rx"], c["xorg"], c["xlbl"] = build_org(os.path.join(LAB, self.RX), tmp)
+            c["rx"], c["xorg"], c["xlbl"] = build_org(os.path.join(LAB, self.RX), tmp, self.RXDEFS)
         nz, np_ = slbl["zend"] - slbl["zstart"], slbl["end"] - slbl["next"]
         c["srv_z"], c["srv_p"], c["srv_h"] = srv[:nz], srv[nz:nz + np_], srv[nz + np_:]
         self.assertEqual(len(srv), nz + np_ + (slbl["hiend"] - slbl["hi"] if "hi" in slbl else 0))
@@ -505,8 +506,25 @@ class Sil(Srv3):
     with drive 9 left in its DOS, which must fail (the test can see a drive that is not silent)."""
     TRACKS = (19, 31)
     MODES = (0, 0x40)
-    SILDEFS = ()                # e.g. ("TH=$10", "K=8")
+    SILDEFS = ()                # e.g. ("TH=3", "K=6"); the defaults are sil.s's
     test_read_tracks = None     # Srv3's, with no drive 9: not this lab's question
+
+    def holds(self):
+        """h9's wms for a hold that must not end the silence and for the exit signal: sil.s exits
+        (K-1) T' to K T' after the hold starts (T = TH x 256, T' = (TH+1) x 256 + 30..38 drive
+        cycles); one wms unit is 993 C64 cycles (1.008 ms PAL, longer with VIC steals)."""
+        d = dict(TH=0x20, K=4)
+        d.update((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
+        t, t2 = d["TH"] * 256, (d["TH"] + 1) * 256 + 38
+        unit = 993 / 0.985248
+        return int(0.6 * (d["K"] - 1) * t2 / unit), int(1.5 * (t + d["K"] * t2) / unit) + 1
+
+    def pc9(self, lab):
+        lab.mon("device 9:")
+        out = lab.mon("r")
+        m = re.search(r"\.;([0-9a-f]{4}) ", out)
+        self.assertTrue(m, "no drive 9 registers in %r" % out)
+        return int(m.group(1), 16)
 
     def lab9(self, tag):
         img9 = os.path.join(ROOT, "build", "lab_%s9.d64" % tag)
@@ -550,7 +568,7 @@ class Sil(Srv3):
         with tempfile.TemporaryDirectory() as tmp:
             sil, _, sl = build_org(os.path.join(LAB, "sil.s"), tmp, self.SILDEFS)
             h9, horg, hl = build_org(os.path.join(LAB, "h9.s"), tmp)
-        self.assertLessEqual(len(sil), 128)
+        self.assertLessEqual(len(sil), 200)
         lab, img9 = self.lab9("sil")
         with open(lab.img, "rb") as f:
             orig = f.read()
@@ -572,13 +590,25 @@ class Sil(Srv3):
                 cur = self.seek_to(lab, c, tgt, cur)
                 for blank in self.MODES:
                     self.check(cur, blank, self.burst(lab, c, cur, blank, orig))
-            lab.mon("device 9:")
-            print("drive 9 after the bursts:", lab.mon("r").strip().splitlines()[-2:], file=sys.stderr)
+            silpg, (short, full) = (bufn + 3) * 256, self.holds()
+            insil = lambda pc: silpg <= pc < silpg + len(sil)
+            pc = self.pc9(lab)
+            print("drive 9 after the bursts: pc $%04x" % pc, file=sys.stderr)
+            self.assertTrue(insil(pc), "drive 9 left sil during the bursts")
             lab.mon("reset 8")              # the active drive is given back by a reset
             for _ in range(3):
                 lab.s.sendall(b"x\n")
                 time.sleep(1.0)
                 lab.enter()
+            lab.mon("device c:")
+            lab.poke(hl["wms"], bytes([short, 0]), "c")
+            okh = self.run_c64(lab, hl["p2"], hl["done"])
+            pc = self.pc9(lab)
+            print("short hold, %d units: %s, drive 9 pc $%04x" % (short, "done" if okh else "STUCK", pc),
+                  file=sys.stderr)
+            self.assertTrue(okh and insil(pc), "a hold shorter than (K-1) T' ended the silence")
+            lab.mon("device c:")
+            lab.poke(hl["wms"], bytes([full, 1]), "c")
             okp2 = self.run_c64(lab, hl["p2"], hl["done"])
             res = lab.peek(hl["res"], hl["res"], "c")[0]
             err = lab.peek(hl["err"], hl["err"] + 40, "c")
@@ -586,6 +616,9 @@ class Sil(Srv3):
             print("p2: %s, res %d, error channel %r" % ("done" if okp2 else "STUCK", res, err), file=sys.stderr)
             self.assertTrue(okp2 and res == 0, "p2 failed at step %d" % res)
             self.assertEqual(err[:2], b"00", "drive 9's error channel")
+            pc = self.pc9(lab)
+            print("full hold, %d units: drive 9 pc $%04x" % (full, pc), file=sys.stderr)
+            self.assertFalse(insil(pc), "drive 9 still in sil after the exit signal")
         finally:
             lab.close()
         with open(img9, "rb") as f:
@@ -594,6 +627,32 @@ class Sil(Srv3):
         print("TEST on drive 9: %d bytes, %s" % (len(data), "matches" if data == want else "DIFFERS"),
               file=sys.stderr)
         self.assertEqual(data, want)
+
+
+class SilStress(Sil):
+    """Sil with a short T1 period (768 cycles): timeouts and their DATA glitches every 0.8 ms of quiet,
+    so the start hold, the wake and the exit count meet them often."""
+    SILDEFS = ("TH=3", "K=6")
+    test_control = None
+
+
+class SilNoWake(SilStress):
+    """The wake's negative control: SilStress with rxs3 reading the first flip of a block at 14, as
+    before the wake. Drive 9 is in its blind timeout path at a block start often enough (several of the
+    76 blocks, by the arithmetic) that some must arrive bad; if none does, the wake is not shown to
+    matter. The rest of the run (holds, exit, file) must still pass."""
+    RXDEFS = ("NOWAKE",)
+
+    def check(self, t, blank, res):
+        ok, bad, _, _ = res
+        self.nbad += len(bad) + (0 if ok else 1)
+        print("track %d mode %d: %d bad blocks%s" % (t, blank, len(bad), "" if ok else ", stuck"),
+              file=sys.stderr)
+
+    def test_silenced(self):
+        self.nbad = 0
+        super().test_silenced()
+        self.assertGreater(self.nbad, 0, "no bad block without the wake: the wake is not shown to matter")
 
 
 def blank_d64(name=b"LAB9", ident=b"L9"):

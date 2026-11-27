@@ -204,37 +204,105 @@ The levers on the host:
 
 **The owner on step 2 (2026-11-26).** Silencing is a corner case for Krill but everyday work for an OS: another transaction may need a drive quiet for many reasons, and a trackmo runs less risk of collision than we do. Approved as a line of inquiry, with this condition: have a handle on silencing without going beyond what is functionally robust. Know where timing can vary (drives up to 45 years old, slow edges) and account for it. That is what a credible, perhaps preferred, storage driver needs. The owner offers the hardware when it is worth it: JiffyDOS ROMs in the physical 1541 and 1581 (swappable with lead time), and PAL or NTSC at the flip of a switch.
 
-**What it is.** `sil.s`, 121 bytes, position independent. The host uploads it with `M-W` into the buffer the DOS hands out for a `#` channel; the buffer number is the first byte read from that channel (the lab read 0, `$0300`). `M-E` starts it in the DOS's command context, and it ends with `RTS`. Open files, channels and the BAM are untouched, so drive 9 is a DOS drive again afterwards. No reset, unlike the active drive.
+**What it is.** `sil.s`, 195 bytes, position independent, loaded at the start of a buffer page (a branch's cycle count depends on crossing a page, so the loop timing holds only at offset 0; `h9` always loads there). The host uploads it with `M-W` into the buffer the DOS hands out for a `#` channel; the buffer number is the first byte read from that channel (the lab read 0, `$0300`). `M-E` starts it in the DOS's command context, and it ends with `RTS`. Open files, channels and the BAM are untouched, so drive 9 is a DOS drive again afterwards. No reset, unlike the active drive.
 
-**How it follows ATN.** A 1541 pulls DATA in hardware while ATN (`PB7`) differs from `ATNA` (`PB4`). A passive drive must therefore copy every ATN edge into `ATNA` about as fast as the active drive answers.
-- **ATN released.** The drive polls VIA1's interrupt flag register (`bit IFR`/`bpl`). With interrupts off, bit 7 is the OR of the enabled flags: CA1 (the ATN assert edge, already set up by the DOS) and T1 (ours, `IER=$C0`). One test catches both the edge and the timeout, so the timeout adds nothing to the loop.
-- **On the flag.** It writes `ATNA` on first, at most 13 to 14 cycles after the edge, then checks T1 (`bvs`).
+**How it follows ATN.** A 1541 pulls DATA in hardware while ATN (`PB7`) differs from `ATNA` (`PB4`). A passive drive must therefore copy every ATN edge into `ATNA` about as fast as the active drive answers (13 cycles).
+- **ATN released.** The drive polls VIA1's interrupt flag register (`bit IFR`/`bpl`). With interrupts off, bit 7 is the OR of the enabled flags: CA1 (the ATN assert edge, set up by the DOS) and T1 (ours). `IER` is set to exactly those two. One test catches both the edge and the timeout, so the timeout adds nothing to the loop.
+- **On the flag.** It writes `ATNA` on first, at most 13 cycles after the edge, then checks T1 (`bvs`).
 - **ATN asserted.** It polls `PB7` and turns `ATNA` off on release.
-- **One chore per edge.** After the assert it clears CA1 (`bit PA`); after the release it restarts T1 (`stx T1CH`, which also clears T1's flag). Each chore ends by about 20 cycles after its edge. The next edge comes at least 18 host cycles later (17.6 drive cycles at NTSC), and the poll is back by 21, so that edge is still seen within 13.
+- **One chore per edge.** After the assert it clears CA1 (`bit PA`); after the release it restarts T1 (`stx T1CH`, which also clears T1's flag). The next poll reads by 23 cycles after an assert and by 24 after a release, so an edge 17 drive cycles or more after the last one is still answered within 13. The host's gaps are 18 host cycles or more: 18.3 µs on PAL, 17.6 on NTSC.
 - **A first draft had a flaw.** It restarted T1 and cleared CA1 both after the assert. That pushed the release poll to about 28 cycles, and the release could then go unanswered for up to 16. Caught in review, before the first run.
 
-**The exit signal.** The host holds CLK and DATA with ATN released. K timeouts in a row that each see both lines held end it, between K × T and (K+1) × T. The lab uses T = 8.2 ms (`TH=$20`) and K = 4, so 33 to 41 ms; the host holds the lines for 60.
-- **Why only a timed level.** Under a host stall, burst data can leave any CLK/DATA level on the bus, so no level alone is safe. The active drive's busy after an ack is CLK only, which never shows both lines held.
-- **What it requires of the kernel.** The kernel must not stall a burst for K × T with ATN released while the active drive shows both lines held. This invariant goes into the module's contract.
-- **A cost of the zero-cycle timeout.** A timeout with no edge leaves `ATNA` on with ATN released for about 10 cycles, so drive 9 pulls DATA that long. This happens once every T, and only when the bus is quiet: the active drive busy, or the exit signal. Nothing reads DATA then: the host waits on CLK for ready. The kernel's slow path must not, though. Its first talk to the bus after a burst is the exit signal, so any glitch overlaps a level it holds itself.
-- **Start.** The drive holds DATA; the host answers by holding CLK; the drive releases DATA and mirrors; the host releases CLK.
-- **Return to the DOS.** T1 off in `IER`, the T1 and CA1 flags cleared (no stale ATN edge for the DOS), the port value restored, `plp`, `rts`.
+**The timeout path and the wake rule.** T1 runs out only after T with no release edge: the bus is quiet (between blocks, the active drive busy) or the host holds the exit signal. The timeout path (`tmo`) checks ATN once, then does its bookkeeping. An edge right after that check is answered at most 65 cycles later. The first version (121 bytes, results below) had the same blind spot, about 44 cycles, and the review caught it: the first edge after quiet could be answered late, so the host could read a corrupted pair. The review put the chance at about 0.5 % for each block that starts after quiet of T or more (T = 8.2 ms); the passing run had simply not hit it.
+- **The wake rule.** The host reads the first flip after quiet 84 host cycles after the flip, not 14: 85 µs on PAL, 82 on NTSC, against the silencer's 65 and its 13-cycle answer. It also covers an assert that coincides with a timeout: `tmo` passes it to the assert poll late, whose first read is 31 cycles after it, so a release 18 later would be answered at about 19. The wake puts the release 88 or more after the assert. In the protocol, that is the first flip of every block (`rxs3.s`, `ldy #15` / `dey` / `bne`). Cost: 70 cycles a block, about 0.2 % of a track at 4 revolutions.
+- **The invariant.** Within a block, the host must not stall for T or more with ATN released. Interrupts are off and the longest VIC steal is a bad line, about 40 cycles, so this holds with a large margin even at the stress period (768 cycles). It goes into the module's contract.
+- **The glitch.** A timeout with no edge leaves `ATNA` on with ATN released for 13 cycles, so the drive pulls DATA that long, once every T of quiet. Protocol rule: in a session, nothing reads DATA as a level during quiet. Ready is CLK released. The active drive's start (`srv.s`, `hold`) used to read DATA as a level and could start on a glitch, then deadlock the host's start. It now needs 8 samples in a row, 17 cycles apart. A 13-cycle glitch covers at most one sample even with up to 3 µs of slow rise, so up to 7 silenced drives cannot fake the start.
+
+**The exit signal.** The host holds CLK and DATA with ATN released.
+- **What counts.** A timeout counts only if:
+  - it sees ATN released and both lines held in 6 samples, 17 cycles apart. Each glitch of another silenced drive covers at most one sample (with up to 3 µs of rise), so up to 5 others cannot fake it.
+  - no release edge has come since the last timeout.
+- **How "no release edge" is told.** T1 restarts at `TH` after a release edge and at `TH+1` after a timeout. The latch high byte (`$1807`) tells the two apart, so the main loop pays nothing for it.
+- **The count.** A non-counting timeout resets it. K counting timeouts in a row end the silence.
+- **The window.** With T = `TH` × 256 and T' = (`TH`+1) × 256 + 30 to 38 (from T1 running out to the restart's write), the exit comes (K-1) T' to K T' after the hold starts. K T' is the usual case: the hold follows quiet, whose timeouts restart T1 at T'.
+  - Every protocol hold with both lines held must be shorter than (K-1) T'.
+  - The exit signal must be longer than K T'.
+  - The host must not assert ATN during the exit signal: an assert just after the last sample is lost, because its CA1 flag is cleared on the way out.
+  - The lab defaults, `TH=$20` and K = 4, give 25.4 to 33.9 ms. The host holds 63 ms, and a 15 ms hold must leave the drive silenced. The only protocol hold with both lines held is the session start: the host holds DATA while the active drive holds CLK busy, for 2.3 ms (`rxs3.s`, `dl`).
+- **Corrections from review.** The first version claimed K × T to (K+1) × T. It also claimed "a burst cannot show both held", which is false because of the 2.3 ms start. Separate holds could also add up to K, because only a non-counting timeout reset the count.
+- **Why only a timed level.** Under a host stall, burst data can leave any CLK/DATA level on the bus, so no level alone is safe.
+
+**Start.** The silencer:
+1. waits, with interrupts on, until every job queue entry (`$00`-`$05`) has bit 7 clear. A write in flight from a double-buffered file finishes first.
+2. turns interrupts off. The job loop and the motor timer are frozen until the exit.
+3. saves port B, `IER`, the T1 latches and `ACR`, and sets T1 to one-shot.
+4. holds DATA. The host waits for DATA released (the DOS has let go), then held, and answers by holding CLK.
+5. releases DATA and mirrors. The host releases CLK.
+
+**Return to the DOS.** `IER` cleared, the T1 and CA1 flags cleared (no stale ATN edge for the DOS), then `ACR`, the T1 latches (no restart), `IER` and port B restored, `plp`, `rts`.
 
 **The lab** (`test_gcr_write.Sil`, C64 side `h9.s` on the stock KERNAL). A second 1541 is drive 9 with a blank disk.
 1. `h9` p1: OPEN `TEST,S,W` on drive 9 and write 300 bytes (more than a buffer, so the DOS has written a block). Open `#`, read the buffer number. `M-W` the silencer, `M-E`, handshake.
-2. ATN bursts from drive 8 (`Srv3`'s send) on tracks 19 and 31, screen on and screen on + 8 sprites.
-3. Drive 8 is given back by a reset. `h9` p2: the exit signal, 200 more bytes into the same file, CLOSE, the error channel, CLOSE 15.
-4. The D64 of drive 9 is read back: `TEST` must be the 500 pattern bytes.
+2. ATN bursts from drive 8 (`Srv3`'s send) on tracks 19 and 31, screen on and screen on + 8 sprites. Then drive 9's PC must be inside the silencer.
+3. Drive 8 is given back by a reset. `h9` p2 with a short hold, 0.6 (K-1) T': drive 9's PC must still be inside the silencer.
+4. `h9` p2 with the exit signal, 1.5 (T + K T'), then 200 more bytes into the same file, CLOSE, the error channel, CLOSE 15. Drive 9's PC must be outside the silencer.
+5. The D64 of drive 9 is read back: `TEST` must be the 500 pattern bytes.
 
-**Results** (VICE, PAL; on f290df8, 257 s). Every block byte-exact. The error channel reads `00, OK,00,00` and `TEST` reads back all 500 bytes. Times match `Srv3` without drive 9: track 19 4.07 and 4.09 revolutions, track 31 3.03 and 3.02 (screen on, on + sprites). The control (57c1f09) runs the same burst with drive 9 left in its DOS: all 19 blocks bad. So the test sees a drive that is not silent.
+`SilStress` runs the same with `TH=3` and K = 6. Timeouts and glitches then come every 0.8 ms of quiet, so the start, the wake and the count meet them all the time. The exit window is 5.3 to 6.4 ms; the short hold is 3 ms and the exit signal 11.
+
+**Results** (VICE, PAL).
+- **The redesign on 5949380** (15-cycle sample spacing; the run after the second review is below). Sil passes, control and silenced, in 356 s; SilStress passes in 262 s; Srv3 passes, with the wake, in 589 s.
+  - **Sil.** Every block is byte-exact. Track 19 reads in 3.97 and 4.00 revolutions, track 31 in 2.98 and 3.01 (screen on, then on + sprites).
+  - **Drive 9 stays silenced.** Its PC is `$0350`, in the mirror loop, after the bursts and again after the 15 ms hold.
+  - **The exit.** After the 63 ms hold, drive 9 is back in its ROM (`$EC2D`). The error channel reads `00, OK,00,00` and `TEST` reads back all 500 bytes.
+  - **SilStress.** The same: 3.95 to 4.00 revolutions on track 19 and 2.99 to 3.01 on track 31. The PC is `$0353` after the bursts and after the 3 ms hold, and `$EC17` after the 11 ms one. 500 bytes match.
+  - **Srv3, no drive 9.** 2.98 to 4.06 revolutions over tracks 1, 19, 25 and 31, as before the wake: the wake's 70 cycles a block do not show.
+  - **The control.** All 19 blocks bad, as designed.
+- **The first version on f290df8, 257 s.** Every block byte-exact, error channel `00`, 500 bytes back; the control (57c1f09) had 19 bad blocks. The review then blocked it (below).
 
 **Not tested yet.**
-- **Margin.** The silencer's latency against the host's read gap. A sweep of the host gap down from 14 with drive 9 on would show how much the silencer costs against the active drive alone.
-- **Hardware and NTSC**, together with the owner (above). The 13-cycle bound holds on paper at NTSC's slower drive-to-host ratio; VICE has run only PAL. VICE's VIA may not model the flag sync delay of a real 6522 (a cycle or so).
-- **JiffyDOS in drive 9.** It changes the DOS that the silencer returns to, not the silencer itself (stock VIA use). One run with the owner's JiffyDOS 1541.
+- **Margin.** The silencer's latency against the host's read gap. A sweep of the host gap down from 14 with drive 9 on would show how much the silencer costs against the active drive alone. The wake's 84 could be swept down the same way.
+- **NTSC, on paper.** 14 host cycles is 13.7 µs at NTSC, less than the drive's 13 cycles plus a cycle of sync. This affects the active drive (srv.s) as much as the silencer. NTSC needs a read gap of 15, or a measurement on the owner's hardware. The rise budget is about 1.2 µs at PAL. The ack to release in `rxs3.s` is 16 host cycles, not 18 or more.
+- **Hardware**, together with the owner (above). VICE's VIA may not model the flag sync delay of a real 6522 (a cycle or so).
+- **JiffyDOS in drive 9.** It changes the DOS the silencer waits on and returns to, not the silencer itself (stock VIA use). One run with the owner's JiffyDOS 1541.
 - **A 1571 or 1581 as the passive drive.** Different hardware: ATN acknowledgement in the 1581 is a CIA and gate, not `PB4` on a VIA. Out of scope for now (non-1541 devices are nice-to-have), and a reason for the probe in step 3 to refuse the ATN link.
-- **A stall test.** The host stops in mid-burst with ATN released, both lines held, for longer than K × T. By the invariant above it must not happen; a test would show what breaks (drive 9 leaves while the burst goes on, and its DATA pull ruins the rest).
-- **The DOS at `M-E`.** The lab assumes no job is running when `M-E` executes. True after an `UNLISTEN` with the file's buffer written; for a drive in the middle of a job queue (a write in flight), the silencer should wait for the job queue to be empty first. Not built.
+- **A stall test.** The host stops in mid-burst with ATN released for longer than T. By the invariant above it must not happen; a test would show what breaks.
+- **A third drive.** The sample counts are argued for up to 5 other silenced drives, but VICE has run one. Two mutations survive every test: forcing the latch marker always to match (never a reset on a release edge; the quiet between holds always resets the count anyway), and N = 1 (drive 9's own glitch is over before it samples). A third drive, and holds separated by bursts, would catch them.
+- **T1's phase.** Each run has one phase of T1 against the bursts. The stress period moves it about; a sweep would cover it.
+- **The DOS's VIA1 use.** The silencer assumes VIA1's T1 and the parallel port A (read to clear CA1) are unused by the DOS. True for the stock ROM in VICE; not yet checked against JiffyDOS.
+
+**Review (hater gate on 074abe6) and what was done.**
+1. Blind timeout path, late first edge after quiet. Fixed: the wake rule (host side) and its bound of 65.
+2. The DATA glitch could start the active drive falsely and deadlock the host. Fixed: the 8-sample start in `srv.s`. The doc's "about 10" was 13.
+3. The exit window arithmetic. Fixed.
+4. "A burst cannot show both held" was false, and separate holds could add up. Fixed: the latch marker and the stated constraint on protocol holds.
+5. NTSC and the rise time. Documented above, not fixed: it needs a read gap of 15 at NTSC or a hardware measurement.
+6. Test blind spots. Fixed:
+   - drive 9's PC is asserted after the bursts and after both holds;
+   - the short hold must not end the silence;
+   - the hold is calibrated (993 cycles a unit, it was about 1406);
+   - SilStress moves T1's phase about.
+7. The job queue at `M-E`. Fixed: the wait. Also noted: the job loop and the motor timer are frozen while silenced.
+8. VIA state assumed, not saved. Fixed: `IER`, `ACR` and the T1 latches are saved and restored.
+9. The `h9` handshake never saw DATA released first. Fixed.
+10. Position independence only at a page start. Documented, with an `.assert` that it fits one page; `h9` loads at offset 0.
+
+**Second review (hater gate on 9b9cdab): accept with fixes.** What was done:
+1. The exit window's upper bound is K T', not T + (K-1) T'. Fixed, here and in `sil.s`. The test's holds were already above it.
+2. T' undercounted its restart path (30 to 38, not about 20). Fixed.
+3. The test could not fail on the wake, the latch marker or N. For the wake: fixed with a negative control, `SilNoWake` (results below). For the marker and N: documented under "A third drive".
+4. The 15-cycle sample spacing left about 0.8 µs for a slow rise. Fixed: 17 in both loops, 3 µs of margin.
+5. An assert that coincides with a timeout gets a late release answer. Documented: the wake covers it.
+6. An ATN assert during the exit signal is lost. Documented as a contract rule.
+7. `h9`'s first wait can time out if the silencer holds DATA first. Rebutted: the DOS needs milliseconds to parse `M-E`, and a timeout fails the test loudly.
+8. `holds()` could not parse `$` values. Fixed.
+9. `Srv` and `Srv2` were not rerun after the shared start change. Fixed: rerun (below).
+
+**After the second review** (VICE, PAL, on de047ed; 195 bytes):
+- Sil: control 19 bad blocks; silenced byte-exact, 2.98 to 4.07 revolutions; PC `$0350`/`$0353` after the bursts and the 15 ms hold, `$EC60` after the exit; `00, OK`, 500 bytes. 262 s.
+- SilStress: the same, 2.99 to 4.09 revolutions; 500 bytes. 270 s.
+- **SilNoWake** (the wake's negative control): 4 bad blocks of 72. All 4 were with sprites on (1 on track 19, 3 on track 31); there were none with the screen alone. Sprite DMA moves the host's timing about, so more block starts land in the blind window. The rest of the run passes. So the wake is what keeps the stress runs clean.
+- Srv (348 s), Srv2 (374 s), Srv3 (593 s): every block byte-exact with the 17-cycle start hold.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 

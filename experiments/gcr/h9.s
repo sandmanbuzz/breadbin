@@ -3,10 +3,13 @@
 ; done set and res 0 on success (else the step that failed):
 ;   p1: OPEN 2,9,2,"TEST,S,W" and write n1 bytes of the pattern (3 + 7 i); OPEN 3,9,3,"#" and read
 ;       the buffer number; OPEN 15,9,15; M-W sil (silb, siln bytes, poked by the test) into that
-;       buffer, M-E it; the start handshake (drive holds DATA, we hold CLK, drive releases DATA, we
-;       release CLK). Drive 9 is then silent and the bus belongs to the ATN link.
-;   p2: the exit signal (CLK and DATA held, ATN released, for wms x about 1 ms); write n2 more bytes
-;       to file 2, CLOSE 2, CLOSE 3; read the error channel into err; CLOSE 15.
+;       buffer, M-E it; the start handshake (DATA released, then the drive holds DATA, we hold CLK,
+;       the drive releases DATA, we release CLK). Drive 9 is then silent and the bus belongs to the
+;       ATN link.
+;   p2: CLK and DATA held, ATN released, for wms x 993 cycles (1.01 ms PAL): the exit signal when long
+;       enough. With fin 0 it ends there (the test checks that a short hold leaves drive 9 silent);
+;       else it writes n2 more bytes to file 2, CLOSE 2, CLOSE 3; reads the error channel into err;
+;       CLOSE 15.
 SETLFS = $ffba
 SETNAM = $ffbd
 OPEN   = $ffc0
@@ -149,6 +152,15 @@ mw2:    lda silb,x
         sei
         ldx #0
         ldy #0
+h0:     bit PORT                ; DATA released first: the DOS has let go of the bus
+        bmi h05
+        dex
+        bne h0
+        dey
+        bne h0
+        jmp fail
+h05:    ldx #0
+        ldy #0
 h1:     bit PORT                ; DATA held: bit 7 reads 0
         bpl h2
         dex
@@ -191,7 +203,7 @@ p2:     ldx #$ff
         ora #$30
         sta PORT                ; CLK and DATA held, ATN released: the exit signal
         ldy wms
-x1:     ldx #200                ; about 1 ms
+x1:     ldx #141                ; 993 cycles a pass
 x2:     nop
         dex
         bne x2
@@ -203,7 +215,12 @@ x2:     nop
         ldx #0
 x3:     dex                     ; let it settle back into the DOS
         bne x3
-        inc res                 ; 6: file 2 again
+        lda fin
+        bne p2f
+        lda #0
+        sta res
+        jmp fail                ; done: the hold only
+p2f:    inc res                 ; 6: file 2 again
         ldx #2
         jsr CHKOUT
         bcc :+
@@ -294,6 +311,7 @@ nm2:    .byte "#"
 n1:     .word 300
 n2:     .word 200
 wms:    .byte 60
+fin:    .byte 1
 bufn:   .byte 0
 hi:     .byte 0
 off:    .byte 0
@@ -304,4 +322,4 @@ res:    .byte 0
 done:   .byte 0
 err:    .res 41
 siln:   .byte 0
-silb:   .res 128
+silb:   .res 200

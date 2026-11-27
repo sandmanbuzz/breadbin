@@ -118,8 +118,15 @@ wr:     bit PORT                ; ready: CLK released
         bvc wr
         stx DDRA                ; the sector: F0
         ldx #REL
+.ifdef NOWAKE                   ; the lab's negative control: the read at 14, as before the wake
         wait 8
-        lda PORT                ;                                   14
+.else
+        ldy #15                 ; the wake (sil.s): a silenced drive may be in its timeout path,
+dly:    dey                     ; blind for up to 65 drive cycles, so the first flip after quiet is
+        bne dly                 ; read 84 cycles on (85 us PAL, 82 NTSC)
+        nop
+.endif
+        lda PORT                ;                                   84
         stx DDRA
         pair ASR
         pair REL
