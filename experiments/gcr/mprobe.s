@@ -7,6 +7,12 @@
 ;     DDRA, the sample a read of $DD00 G = P + 4 cycles after it; flip to flip 27 + P + Q cycles
 ;   5 the error channel, CLOSE 15. Then res 0, done 1, jmp *.
 ; Built with -D P=.. -D Q=.. -D DEV=.. (P, Q >= 2) and --bin-include-dir holding mping.bin, pat.bin.
+; -D SDEV=n: device n, a 1581, is kept quiet by mute81.bin (it resets itself afterwards), step 6.
+; -D SIL as well: by sil81.bin instead, which must give it back intact (fast2.md path step 3):
+;   6 OPEN 14,SDEV,15; OPEN 3,SDEV,3,"#" and its buffer number; M-W sil81 into that buffer, M-E,
+;     the start handshake. After step 4: the exit signal (CLK and DATA held, ATN released, 4 frames).
+;   7 one more byte from channel 3 into hash (the open channel survived), SDEV's error channel
+;     into err2; CLOSE 3, CLOSE 14.
 SETLFS = $ffba
 SETNAM = $ffbd
 OPEN   = $ffc0
@@ -54,7 +60,14 @@ start:  lda #1
 w0:     jsr frame
         dex
         bne w0
-.ifdef SDEV
+.ifdef SIL
+        jsr silup
+        bcc :+
+        jmp fail
+:       cli
+        lda #1
+        sta res
+.elseif .defined(SDEV)
         lda #6
         sta res                 ; 6: muting the passive 1581 (mute81.s)
         lda #14
@@ -117,33 +130,10 @@ w0:     jsr frame
         lda #$05
         jsr CHROUT
         jsr CLRCHN
-        sei
-        ldx #0
-        ldy #0
-h1:     bit PORT                ; DATA held: bit 7 reads 0
-        bpl h2
-        dex
-        bne h1
-        dey
-        bne h1
+        jsr hshake
+        bcc :+
         jmp fail
-h2:     lda PORT
-        and #$07
-        ora #$10
-        sta PORT                ; CLK held
-        ldx #0
-        ldy #0
-h3:     bit PORT
-        bmi h4                  ; DATA released
-        dex
-        bne h3
-        dey
-        bne h3
-        jmp fail
-h4:     lda PORT
-        and #$07
-        sta PORT                ; CLK released, ATN released (PRA bit 3 0), DATA out 0
-        inc res                 ; 4
+:       inc res                 ; 4
         lda $d011
         and #$ef
         sta $d011               ; DEN off: no bad lines from the next frame on
@@ -181,6 +171,21 @@ pg:     inc ptr + 1
         ldx #0
 x3:     dex                     ; the drive returns to its DOS
         bne x3
+.ifdef SIL
+        lda PORT
+        and #$07
+        ora #$30
+        sta PORT                ; CLK and DATA held, ATN released: the exit signal
+        ldx #4
+x4:     jsr frame
+        dex
+        bne x4
+        lda PORT
+        and #$07
+        sta PORT
+x5:     dex                     ; let it settle back into the DOS
+        bne x5
+.endif
         cli
         inc res                 ; 5
         ldx #15
@@ -198,13 +203,162 @@ er:     jsr CHRIN
 er1:    jsr CLRCHN
         lda #15
         jsr CLOSE
+.ifdef SIL
+        inc res                 ; 7
+        ldx #3
+        jsr CHKIN
+        bcc :+
+        jmp fail
+:       jsr CHRIN
+        sta hash
+        jsr CLRCHN
+        lda #3
+        jsr CLOSE
+        ldx #14
+        jsr CHKIN
+        bcc :+
+        jmp fail
+:       ldy #0
+er2:    jsr CHRIN
+        sta err2,y
+        iny
+        cmp #$0d
+        beq er3
+        cpy #40
+        bne er2
+er3:    jsr CLRCHN
+        lda #14
+        jsr CLOSE
+.endif
         lda #0
         sta res
 fail:   sei
         inc done
         jmp *
 
-.ifdef SDEV
+; the start handshake after an M-E (sil81, mping): the drive holds DATA, we hold CLK, the drive
+; releases DATA, we release CLK. Interrupts off on return; carry set on a timeout.
+hshake: sei
+        ldx #0
+        ldy #0
+h1:     bit PORT                ; DATA held: bit 7 reads 0
+        bpl h2
+        dex
+        bne h1
+        dey
+        bne h1
+        sec
+        rts
+h2:     lda PORT
+        and #$07
+        ora #$10
+        sta PORT                ; CLK held
+        ldx #0
+        ldy #0
+h3:     bit PORT
+        bmi h4                  ; DATA released
+        dex
+        bne h3
+        dey
+        bne h3
+        sec
+        rts
+h4:     lda PORT
+        and #$07
+        sta PORT                ; CLK released, ATN released (PRA bit 3 0), DATA out 0
+        clc
+        rts
+
+.ifdef SIL
+; step 6: sil81 into a "#" buffer of SDEV, started; carry set on a failure
+suf:    rts                     ; carry set
+silup:  lda #6
+        sta res
+        lda #14
+        ldx #SDEV
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        bcs suf
+        lda #3
+        ldx #SDEV
+        ldy #3
+        jsr SETLFS
+        lda #1
+        ldx #<hashn
+        ldy #>hashn
+        jsr SETNAM
+        jsr OPEN
+        bcs suf
+        ldx #3
+        jsr CHKIN
+        bcs suf
+        jsr CHRIN
+        sta bufn
+        jsr CLRCHN
+        lda STATUS
+        bne su8
+        lda bufn
+        clc
+        adc #3
+        sta smw + 4
+        sta sme + 4
+        lda #0
+        sta off
+su1:    ldx #14                 ; M-W, 30 bytes a command
+        jsr CHKOUT
+        bcs su9
+        ldy #0
+su2:    lda smw,y
+        jsr CHROUT
+        iny
+        cpy #5
+        bne su2
+        lda #SILN
+        sec
+        sbc off
+        cmp #30
+        bcc :+
+        lda #30
+:       sta cnt
+        jsr CHROUT
+        ldx off
+su3:    lda silb,x
+        jsr CHROUT
+        inx
+        dec cnt
+        bne su3
+        stx off
+        jsr CLRCHN
+        lda STATUS
+        bne su8
+        lda off
+        sta smw + 3
+        cmp #SILN
+        bcc su1
+        ldx #14                 ; M-E
+        jsr CHKOUT
+        bcs su9
+        ldy #0
+su4:    lda sme,y
+        jsr CHROUT
+        iny
+        cpy #5
+        bne su4
+        jsr CLRCHN
+        jmp hshake
+su8:    sec
+su9:    rts
+hashn:  .byte "#"
+smw:    .byte "M-W", 0, 0
+sme:    .byte "M-E", 0, 0
+cnt:    .byte 0
+silb:   .incbin "sil81.bin"
+SILN    = * - silb
+        .assert SILN < 256, error, "sil81 too long"
+.elseif .defined(SDEV)
 ; A bytes from mmw + Y to channel 14 as one command; carry set on a failure
 send14: sta cnt
         sty off
@@ -327,6 +481,11 @@ dhi:    .byte 0
 tim:    .word 0
 maxl:   .word 0
 err:    .res 41
+.ifdef SIL
+bufn:   .byte 0
+hash:   .byte 0
+err2:   .res 41
+.endif
         .res <-*, 0
 code:   .incbin "mping.bin"
         .res code + 256 - *, 0

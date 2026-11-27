@@ -8,7 +8,8 @@ errors split by line and edge.
         [--gaps 10,12,13,14,15,16] [--system NTSC] [--bus "C64U <-> External"] [--dev 8] [--repeat 1]
 
 --system and --bus change Ultimate config (System Mode, Serial Bus Mode); both are put back afterwards,
-also on an error. Flip to flip is 49 cycles whatever G is (P + Q = 22).
+also on an error. Flip to flip is 49 cycles whatever G is (P + Q = 22). --sil81 DEV silences that 1581 by
+sil81.s for the run and checks it comes back: an open "#" channel still reads, the error channel answers.
 """
 import argparse, json, os, random, subprocess, sys, tempfile, time, urllib.parse
 
@@ -32,7 +33,7 @@ def set_cfg(u, item, value):
     u.call("PUT", cfg_path(item), {"value": value})
 
 
-def build(tmp, g, dev, pat, sdev=0):
+def build(tmp, g, dev, pat, sdev=0, sil=False):
     with open(os.path.join(tmp, "pat.bin"), "wb") as f:
         f.write(pat)
     o = os.path.join(tmp, "mping.o")
@@ -41,9 +42,12 @@ def build(tmp, g, dev, pat, sdev=0):
     o = os.path.join(tmp, "mute81.o")
     subprocess.run(["ca65", os.path.join(HERE, "mute81.s"), "-o", o], check=True)
     subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "mute81.bin"), o], check=True)
+    o = os.path.join(tmp, "sil81.o")
+    subprocess.run(["ca65", os.path.join(HERE, "sil81.s"), "-o", o], check=True)
+    subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "sil81.bin"), o], check=True)
     o = os.path.join(tmp, "mprobe.o")
     lst = os.path.join(tmp, "mprobe.lbl")
-    subprocess.run(["ca65", "-g", "-D", "P=%d" % (g - 4), "-D", "Q=%d" % (26 - g), "-D", "DEV=%d" % dev, *(["-D", "SDEV=%d" % sdev] if sdev else []),
+    subprocess.run(["ca65", "-g", "-D", "P=%d" % (g - 4), "-D", "Q=%d" % (26 - g), "-D", "DEV=%d" % dev, *(["-D", "SDEV=%d" % sdev] if sdev else []), *(["-D", "SIL"] if sil else []),
                     "--bin-include-dir", tmp, os.path.join(HERE, "mprobe.s"), "-o", o], check=True)
     prg = os.path.join(tmp, "mprobe.prg")
     subprocess.run(["ld65", "-t", "none", "-S", "0x07ff", "-Ln", lst, "-o", prg, o], check=True)
@@ -126,6 +130,9 @@ def run_one(u, prg, lbl, pat):
     err = bytes(u.readmem(lbl["err"], 41)).split(b"\r")[0].decode("ascii", "replace")
     r = {"res": res, "drive": err, "frame_cycles": 0xFFFF - (tim[0] | tim[1] << 8),
          "top_line": maxl[0] | maxl[1] << 8}
+    if "err2" in lbl:
+        r["sil81"] = {"buffer": u.readmem(lbl["bufn"], 1)[0], "hash_byte": "%02x" % u.readmem(lbl["hash"], 1)[0],
+                      "drive": bytes(u.readmem(lbl["err2"], 41)).split(b"\r")[0].decode("ascii", "replace")}
     if res == 0:
         samples = b""
         for a in range(0x2000, 0x2000 + NSAMP, 4096):
@@ -143,6 +150,7 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--mute81", type=int, default=0, help="device number of a 1581 to keep quiet (mute81.s)")
+    ap.add_argument("--sil81", type=int, default=0, help="device number of a 1581 to silence by sil81.s and get back")
     ap.add_argument("--scan", action="store_true", help="only list the devices on the bus")
     a = ap.parse_args()
     rnd = random.Random(a.seed)
@@ -163,7 +171,7 @@ def main():
                 out["scan"] = scan(u, tmp)
                 a.gaps = ""
             for g in [int(x) for x in a.gaps.split(",") if x]:
-                prg, lbl = build(tmp, g, a.dev, pat, a.mute81)
+                prg, lbl = build(tmp, g, a.dev, pat, a.mute81 or a.sil81, bool(a.sil81))
                 out["gaps"][g] = [run_one(u, prg, lbl, pat) for _ in range(a.repeat)]
                 print(json.dumps({g: out["gaps"][g]}), file=sys.stderr, flush=True)
     finally:
