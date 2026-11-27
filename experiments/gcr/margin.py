@@ -10,7 +10,8 @@ errors split by line and edge.
 --system and --bus change Ultimate config (System Mode, Serial Bus Mode); both are put back afterwards,
 also on an error. Flip to flip is 49 cycles whatever G is (P + Q = 22). --sil81 DEV silences that 1581 by
 sil81.s for the run and checks it comes back: an 8-byte marker in a second open "#" channel reads back
-whole after B-P, the error channel answers.
+whole after B-P, the error channel answers. --sil41 DEV with it silences that 1541 by sil.s as well, after
+the 1581 (the order is the rule), and reads its error channel back.
 """
 import argparse, json, os, random, subprocess, sys, tempfile, time, urllib.parse
 
@@ -34,7 +35,7 @@ def set_cfg(u, item, value):
     u.call("PUT", cfg_path(item), {"value": value})
 
 
-def build(tmp, g, dev, pat, sdev=0, sil=False):
+def build(tmp, g, dev, pat, sdev=0, sil=False, sdev2=0):
     with open(os.path.join(tmp, "pat.bin"), "wb") as f:
         f.write(pat)
     o = os.path.join(tmp, "mping.o")
@@ -46,9 +47,13 @@ def build(tmp, g, dev, pat, sdev=0, sil=False):
     o = os.path.join(tmp, "sil81.o")
     subprocess.run(["ca65", os.path.join(HERE, "sil81.s"), "-o", o], check=True)
     subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "sil81.bin"), o], check=True)
+    o = os.path.join(tmp, "sil.o")
+    subprocess.run(["ca65", os.path.join(HERE, "sil.s"), "-o", o], check=True)
+    subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "sil.bin"), o], check=True)
     o = os.path.join(tmp, "mprobe.o")
     lst = os.path.join(tmp, "mprobe.lbl")
     subprocess.run(["ca65", "-g", "-D", "P=%d" % (g - 4), "-D", "Q=%d" % (26 - g), "-D", "DEV=%d" % dev, *(["-D", "SDEV=%d" % sdev] if sdev else []), *(["-D", "SIL"] if sil else []),
+                    *(["-D", "SDEV2=%d" % sdev2] if sdev2 else []),
                     "--bin-include-dir", tmp, os.path.join(HERE, "mprobe.s"), "-o", o], check=True)
     prg = os.path.join(tmp, "mprobe.prg")
     subprocess.run(["ld65", "-t", "none", "-S", "0x07ff", "-Ln", lst, "-o", prg, o], check=True)
@@ -147,6 +152,9 @@ def run_one(u, prg, lbl, pat):
                       "marker_buffer": u.readmem(lbl["bufm"], 1)[0], "marker_ok": mk == b"SILMARK\xa5",
                       "marker_status": "%02x" % u.readmem(lbl["mks"], 1)[0],
                       "drive": bytes(u.readmem(lbl["err2"], 41)).split(b"\r")[0].decode("ascii", "replace")}
+    if "err3" in lbl:
+        r["sil41"] = {"buffer": u.readmem(lbl["bufn2"], 1)[0],
+                      "drive": bytes(u.readmem(lbl["err3"], 41)).split(b"\r")[0].decode("ascii", "replace")}
     if res == 0:
         samples = b""
         for a in range(0x2000, 0x2000 + NSAMP, 4096):
@@ -165,6 +173,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--mute81", type=int, default=0, help="device number of a 1581 to keep quiet (mute81.s)")
     ap.add_argument("--sil81", type=int, default=0, help="device number of a 1581 to silence by sil81.s and get back")
+    ap.add_argument("--sil41", type=int, default=0, help="with --sil81: device number of a 1541 to silence by sil.s as well, after it")
     ap.add_argument("--scan", action="store_true", help="only list the devices on the bus")
     a = ap.parse_args()
     rnd = random.Random(a.seed)
@@ -185,7 +194,7 @@ def main():
                 out["scan"] = scan(u, tmp)
                 a.gaps = ""
             for g in [int(x) for x in a.gaps.split(",") if x]:
-                prg, lbl = build(tmp, g, a.dev, pat, a.mute81 or a.sil81, bool(a.sil81))
+                prg, lbl = build(tmp, g, a.dev, pat, a.mute81 or a.sil81, bool(a.sil81), a.sil41 if a.sil81 else 0)
                 out["gaps"][g] = [run_one(u, prg, lbl, pat) for _ in range(a.repeat)]
                 print(json.dumps({g: out["gaps"][g]}), file=sys.stderr, flush=True)
     finally:

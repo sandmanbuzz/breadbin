@@ -8,7 +8,10 @@
 ;   5 the error channel, CLOSE 15. Then res 0, done 1, jmp *.
 ; Built with -D P=.. -D Q=.. -D DEV=.. (P, Q >= 2) and --bin-include-dir holding mping.bin, pat.bin.
 ; -D SDEV=n: device n, a 1581, is kept quiet by mute81.bin (it resets itself afterwards), step 6.
-; -D SIL as well: by sil81.bin instead, which must give it back intact (fast2.md path step 3):
+; -D SIL as well: by sil81.bin instead, which must give it back intact (fast2.md path step 3).
+; -D SDEV2=n as well: device n, a 1541, silenced by sil.bin after SDEV (the order is the rule: sil.s
+; pulls DATA once a quiet period, which ordinary IEC reads as a level), OPEN 13,n,15 and OPEN 5,n,5,"#"
+; (res 8); at the end its error channel into err3, CLOSE 5, CLOSE 13 (res 9). Steps:
 ;   6 OPEN 14,SDEV,15; OPEN 3,SDEV,3,"#" and its buffer number; OPEN 4,SDEV,4,"#" and its buffer
 ;     number into bufm, B-P 4 0 and the 8-byte marker written to it; M-W sil81 into channel 3's
 ;     buffer, M-E, the start handshake (hstart). After step 4: the exit signal (CLK and DATA held,
@@ -64,10 +67,37 @@ w0:     jsr frame
         dex
         bne w0
 .ifdef SIL
+        lda #6
+        sta res
+        lda #SDEV
+        ldx #14
+        ldy #3
+        jsr silset
+        lda #<silb
+        ldx #>silb
+        ldy #SILN
         jsr silup
         bcc :+
         jmp fail
-:       cli
+:       lda sbuf
+        sta bufn
+  .ifdef SDEV2
+        lda #8
+        sta res
+        lda #SDEV2
+        ldx #13
+        ldy #5
+        jsr silset
+        lda #<sil2b
+        ldx #>sil2b
+        ldy #SIL2N
+        jsr silup
+        bcc :+
+        jmp fail
+:       lda sbuf
+        sta bufn2
+  .endif
+        cli
         lda #1
         sta res
 .elseif .defined(SDEV)
@@ -254,6 +284,27 @@ er2:    jsr CHRIN
 er3:    jsr CLRCHN
         lda #14
         jsr CLOSE
+  .ifdef SDEV2
+        lda #9
+        sta res                 ; 9: SDEV2's error channel
+        ldx #13
+        jsr CHKIN
+        bcc :+
+        jmp fail
+:       ldy #0
+er4:    jsr CHRIN
+        sta err3,y
+        iny
+        cmp #$0d
+        beq er5
+        cpy #40
+        bne er4
+er5:    jsr CLRCHN
+        lda #5
+        jsr CLOSE
+        lda #13
+        jsr CLOSE
+  .endif
 .endif
         lda #0
         sta res
@@ -264,21 +315,29 @@ fail:   sei
 .include "hstart.inc"
 
 .ifdef SIL
-; step 6: sil81 into a "#" buffer of SDEV, started; carry set on a failure
+; step 6's drive: A the device, X the command channel's logical file, Y the "#" channel's (also its
+; secondary address); the marker (mkup) goes with the "#" channel 3 only
+silset: sta sdv
+        stx slc
+        sty slh
+        rts
+; step 6: a silencer (A/X its address, Y its length) into a "#" buffer of sdv, started (hstart);
+; sbuf the buffer number; carry set on a failure
 suf:    rts                     ; carry set
-silup:  lda #6
-        sta res
-        lda #14
-        ldx #SDEV
+silup:  sta su3 + 1
+        stx su3 + 2
+        sty sln
+        lda slc
+        ldx sdv
         ldy #15
         jsr SETLFS
         lda #0
         jsr SETNAM
         jsr OPEN
         bcs suf
-        lda #3
-        ldx #SDEV
-        ldy #3
+        lda slh
+        ldx sdv
+        ldy slh
         jsr SETLFS
         lda #1
         ldx #<hashn
@@ -286,24 +345,30 @@ silup:  lda #6
         jsr SETNAM
         jsr OPEN
         bcs suf
-        ldx #3
+        ldx slh
         jsr CHKIN
         bcs suf
         jsr CHRIN
-        sta bufn
+        sta sbuf
         jsr CLRCHN
         lda STATUS
-        bne su8
+        beq :+
+        sec
+        rts
+:       lda slh
+        cmp #3
+        bne :+
         jsr mkup
         bcs su9
-        lda bufn
+:       lda sbuf
         clc
         adc #3
         sta smw + 4
         sta sme + 4
         lda #0
         sta off
-su1:    ldx #14                 ; M-W, 30 bytes a command
+        sta smw + 3
+su1:    ldx slc                 ; M-W, 30 bytes a command
         jsr CHKOUT
         bcs su9
         ldy #0
@@ -312,7 +377,7 @@ su2:    lda smw,y
         iny
         cpy #5
         bne su2
-        lda #SILN
+        lda sln
         sec
         sbc off
         cmp #30
@@ -321,7 +386,7 @@ su2:    lda smw,y
 :       sta cnt
         jsr CHROUT
         ldx off
-su3:    lda silb,x
+su3:    lda $ffff,x            ; the silencer's address, set above
         jsr CHROUT
         inx
         dec cnt
@@ -332,9 +397,9 @@ su3:    lda silb,x
         bne su8
         lda off
         sta smw + 3
-        cmp #SILN
+        cmp sln
         bcc su1
-        ldx #14                 ; M-E
+        ldx slc                 ; M-E
         jsr CHKOUT
         bcs su9
         ldy #0
@@ -411,6 +476,16 @@ cnt:    .byte 0
 silb:   .incbin "sil81.bin"
 SILN    = * - silb
         .assert SILN < 256, error, "sil81 too long"
+sdv:    .byte 0
+slc:    .byte 0
+slh:    .byte 0
+sln:    .byte 0
+sbuf:   .byte 0
+  .ifdef SDEV2
+sil2b:  .incbin "sil.bin"
+SIL2N   = * - sil2b
+        .assert SIL2N < 256, error, "sil too long"
+  .endif
 .elseif .defined(SDEV)
 ; A bytes from mmw + Y to channel 14 as one command; carry set on a failure
 send14: sta cnt
@@ -541,6 +616,8 @@ bufm:   .byte 0
 mks:    .byte 0
 mk2:    .res 8
 err2:   .res 41
+bufn2:  .byte 0
+err3:   .res 41
 .endif
         .res <-*, 0
 code:   .incbin "mping.bin"
