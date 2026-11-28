@@ -222,8 +222,9 @@ h0:     bvc h0
         lda DATA
         cmp #$52                ; a header?
         bne find
-h1:     bvc h1                  ; o1: not needed
-        clv
+h1:     bvc h1                  ; o1: not needed, but read: a latched PA holds until it is read
+        clv                     ; (a real 6522 latches nothing new while the CA1 flag is set)
+        lda DATA
 h2:     bvc h2
         clv
         lda DATA
