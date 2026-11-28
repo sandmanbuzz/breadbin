@@ -16,23 +16,28 @@
 ; release, assert, release) carrying (DATA, CLK) from bit 7 down, a line held is 1, read 24 to 31 cycles
 ; after the flip (a silenced 1541's ATN acknowledge lasts up to 13, plus rise). The host keeps flips 90
 ; cycles apart or more and polls for ready no sooner than 200 after the last. Bytes: op, trk, trkp
-; (rd_perm), nwant (1-21), want[21] (rd_perm), check (all 26 XOR to 0). op: 0 QUIT; else bits 0-4 1
-; (READ), bits 5-6 the density (the host knows the zone), bit 7 recalibrate first (from 42 to the stop).
+; (rd_perm), nwant (1-21), want[21] (rd_perm), check (SEED and all 26 XOR to 0: an all-zero frame is
+; bad, not a QUIT). op: 0 QUIT; else bits 0-4 1 (READ), bits 5-6 the density (the host knows the zone),
+; bit 7 recalibrate first (from 42 to the stop). trk is the drive's count (the host's Seeker keeps the
+; offset to the physical track), trkp the physical track the headers must say.
 ; READ: busy (CLK held), motor on (330 ms more if it was off), seek, then each wanted sector as its
-; header comes round, sent as srv ATNL does (sector, d254..d0, d255, checksum); then idle. A command
+; header comes round, sent as srv ATNL does (sector, d254..d0, d255, the data checksum, the header's
+; checksum: 259 bytes; the host compares the last with s ^ t ^ the disk ID); then idle. A command
 ; failing the XOR (the fields are not range-checked: nwant 0 sends nothing, over 21 overruns want), no
-; sync for about 0.7 s, or 199 syncs with no wanted header: one record with sector $FF (rd_unperm 103:
-; no sector) and junk, then idle. The host drops the rest of the set.
+; sync for about 0.7 s, a header of another track, or 199 syncs with no wanted header: one record with
+; sector $FF (rd_unperm 103: no sector) whose checksum byte is the last header's track since the last
+; send (RDP0, which the host reads as 0: none), then idle. The host drops the rest of the set.
 ; The send is one loop of PLAs over the stack page: pass 1 the sector and d254..d0 (rdloop leaves them
-; there), then TSX tells it is $FF and pass 2 sends d255 (stored over $0100) and the checksum. No JSR
+; there), then TSX tells it is $FF and pass 2 sends d255 (stored over $0100), ck and hk. No JSR
 ; between ready and the ack: a push would land on d255 or d0.
 ; Recal: 82 half-steps out from an odd track end 2 half-steps off the stop's phase, so the next seek
 ; lands a track off; init derives ph1 (track 1's phase) from the DOS's track (BTRK, $22 saved by
 ; boot.s) and VIA2's phase, and after every recal `al` forces ph1 and settles. BTRK 0 (the DOS never
 ; read): ph1 is a guess; the host has the DOS read a block before it boots srv4.
 ; The reader's and the seek's code sits in rd's table holes (gen_tabs.rd_holes): k0..k7, asserted per hole.
-; Memory: zero page the send and receive code and the command, ph1 at $D9, BTRK at $FD; page 2 the
-; reader; $078F-$07FF the states; init in the stack page (gen_rd's, dead), run once.
+; Memory: zero page the send and receive code ($09-$DF) and the command ($E0-$F9), ph1, ho1, hk at
+; $FA-$FC, BTRK at $FD; page 2 the reader; $078F-$07FF the states; init in the stack page (gen_rd's,
+; dead), run once.
 .setcpu "6502X"
 .include "rdtabs.inc"
 VIA2 = $1c00
@@ -50,8 +55,11 @@ cur   = $04                     ; the head's track
 hcnt  = $05
 dir   = $06
 tgt   = $07
-ck    = $08
-ph1   = $d9                     ; the stepper phase that holds the head at track 1 (the stop)
+ck    = $08                     ; the 258th byte: the data checksum, or (the $FF record) the last header's track
+ph1   = $fa                     ; the stepper phase that holds the head at track 1 (the stop)
+ho1   = $fb
+hk    = $fc                     ; the 259th byte: the matched header's checksum (rd_perm), the host compares
+SEED  = $a5                     ; the command's XOR: an all-zero frame is not a QUIT
 d255  = $0100                   ; rdloop stores d255 straight over the block id: the 256th PLA
 op    = $e0                     ; the command: op, trk, trkp, nwant, want[21], check
 trk   = $e1
@@ -105,7 +113,9 @@ lpa:    pairs4                  ; pass 1: the sector, d254 .. d0 (256); pass 2: 
         bpl ak
         lda ck
         sta $0101               ; over d254, sent: the 258th byte is the 2nd PLA of pass 2
-        ldy #2
+        lda hk
+        sta $0102               ; over d253: the 259th
+        ldy #3
         bne lp                  ; always
 ak:     lda #$18                ; busy: CLK held, ATNA for the ack
 e0:     bit PB
@@ -115,7 +125,7 @@ e0:     bit PB
 e1:     bit PB                  ; ATN released: ATNA clear
         bmi e1
         sta PB
-        jmp next
+        jmp ck0                 ; every send ends there: ck is RDP0 until a header sets it
 
 ; rb: one command byte into A; two bits a flip, read 24 to 31 cycles after it (jsr+rts the wait).
 ; Y counts byte pairs of flips; X kept.
@@ -162,7 +172,7 @@ c1:     jsr rb
         lda #$08
         sta PB                  ; busy, before the host polls
         ldx #CMDN-1
-        lda #0
+        lda #SEED
 cx:     eor op,x
         dex
         bpl cx
@@ -172,9 +182,9 @@ cx:     eor op,x
         bne c3
         jmp ($fffc)             ; QUIT: the DOS's reset
 c3:     jmp rd0                 ; READ (track and set are the host's to get right; the check guards the wire)
-bad:    jmp tmo
+bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
 zend:
-.assert zend <= ph1, error, "srv4: zero page code runs into ph1"
+.assert zend <= op, error, "srv4: zero page code runs into the command"
 
         .org $0200
 next:   lda nwant
@@ -206,9 +216,10 @@ h0:     bvc h0
         lda DATA
         cmp #$52                ; a header?
         bne find
-h1:     bvc h1                  ; o1: not needed, but read: a latched PA holds until it is read
-        clv                     ; (a real 6522 latches nothing new while the CA1 flag is set)
+h1:     bvc h1                  ; o1: half of the header checksum (hk)
+        clv
         lda DATA
+        sta ho1
 h2:     bvc h2
         clv
         lda DATA
@@ -240,11 +251,8 @@ sl:     cmp want-1,x
         dex
         bne sl
         beq find
-hit:    sta secp
-        ldy nwant
-        lda want-1,y
-        sta want-1,x
-        dec nwant
+hit:    jmp hk0
+rdl:
         .include "rdloop.inc"
         jmp sgo
 end:
@@ -372,11 +380,33 @@ al:     ldx ph1                 ; between tracks), so a half-step out first, the
         jsr ap
         lda ph1
         jmp ap
-ck0:    lda trkp                ; no header yet: the $FF record says the wanted track
+ck0:    lda #RDP0               ; no header seen: the host unperms it to 0 (no track is 0)
         sta ck
         jmp next
 k7e:
 .assert k7e <= HOLE7E, error, "srv4: k7"
+
+        .org HOLE8
+k8:
+hk0:    sta secp                ; a wanted header: take it out of the set, hk from o1 and o2
+        ldy nwant
+        lda want-1,y
+        sta want-1,x
+        dec nwant
+        ldy ho1
+        lda T2,y
+        jmp hk1
+k8e:
+.assert k8e <= HOLE8E, error, "srv4: k8"
+
+        .org HOLE9
+k9:
+hk1:    ldx o2
+        eor T3,x
+        sta hk
+        jmp rdl
+k9e:
+.assert k9e <= HOLE9E, error, "srv4: k9"
 
         .org $078f              ; after the tables; gen_rd's H block is dead by now
 hi:
@@ -445,6 +475,8 @@ start:  cld
         sta PCR                 ; read mode, byte-ready to V
         lda #0
         sta DDRA
+        lda #RDP0
+        sta ck
         lda BTRK                ; the DOS's track for drive 0, aligned with the phase now
         sta cur
         lsr                     ; C: odd (track 1's phase); even: 2 half-steps off

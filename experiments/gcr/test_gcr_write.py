@@ -755,10 +755,15 @@ class Srv4(unittest.TestCase):
             srv, _, sl = build_org(os.path.join(LAB, "srv4.s"), tmp)
             c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("HW",) if hw else ())
         c["srvl"] = sl
+        with open(os.path.join(LAB, "srv4.s")) as f:
+            seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
+        self.assertEqual(int(seed.group(1), 16), self.SEED, "srv4.s SEED and Srv4.SEED")
         jobs, hblk = gen_tabs.rd_gen()
         # srv4's chunks in source order: zero page, page 2, the holes, hi, init
-        names = [("zstart", "zend"), ("next", "end")] + [("k%d" % i, "k%de" % i) for i in range(8)] + \
-            [("hi", "hiend"), ("ini", "iniend")]
+        ks = []
+        while "k%d" % len(ks) in sl:
+            ks.append(("k%d" % len(ks), "k%de" % len(ks)))
+        names = [("zstart", "zend"), ("next", "end")] + ks + [("hi", "hiend"), ("ini", "iniend")]
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -804,15 +809,34 @@ class Srv4(unittest.TestCase):
                 return
         self.fail("no session (res %d)" % res)
 
+    SEED = 0xA5                         # srv4.s SEED: the command's XOR starts there
+
     @staticmethod
-    def cmd(g, op, t, want, bad=False):
+    def cmd(g, op, t, want, bad=False, b=None, fill=0):
+        """op, physical track t (density, the headers' track), the wire track b (the drive's count; t by
+        default: the Seeker's offset), the wanted sectors; fill the unused want slots."""
         dens = 0x60 if t < 18 else 0x40 if t < 25 else 0x20 if t < 31 else 0
-        b = [op | (dens if op else 0), t, g.rd_perm(t), len(want)] + [g.rd_perm(s) for s in want]
-        b += [0] * (25 - len(b))
-        x = 0
-        for v in b:
+        c = [op | (dens if op else 0), t if b is None else b, g.rd_perm(t), len(want)] + [g.rd_perm(s) for s in want]
+        c += [fill] * (25 - len(c))
+        x = Srv4.SEED
+        for v in c:
             x ^= v
-        return bytes(b + [x ^ (0x55 if bad else 0)])
+        return bytes(c + [x ^ (0x55 if bad else 0)])
+
+    @staticmethod
+    def quit(g):
+        return Srv4.cmd(g, 0, 0, [])
+
+    @staticmethod
+    def parse(rec, got, n):
+        """h4's records (5 bytes each at REC) and blocks -> ([(sector, checksum, block, header checksum)],
+        ms a block)."""
+        recs, ends = [], []
+        for k in range(n):
+            s_, ck, ahi, blo, hk = rec[5 * k:5 * k + 5]
+            recs.append((s_, ck, bytes(got[256 * k:256 * k + 256]), hk))
+            ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
+        return recs, (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
 
     def read(self, lab, c, cmd, nblk, secs=40):
         """One command; returns (ok, res, [(sector, ck, block)], per ms a block)."""
@@ -822,18 +846,9 @@ class Srv4(unittest.TestCase):
         lab.poke(hl["nblk"], bytes([nblk]), "c")
         ok, res = self.h4(lab, c, "prd", secs)
         n = lab.peek(hl["n"], hl["n"], "c")[0]
-        recs = []
+        recs, per = [], 0
         if n:
-            rec = lab.peek(0x1800, 0x1800 + 4 * n - 1, "c")
-            got = lab.peek(0x2000, 0x2000 + 256 * n - 1, "c")
-            ends = []
-            for k in range(n):
-                s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
-                recs.append((s_, ck, got[256 * k:256 * k + 256]))
-                ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
-            per = (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
-        else:
-            per = 0
+            recs, per = self.parse(lab.peek(0x1800, 0x1800 + 5 * n - 1, "c"), lab.peek(0x2000, 0x2000 + 256 * n - 1, "c"), n)
         if os.environ.get("SRV4DBG") or any(r[0] == FFSEC for r in recs):
             lab.mon("device 8:")
             print("drive zp %s cmd %s via2 %s" % (lab.peek(0, 8).hex(), lab.peek(0xe0, 0xf9).hex(),
@@ -846,14 +861,18 @@ class Srv4(unittest.TestCase):
         return ok, res, recs, per
 
     def blocks_ok(self, t, recs, orig, want):
+        """Every record a wanted sector, its block the image's, its data checksum and its header checksum
+        (s ^ t ^ the disk ID: srv4's 259th byte) right."""
         bad = []
-        for s_, ck, blk in recs:
+        o = d64_offset(18, 0)
+        idx = orig[o + 0xa2] ^ orig[o + 0xa3]
+        for s_, ck, blk, hk in recs:
             off = d64_offset(t, s_) if s_ < gcr.sectors(t) else 0
             x = 0
             for b in blk:
                 x ^= b
-            if s_ not in want or blk != orig[off:off + 256] or ck != x:
-                bad.append((s_, blk == orig[off:off + 256], ck == x))
+            if s_ not in want or blk != orig[off:off + 256] or ck != x or hk != s_ ^ t ^ idx:
+                bad.append((s_, blk == orig[off:off + 256], ck == x, hk == s_ ^ t ^ idx))
                 if len(bad) == 1:
                     print("first bad: sector %d ck %02x (xor %02x)\n got %s\nwant %s" % (
                         s_, ck, x, blk.hex(), orig[off:off + 256].hex()), file=sys.stderr)
@@ -904,23 +923,25 @@ class Srv4(unittest.TestCase):
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, range(ns), bad=True), ns)
             print("bad checksum: %s" % [r[0] for r in recs], file=sys.stderr)
             self.assertTrue(ok and res == 0)
-            self.assertEqual([r[0] for r in recs], [FFSEC])
+            self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "a bad command after a $FF record: no header (0)")
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
                             "a read after the bad command")
-            cm = bytearray(self.cmd(g, 0x1f, 20, range(19)))     # seek 19 (the head's there), want 20's headers
-            cm[25] ^= cm[1] ^ 19
-            cm[1] = 19
-            t0 = time.time()
-            ok, res, recs, _ = self.read(lab, c, bytes(cm), 19)
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7], bad=True), 2)
+            self.assertTrue(ok and res == 0)
+            self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "a bad command after blocks: no header (0), "
+                             "not the last block's data checksum")
+            t0 = time.time()                    # seek 19 (the head's there), want 20's headers
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 20, range(19), b=19), 19)
             print("another track's headers: %s in %.1f s" % ([r[:2] for r in recs], time.time() - t0), file=sys.stderr)
             self.assertTrue(ok and res == 0)
             self.assertEqual([r[:2] for r in recs], [(FFSEC, 19)], "the $FF record names the track the head is on")
-            sk = Seeker(g, lambda cm, n: self.read(lab, c, cm, n))
+            o = d64_offset(18, 0)
+            sk = Seeker(g, lambda cm, n: self.read(lab, c, cm, n), orig[o + 0xa2:o + 0xa4])
             sk.off = -2                         # the host's count two tracks out: it sends 27 for 25
             ok, res, recs, n = sk.get(25, range(17))
             print("seeker, off -2: %d commands, log %s, off %d" % (n, sk.log, sk.off), file=sys.stderr)
-            self.assertTrue(ok and res == 0 and n == 2 and sk.off == 0)
+            self.assertTrue(ok and res == 0 and n == 3 and sk.off == 0, "learnt from two agreeing $FF records")
             self.assertEqual(self.blocks_ok(25, recs, orig, range(17)), [])
             self.assertEqual(sorted(r[0] for r in recs), list(range(17)))
             ok, res, recs, n = sk.get(1, range(21), recal=True)
@@ -943,7 +964,10 @@ class Srv4(unittest.TestCase):
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 25, [1, 2]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(25, recs, orig, (1, 2)) == [] and len(recs) == 2,
                             "a read in the new session")
-            ok, res, _, _ = self.read(lab, c, bytes(26), 0)
+            ok, res, recs, _ = self.read(lab, c, bytes(26), 1)      # nblk 1: h4 takes the $FF record
+            self.assertTrue(ok and res == 0)
+            self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "an all-zero frame is not a QUIT")
+            ok, res, _, _ = self.read(lab, c, self.quit(g), 0)
             self.assertTrue(ok and res == 0)
             for _ in range(3):
                 lab.s.sendall(b"x\n")
@@ -960,53 +984,199 @@ FFSEC = 103     # rd_unperm($FF): the $FF record's sector as the host decodes it
 
 
 class Seeker:
-    """The host's half of srv4's head position. The drive steps by its own count (cur) and never learns
-    the truth; its $FF record's checksum is the track of the last header it saw (the wanted track when it
-    saw none, or only the wanted track's). The host keeps off = physical - the drive's count and sends
-    t - off. A recalibration aims at a track at least SAFE: the stop is not track 1 on every 1541 (the
-    physical one here lets the head two tracks lower, where the media can carry stale headers that say
-    1 and 2), so near the stop no header can be trusted; it reads sector 0 there to learn off.
-    read(cmd, nblk) -> (ok, res, recs, per); get -> (ok, res, recs, commands)."""
-    SAFE = 9
-    TRIES = 3
+    """The host's half of srv4's head position and of its block checks (the module's, modelled).
 
-    def __init__(self, g, read):
-        self.g, self.read, self.off, self.log = g, read, 0, []
+    The drive steps by its own count and never learns the truth. Its $FF record's checksum is the track of
+    the last header it saw since its last send (0: none, no sync or a bad command); a header of another
+    track ends the command at once. The host keeps off = physical - the drive's count and sends t - off.
+    It learns a new off only from two consecutive $FF records that agree (a single misread header track
+    moves nothing), never outside 1..42, and recalibrates when the count it would send leaves 1..42 or a
+    command sees no header twice.
+    A recalibration aims at SAFE whatever the target: the stop is not track 1 on every 1541 (the physical
+    one here lets the head two tracks below the DOS's track 1, over stale headers that say 1 and 2). From
+    the stop the error is a few tracks at most and tracks 1-17 are one density zone, so at 9 the head
+    reads real headers at the density sent, and sector 0 there tells off. A head left between two tracks
+    (half-track) reads one of them or nothing: either is a plain answer.
+    A block counts only with its data checksum and its header checksum (s ^ t ^ the disk ID: srv4's
+    259th byte) right; a rejected one stays wanted.
+    read(cmd, nblk) -> (ok, res, recs, per); get -> (ok, res, blocks, commands)."""
+    SAFE = 9
+    MAXCMD = 6
+
+    def __init__(self, g, read, ident):
+        self.g, self.read, self.idx = g, read, ident[0] ^ ident[1]
+        self.off, self.cand, self.log = 0, None, []
+
+    def good(self, t, r):
+        x = 0
+        for b in r[2]:
+            x ^= b
+        return r[0] < gcr.sectors(t) and r[1] == x and r[3] == r[0] ^ t ^ self.idx
 
     def one(self, op, t, want):
-        cm = bytearray(Srv4.cmd(self.g, op, t, want))
-        b = (t - self.off) & 255
-        cm[25] ^= cm[1] ^ b
-        cm[1] = b
-        ok, res, recs, per = self.read(bytes(cm), len(want))
+        """One command for physical t -> (ok, the good blocks of want, rejects, a: the head's track)."""
+        b = t - self.off
+        ok, res, recs, _ = self.read(Srv4.cmd(self.g, op, t, want, b=b), len(want))
         ff = [r for r in recs if r[0] == FFSEC]
-        a = ff[0][1] if ff else t
-        self.log.append((t, b, a, len(recs) - len(ff)))
-        if ok and res == 0 and a != t and 1 <= a <= 42:
-            self.off += a - t
-        return ok, res, recs, per, a
+        blk = [r for r in recs if r[0] != FFSEC and r[0] in want and self.good(t, r)]
+        rej = len(recs) - len(ff) - len(blk)
+        a = ff[0][1] if ff else t           # no $FF record: every wanted block came, the head is on t
+        self.log.append((t, b, a, len(blk), rej))
+        self.res = res
+        return ok and res == 0, blk, rej, a
+
+    def learn(self, t, a):
+        """a from a command aimed at t: True if the head is on t."""
+        if a == t:
+            self.cand = None
+            return True
+        if 1 <= a <= 42:
+            d = a - t                       # off's error, whatever t was
+            if self.cand == d:
+                self.off += d
+                self.cand = None
+            else:
+                self.cand = d
+        return False
 
     def get(self, t, want, recal=False):
-        n = 0
-        if recal:
-            t0 = max(t, self.SAFE)
-            self.off = 0
-            ok, res, recs, _, a = self.one(0x9f, t0, [0])
+        want, got, n, blank, need, pin = list(want), [], 0, 0, recal, False
+        while want and n < self.MAXCMD:
+            if need or not 1 <= t - self.off <= 42:
+                self.off, self.cand, need, pin = 0, None, False, True
+                ok, _, _, a = self.one(0x9f, self.SAFE, [0])
+            elif pin:                       # after a recal: stay at SAFE until off is known
+                ok, _, _, a = self.one(0x1f, self.SAFE, [0])
+            else:
+                ok, blk, rej, a = self.one(0x1f, t, want)
             n += 1
-            if not (ok and res == 0):
-                return ok, res, [], n
-        want, got = list(want), []
-        for _ in range(self.TRIES):
-            ok, res, recs, per, a = self.one(0x1f, t, want)
-            n += 1
-            if not (ok and res == 0):
-                return ok, res, got + recs, n
-            blk = [r for r in recs if r[0] != FFSEC]
+            if not ok:
+                return False, self.res, got, n
+            if a == 0:
+                blank += 1
+                need = blank == 1           # no header: recalibrate once, then give up
+                if blank > 1:
+                    break
+                continue
+            if pin:
+                self.learn(self.SAFE, a)
+                pin = self.cand is not None
+                continue
             got += blk
             want = [s for s in want if s not in {r[0] for r in blk}]
-            if not want or a == t:
-                return ok, res, got + [r for r in recs if r[0] == FFSEC], n
-        return ok, res, got + [(FFSEC, a, bytes(256))], n
+            if self.learn(t, a) and not rej:
+                break                       # on t, every header seen, the rest are not on the track
+        return True, 0, got, n
+
+
+class FakeSrv4:
+    """srv4 as the Seeker sees it, in Python: the drive's count and the head's physical track, the stop at
+    `stop` (physical), headers(p) -> the track the headers at physical p say (None: no sync). Takes
+    Srv4.cmd bytes, answers as h4's records do. misread: {command index: a header track} for one $FF
+    record; badhk: {(command index, sector)}: that block with a wrong header checksum."""
+    def __init__(self, g, stop=1, headers=None, ident=b"L9"):
+        self.g, self.stop, self.count, self.phys, self.n = g, stop, 18, 18, 0
+        self.headers = headers or (lambda p: p if 1 <= p <= 35 else None)
+        self.idx, self.misread, self.badhk = ident[0] ^ ident[1], {}, set()
+
+    def read(self, cm, nblk):
+        g, k = self.g, self.n
+        self.n += 1
+        x = Srv4.SEED
+        for v in cm:
+            x ^= v
+        if x or not cm[0]:
+            return True, 0, [(FFSEC, 0, bytes(256), 0)], 0
+        if cm[0] & 0x80:
+            self.count, self.phys = 1, self.stop
+        self.phys += cm[1] - self.count
+        self.count = cm[1]
+        t, want = g.rd_unperm(cm[2]), [g.rd_unperm(v) for v in cm[4:4 + cm[3]]]
+        h = self.misread.get(k, self.headers(self.phys))
+        if h is None:
+            return True, 0, [(FFSEC, 0, bytes(256), 0)], 0
+        if h != t:
+            return True, 0, [(FFSEC, h, bytes(256), 0)], 0
+        out = []
+        for s_ in want:
+            if s_ < gcr.sectors(t):
+                blk = bytes([t, s_]) * 128
+                out.append((s_, 0, blk, s_ ^ t ^ self.idx ^ ((k, s_) in self.badhk)))
+        if len(out) < len(want):
+            out.append((FFSEC, t, bytes(256), 0))
+        return True, 0, out, 0
+
+
+class SeekerUnit(unittest.TestCase):
+    """The Seeker against FakeSrv4: no emulator."""
+    def setUp(self):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        self.g = gen_tabs
+
+    def sk(self, d, ident=b"L9"):
+        return Seeker(self.g, d.read, ident)
+
+    def test_stop_below_track_1(self):
+        # the physical 1541: the stop two tracks below the DOS's track 1, stale headers saying 1 and 2 there
+        d = FakeSrv4(self.g, stop=-1, headers=lambda p: {-1: 1, 0: 2}.get(p, p if 1 <= p <= 35 else None))
+        k = self.sk(d)
+        ok, res, got, n = k.get(1, range(21), recal=True)
+        self.assertTrue(ok)
+        self.assertEqual(sorted(r[0] for r in got), list(range(21)))
+        self.assertTrue(all(r[2][0] == 1 for r in got), "blocks from the real track 1")
+        self.assertEqual(k.off, -2)
+        self.assertLessEqual(n, 4)
+        ok, res, got, n = k.get(35, range(17))
+        self.assertEqual((len(got), n), (17, 1))
+
+    def test_one_misread_moves_nothing(self):
+        d = FakeSrv4(self.g)
+        d.misread[0] = 5
+        k = self.sk(d)
+        ok, res, got, n = k.get(19, range(19))
+        self.assertEqual((len(got), n, k.off), (19, 2, 0))
+
+    def test_no_header_recalibrates_once(self):
+        d = FakeSrv4(self.g)
+        d.misread[0] = None
+        k = self.sk(d)
+        ok, res, got, n = k.get(19, range(19))
+        self.assertEqual((len(got), n), (19, 3))
+        self.assertEqual([e[1] for e in k.log], [19, 9, 19])
+        d2 = FakeSrv4(self.g, headers=lambda p: None)
+        k2 = self.sk(d2)
+        ok, res, got, n = k2.get(19, range(19))
+        self.assertEqual((got, n), ([], 2), "no header twice (the recal too): give up, no blocks")
+
+    def test_count_out_of_range_recalibrates(self):
+        d = FakeSrv4(self.g)
+        k = self.sk(d)
+        k.off = 5
+        ok, res, got, n = k.get(1, range(21))
+        self.assertEqual((len(got), k.log[0][1]), (21, 9))
+
+    def test_header_checksum(self):
+        d = FakeSrv4(self.g)
+        d.badhk = {(0, 3), (0, 7)}
+        k = self.sk(d)
+        ok, res, got, n = k.get(19, range(19))
+        self.assertEqual((sorted(r[0] for r in got), n), (list(range(19)), 2))
+        self.assertEqual(k.log[0][3:], (17, 2))
+        k = self.sk(FakeSrv4(self.g), ident=b"XX")
+        ok, res, got, n = k.get(19, range(19))
+        self.assertEqual((got, n), ([], Seeker.MAXCMD), "a wrong ID: no block passes")
+
+    def test_missing_sector_ends(self):
+        k = self.sk(FakeSrv4(self.g))
+        ok, res, got, n = k.get(31, [3, 20, 5])
+        self.assertEqual((sorted(r[0] for r in got), n), ([3, 5], 1))
+
+    def test_bad_frame(self):
+        d = FakeSrv4(self.g)
+        ok, res, recs, _ = d.read(bytes(26), 0)
+        self.assertEqual(recs[0][:2], (FFSEC, 0))
+        self.assertEqual(Srv4.quit(self.g)[0], 0)
 
 
 class Srv4Odd(Srv4):

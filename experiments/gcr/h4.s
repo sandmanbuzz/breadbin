@@ -6,8 +6,9 @@
 ;          Ends with CLK released (8 edges a byte) and DATA released. A JSR record must be the last.
 ;   pss:   session start: 4 ms released, CLK held, DATA held within 10 ms, CLK released, DATA released.
 ;   prd:   the command at cmdb (26 bytes), then nblk records (0: none, QUIT) as rxs3 receives them,
-;          stopping after a record with sector 103 (the $FF record): block k into page DEST + k, 4
-;          bytes at REC + 4k (sector, checksum, timer A high, timer B low); n the records received.
+;          stopping after a record with sector 103 (the $FF record): block k into page DEST + k, 5
+;          bytes at REC + 5k (sector, checksum, timer A high, timer B low, header checksum); n the
+;          records received.
 ;   pex:   the exit signal: CLK and DATA held 50 ms.
 ; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released; 3 (HW) a KERNAL call.
 ; -D HW: a PRG with a BASIC stub for the real machine (hw4.py): a dispatcher (disp) instead of jmp *, and
@@ -305,7 +306,7 @@ sa:     sta a:$0000,y           ; the previous byte (d254 .. d1) at buf + y
         last
         dey
         bne lp                  ; 24 into the next F0 (the drive's 13)
-lpe:    wait 17                 ; 40 into d255 (the drive's dey, bne, tsx, bpl, lda, sta, ldy, bne, pla, tax, ora: 28)
+lpe:    wait 22                 ; 45 into d255 (the drive's dey, bne, tsx, bpl, lda, sta, lda, sta, ldy, bne, pla, tax, ora: 35)
         stx DDRA                ; d255: F0
         tax
         lda U2,x
@@ -327,22 +328,36 @@ sf:     sta a:$00ff             ; d255
         pair ASR
         pair REL
         last
+        wait 5                  ; 24 into the header checksum (the drive's 13)
+        stx DDRA                ; hk: F0
+        tax
+        lda U2,x
+        sta ckw                 ; absolute, as sf: the same read timing
+        ldx #REL
+        lda PORT - REL, x
+        stx DDRA
+        pair ASR
+        pair REL
+        last
         wait 4                  ; 23 into the ack (the drive's dey, bne, tsx, bpl, lda: 11)
         stx DDRA                ; the ack: the drive goes busy
         tax
         lda U2,x
-        sta ckw
+        sta hkw
         lda #REL                ; 16 after the ack
         sta DDRA
         lda n
         asl
         asl
+        adc n                   ; (carry clear: n < 64)
         tax
 t1:     lda $dc06
         ldy $dc05
         cmp $dc06
         bne t1
         sta REC+3,x
+        lda hkw
+        sta REC+4,x
         tya
         sta REC+2,x
         lda ckw
@@ -534,6 +549,7 @@ base:   .byte 0
 iob:    .byte 0
 secw:   .byte 0
 ckw:    .byte 0
+hkw:    .byte 0
 cur:    .byte 0
 lvl:    .byte 0
 fl:     .byte 0
@@ -546,4 +562,4 @@ res:    .byte 0
 done:   .byte 0
 cnt:    .word 0
 cmdb:   .res CMDN
-.assert REC >= cmdb + CMDN && REC + 4 * 21 <= DEST * 256, error, "h4: the records overlap"
+.assert REC >= cmdb + CMDN && REC + 5 * 22 <= DEST * 256, error, "h4: the records overlap"

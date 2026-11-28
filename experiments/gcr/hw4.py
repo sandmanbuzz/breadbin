@@ -116,14 +116,7 @@ class Gate:
         n = u.readmem(hl["n"], 1)[0] if ok else 0
         recs, per = [], 0
         if n:
-            rec = u.readmem(REC, 4 * n)
-            got = bytes(u.readmem(DEST, 256 * n))
-            ends = []
-            for k in range(n):
-                s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
-                recs.append((s_, ck, got[256 * k:256 * k + 256]))
-                ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
-            per = (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
+            recs, per = Srv4.parse(u.readmem(REC, 5 * n), u.readmem(DEST, 256 * n), n)
         return ok, res, polls, recs, per
 
 
@@ -160,15 +153,17 @@ def bam():
     return bytes(b.ljust(256, b"\0"))
 
 
-def bad_blocks(t, recs, pats, want):
+def bad_blocks(t, recs, pats, want, idx):
+    """idx: the disk ID's two bytes XORed (the header checksum is s ^ t ^ idx)."""
     bad = []
-    for s_, ck, blk in recs:
+    for s_, ck, blk, hk in recs:
         x = 0
         for b in blk:
             x ^= b
-        if s_ not in want or blk != pats.get((t, s_)) or ck != x:
+        if s_ not in want or blk != pats.get((t, s_)) or ck != x or hk != s_ ^ t ^ idx:
             p = pats.get((t, s_), bytes(256))
-            bad.append({"s": s_, "data": blk == p, "ck": ck == x, "ndiff": sum(u != v for u, v in zip(blk, p)),
+            bad.append({"s": s_, "data": blk == p, "ck": ck == x, "hk": hk == s_ ^ t ^ idx,
+                        "ndiff": sum(u != v for u, v in zip(blk, p)),
                         "is": ["%d/%d" % k for k, v in pats.items() if v == blk][:1], "head": blk[:8].hex()})
     return bad
 
@@ -296,6 +291,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             u.writemem(PAT + 256 * i, pats[(t, s)])
         for i, (t, s) in enumerate(keys):
             ops += op_cmd(15, "B-P 2 0") + [2, (PAT >> 8) + i] + op_cmd(15, "U2 2 0 %d %d" % (t, s)) + [4]
+    ops += op_cmd(15, "U1 2 0 18 0") + [3, SCRATCH - 1] + [4]     # the BAM: the disk ID for the header checksums
     ops += op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4]
     gt.cold()
     r = gt.script(ops)
@@ -303,6 +299,10 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             err_not_00=[(i, e) for i, e in enumerate(r["err"]) if e != "00"], nerr=len(r["err"]))
     if not (r["ok"] and r["res"] == 0) or any(e != "00" for e in r["err"]):
         raise RuntimeError("script A failed")
+    gt.cold()
+    ident = bytes(u.readmem(((SCRATCH - 1) << 8) + 0xa2, 2))
+    idx = ident[0] ^ ident[1]
+    out["disk_id"] = ident.hex()
     # script B: the 1581 muted, boot into drive 8's $0500, M-E (no CLOSE after it: ATN)
     ops = []
     if a.mute:
@@ -332,15 +332,9 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         for t in [int(x) for x in a.map.split(",")]:
             row = []
             for s in range(gcr.sectors(t)):
-                cm = bytearray(Srv4.cmd(g, 0x1f, t, [s]))
-                if a.fill:                      # unused want slots: the XOR byte changes, not the target
-                    cm[5:25] = bytes([a.fill]) * 20
-                    cm[25] = 0
-                    for v in cm[:25]:
-                        cm[25] ^= v
-                ok, res, polls, recs, _ = gt.read(bytes(cm), 1)
+                ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, t, [s], fill=a.fill), 1)
                 got = [r[0] for r in recs]
-                row.append("+" if ok and res == 0 and got == [s] and not bad_blocks(t, recs, pats, [s]) else
+                row.append("+" if ok and res == 0 and got == [s] and not bad_blocks(t, recs, pats, [s], idx) else
                            "-" if got == [FFSEC] else "?%s/%s" % (res, got))
             out["map"][t] = "".join(x if len(x) == 1 else "[%d:%s]" % (s, x) for s, x in enumerate(row))
             gt.note(step="map %d" % t, row=out["map"][t])
@@ -354,7 +348,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         ok, res, polls, recs, per = gt.read(cm, n)
         pl[0] = polls
         return ok, res, recs, per
-    sk = Seeker(g, rd)
+    sk = Seeker(g, rd, ident)
     learnt = set()
     for t in tracks:
         t, _, h = t.partition("@")          # T@H: seek T, take H's headers (and density): where the head is
@@ -365,47 +359,58 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             raise SystemExit("T@H needs --raw")
         if a.raw:
             h = int(h) if h else t
-            cm = bytearray(Srv4.cmd(g, op, h, range(ns)))
-            cm[25] ^= cm[1] ^ t
-            cm[1] = t
-            ok, res, polls, recs, per = gt.read(bytes(cm), ns)
+            ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, h, range(ns), b=t), ns)
             ncmd = 1
         else:
             h, n0 = t, len(sk.log)
             ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)
             polls, per = pl[0], 0
             out.setdefault("seeker", []).append(sk.log[n0:])
-        for s_, ck, blk in recs:             # a track nobody patterned: its first clean read is the reference
-            x = 0
+        for s_, ck, blk, hk in recs:         # a track nobody patterned: its first clean read is the reference
+            x = 0                           # (checked by the DOS after QUIT)
             for b in blk:
                 x ^= b
-            if s_ < ns and x == ck and (h, s_) not in known:
+            if s_ < ns and x == ck and hk == s_ ^ h ^ idx and (h, s_) not in known:
                 known[(h, s_)] = blk
                 learnt.add((h, s_))
-        bad = bad_blocks(h, recs, known, range(ns))
+        bad = bad_blocks(h, recs, known, range(ns), idx)
         good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
         fails += not good
         gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
                 ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
     if a.map or a.seq:
-        ok, res, polls, _, _ = gt.read(bytes(26), 0)
+        ok, res, polls, _, _ = gt.read(Srv4.quit(g), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
         time.sleep(3.0)
         r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
         gt.note(step="dos back", **r)
+        if learnt:                          # what srv4 alone vouched for, checked by the DOS's read
+            lt = sorted(learnt)[:(0x8b00 - PAT) >> 8]
+            ops = op_open(2, DEV[0], 2, b"#")
+            for i, (t, s) in enumerate(lt):
+                ops += op_cmd(15, "U1 2 0 %d %d" % (t, s)) + [3, (PAT >> 8) + i] + [4]
+            gt.cold()
+            r = gt.script(ops + [6, 2, 6, 15])
+            gt.cold()
+            dos = bytes(u.readmem(PAT, 256 * len(lt)))
+            diff = ["%d/%d" % k for i, k in enumerate(lt) if dos[256 * i:256 * i + 256] != known[k]]
+            errs = [(lt[i], e) for i, e in enumerate(r["err"]) if e != "00"]
+            gt.note(step="learnt by DOS", ok=r["ok"], res=r["res"], n=len(lt), of=len(learnt), differ=diff[:8],
+                    ndiffer=len(diff), err_not_00=errs[:8])
+            fails += bool(diff) or bool(errs) or not (r["ok"] and r["res"] == 0)
         out["fails"] = fails
         return
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5]), 3)
-    good = ok and res == 0 and sorted(r[0] for r in recs[:2]) == [3, 5] and not bad_blocks(31, recs[:2], pats, (3, 5)) \
-        and [r[0] for r in recs[2:]] == [FFSEC]
+    good = ok and res == 0 and sorted(r[0] for r in recs[:2]) == [3, 5] and not bad_blocks(31, recs[:2], pats, (3, 5), idx) \
+        and [r[:2] for r in recs[2:]] == [(FFSEC, 31)]
     fails += not good
     gt.note(step="31 [3,20,5]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, range(17), bad=True), 17)
-    good = ok and res == 0 and [r[0] for r in recs] == [FFSEC]
+    good = ok and res == 0 and [r[:2] for r in recs] == [(FFSEC, 0)]
     fails += not good
     gt.note(step="bad checksum", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 19, [0, 7]), 2)
-    good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7))
+    good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7), idx)
     fails += not good
     gt.note(step="19 [0,7]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
     ok, res, polls = gt.go("pex", 10)
@@ -416,10 +421,10 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     gt.note(step="session 2", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 25, [1, 2]), 2)
-    good = ok and res == 0 and len(recs) == 2 and not bad_blocks(25, recs, pats, (1, 2))
+    good = ok and res == 0 and len(recs) == 2 and not bad_blocks(25, recs, pats, (1, 2), idx)
     fails += not good
     gt.note(step="25 [1,2]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
-    ok, res, polls, _, _ = gt.read(bytes(26), 0)
+    ok, res, polls, _, _ = gt.read(Srv4.quit(g), 0)
     gt.note(step="quit", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     time.sleep(3.0)                     # the drive back in its ROM

@@ -207,6 +207,7 @@ def write_rd(path):
             f.write("T%d = $%04x\n" % (k, at[k]))
         for i, (a, n) in enumerate(rd_holes()):
             f.write("HOLE%d = $%04x\nHOLE%dE = $%04x\n" % (i, a, i, a + n))
+        f.write("RDP0 = $%02x\n" % rd_perm(0))      # srv4's 'no header' checksum: the host unperms it to 0
 
 
 # --- gen_rd.s: rd's tables built on the drive ---------------------------------------------------
