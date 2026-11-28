@@ -8,7 +8,8 @@ block of tracks 1, 19, 25 and 31 by the DOS (U2) first, the ground truth every r
 
 The Ultimate's own drives go off the bus (Serial Bus Mode "C64U <-> External", put back afterwards, also on
 an error); the 1581 at --mute stays quiet by mute81.s (COUNT2: about 170 s, then it resets itself). No DMA
-while IEC traffic may run: each step sleeps its expected length, then polls one byte (polls counted).
+while IEC traffic may run: the debug stream (6510 w/IEC) gates every memory access on a cold bus and
+shows each step's end (its write to done); the machine is rebooted (machine:reboot) before and after.
 Prints one JSON object.
 """
 import argparse, json, os, random, signal, subprocess, sys, tempfile, time
@@ -17,12 +18,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 sys.path.insert(0, HERE)
 import ultimate  # noqa: E402
+import debugstream  # noqa: E402
 import gcr  # noqa: E402
 from margin import get_cfg, set_cfg  # noqa: E402
 from test_gcr_write import Srv4, FFSEC  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
+COLD = 100              # ms of a released bus before any memory access
 JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6}
 
 
@@ -55,52 +58,58 @@ class Retry:
 
 
 class Gate:
-    def __init__(self, u, c):
-        self.u, self.c, self.hl, self.log = u, c, c["hl"], []
+    """Every memory access waits for a cold bus (the debug stream: no IEC line low for COLD ms, and h4
+    spinning in disp); a step's end is its write to done, seen on the stream. No polling by DMA."""
+    def __init__(self, u, c, w):
+        self.u, self.c, self.hl, self.w, self.log = u, c, c["hl"], w, []
 
     def note(self, **kw):
         self.log.append(kw)
         print(json.dumps(kw), file=sys.stderr, flush=True)
 
-    def go(self, entry, sleep, tmo=60):
-        """Start entry from disp, sleep, then 1-byte polls of done; -> (ok, res, polls)."""
-        u, hl = self.u, self.hl
-        d0 = u.readmem(hl["done"], 1)[0]
-        u.writemem(hl["hgo"], bytes([JT[entry]]))
-        time.sleep(sleep)
-        polls, t0 = 0, time.time()
-        while True:
-            polls += 1
-            if u.readmem(hl["done"], 1)[0] != d0:
-                return True, u.readmem(hl["res"], 1)[0], polls
-            if time.time() - t0 > tmo:
-                return False, None, polls
-            time.sleep(1.0)
+    def cold(self):
+        self.w.cold(COLD, spin=self.hl["hgo"])
 
-    def script(self, ops, sleep, tmo=120):
+    def go(self, entry, tmo=60):
+        """Start entry from disp; -> (ok, res, seconds). res is read only once the bus is cold again."""
+        u, hl, w = self.u, self.hl, self.w
+        self.cold()
+        n0 = w.mark()
+        t0 = time.time()
+        u.writemem(hl["hgo"], bytes([JT[entry]]))
+        if not w.wait(lambda: w.writes(hl["done"], n0), tmo):
+            return False, None, round(time.time() - t0, 2)
+        self.cold()
+        return True, u.readmem(hl["res"], 1)[0], round(time.time() - t0, 2)
+
+    def script(self, ops, tmo=300):
         u, hl = self.u, self.hl
+        self.cold()
         u.writemem(SCR, bytes(ops) + b"\0")
         u.writemem(0xfb, bytes([SCR & 255, SCR >> 8]))
         u.writemem(ERR, bytes(256))
-        ok, res, polls = self.go("pscr", sleep, tmo)
+        ok, res, s = self.go("pscr", tmo)
+        if not ok:
+            return {"ok": ok, "res": res, "s": s, "err": []}
         ek = u.readmem(hl["ek"], 1)[0]
         err = bytes(u.readmem(ERR, ek)).decode("ascii", "replace") if ek else ""
-        r = {"ok": ok, "res": res, "polls": polls, "sts": u.readmem(hl["sts"], 1)[0],
-             "kerr": u.readmem(hl["kerr"], 1)[0], "err": [err[i:i + 2] for i in range(0, len(err), 2)]}
-        return r
+        return {"ok": ok, "res": res, "s": s, "sts": u.readmem(hl["sts"], 1)[0],
+                "kerr": u.readmem(hl["kerr"], 1)[0], "err": [err[i:i + 2] for i in range(0, len(err), 2)]}
 
     def stream(self, img, entry):
         u, hl = self.u, self.hl
+        self.cold()
         u.writemem(IMG, img)
         u.writemem(0xfb, bytes([IMG & 255, IMG >> 8]))
         u.writemem(hl["cnt"], bytes([len(img) & 255, len(img) >> 8]))
-        return self.go(entry, 3.0)
+        return self.go(entry)
 
-    def read(self, cmd, nblk, sleep=3.0):
+    def read(self, cmd, nblk):
         u, hl = self.u, self.hl
+        self.cold()
         u.writemem(hl["cmdb"], cmd)
         u.writemem(hl["nblk"], bytes([nblk]))
-        ok, res, polls = self.go("prd", sleep)
+        ok, res, polls = self.go("prd")
         n = u.readmem(hl["n"], 1)[0] if ok else 0
         recs, per = [], 0
         if n:
@@ -185,18 +194,21 @@ def main():
 
     changed, out = {}, {"boot_track": a.boot_track, "steps": []}
     u = Retry(ultimate.Ultimate.from_env(timeout=20), out)
-    gt = Gate(u, c)
+    w = debugstream.Watch(u, (hl["hgo"], hl["done"]))
+    gt = Gate(u, c, w)
     gt.log = out["steps"]
     try:
         run(a, u, c, g, hl, gt, out, changed, prg, mute, pats)
     except Exception as e:  # noqa: BLE001
         out["error"] = "%s: %s" % (type(e).__name__, e)
     finally:
+        if w.started:
+            out["stream"] = {"mode_back": w.stop(), "gaps": w.gaps, "words": w.n, "edges": w.edges}
         for item, v in changed.items():
             set_cfg(u, item, v)
         if changed:
             out["restored"] = {k: get_cfg(u, k) for k in changed}
-            u.reset()
+        u.reboot()
     print(json.dumps(out))
     sys.exit(0 if out.get("fails") == 0 and "error" not in out else 1)
 
@@ -207,8 +219,12 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         changed["Serial Bus Mode"] = cur
         set_cfg(u, "Serial Bus Mode", a.bus)
     out["config"] = {"System Mode": get_cfg(u, "System Mode"), "Serial Bus Mode": get_cfg(u, "Serial Bus Mode")}
+    u.reboot()
+    time.sleep(3.0)
+    gt.w.start()
+    gt.w.cold(COLD)
     u.run_prg(prg)
-    time.sleep(4.0)
+    gt.cold()                           # h4 spinning in disp
     if u.readmem(hl["hgo"], 1)[0] != 0 or bytes(u.readmem(hl["start"], 3)) != c["h4"][hl["start"] - 0x801:hl["start"] - 0x801 + 3]:
         raise RuntimeError("h4 not resident")
     if a.hcap:
@@ -222,7 +238,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         for i, (t, s) in enumerate(keys):
             ops += op_cmd(15, "B-P 2 0") + [2, (PAT >> 8) + i] + op_cmd(15, "U2 2 0 %d %d" % (t, s)) + [4]
     ops += op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4]
-    r = gt.script(ops, 5.0 if a.no_write else 150.0, 300)  # no DMA polls while the DOS writes (60 s once ran out)
+    gt.cold()
+    r = gt.script(ops)
     gt.note(step="script A", **{k: v for k, v in r.items() if k != "err"},
             err_not_00=[(i, e) for i, e in enumerate(r["err"]) if e != "00"], nerr=len(r["err"]))
     if not (r["ok"] and r["res"] == 0) or any(e != "00" for e in r["err"]):
@@ -233,7 +250,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         ops += op_open(14, a.mute, 15) + mw(14, 0x0300, mute) + me(14, 0x0300)
     ops += mw(15, 0x0500, c["boot"]) + me(15, 0x0500)
     tm = time.time()
-    r = gt.script(ops, 4.0)
+    r = gt.script(ops)
     gt.note(step="script B", **r)
     if not (r["ok"] and r["res"] == 0):
         raise RuntimeError("script B failed")
@@ -246,7 +263,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
     gt.note(step="pstr", ok=ok, res=res, polls=polls, bytes=len(c["imgb"]))
     if not (ok and res == 0):
         raise RuntimeError("pstr")
-    ok, res, polls = gt.go("pss", 1.0, 10)
+    ok, res, polls = gt.go("pss", 10)
     gt.note(step="session", ok=ok, res=res, polls=polls)
     if not (ok and res == 0):
         raise RuntimeError("session")
@@ -262,7 +279,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
                     cm[25] = 0
                     for v in cm[:25]:
                         cm[25] ^= v
-                ok, res, polls, recs, _ = gt.read(bytes(cm), 1, 2.0)
+                ok, res, polls, recs, _ = gt.read(bytes(cm), 1)
                 got = [r[0] for r in recs]
                 row.append("+" if ok and res == 0 and got == [s] and not bad_blocks(t, recs, pats, [s]) else
                            "-" if got == [FFSEC] else "?%s/%s" % (res, got))
@@ -283,10 +300,10 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         gt.note(step="track %d%s" % (t, " recal" if op & 0x80 else ""), ok=ok, res=res, polls=polls, n=len(recs),
                 ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
     if a.map or a.seq:
-        ok, res, polls, _, _ = gt.read(bytes(26), 0, 1.0)
+        ok, res, polls, _, _ = gt.read(bytes(26), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
         time.sleep(3.0)
-        r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4], 3.0)
+        r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
         gt.note(step="dos back", **r)
         out["fails"] = fails
         return
@@ -303,22 +320,22 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7))
     fails += not good
     gt.note(step="19 [0,7]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
-    ok, res, polls = gt.go("pex", 1.0, 10)
+    ok, res, polls = gt.go("pex", 10)
     gt.note(step="exit", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     time.sleep(2.0)
-    ok, res, polls = gt.go("pss", 1.0, 10)
+    ok, res, polls = gt.go("pss", 10)
     gt.note(step="session 2", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 25, [1, 2]), 2)
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(25, recs, pats, (1, 2))
     fails += not good
     gt.note(step="25 [1,2]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
-    ok, res, polls, _, _ = gt.read(bytes(26), 0, 1.0)
+    ok, res, polls, _, _ = gt.read(bytes(26), 0)
     gt.note(step="quit", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     time.sleep(3.0)                     # the drive back in its ROM
-    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4], 3.0)
+    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
     gt.note(step="dos back", **r)
     fails += not (r["ok"] and r["res"] == 0 and r["err"] and r["err"][0] in ("73", "00"))
     out["mute_s"] = round(time.time() - tm, 1)
@@ -338,17 +355,17 @@ def hcap(a, u, c, g, gt, out):
     """Raw header bytes per track under the DOS: the true decode next to srv4's."""
     T = g.rd_tables()
     out["hcap"] = {}
-    r = gt.script(op_open(15, 8, 15) + [4] + op_open(2, 8, 2, b"#"), 3.0)
+    r = gt.script(op_open(15, 8, 15) + [4] + op_open(2, 8, 2, b"#"))
     gt.note(step="open", **r)
     for t in [int(x) for x in a.hcap.split(",")]:
         # the code after the read: the "#" buffer may be $0300
-        r = gt.script(op_cmd(15, "U1 2 0 %d 0" % t) + [4] + mw(15, 0x0300, c["hcap"]) + me(15, 0x0300), 3.0)
+        r = gt.script(op_cmd(15, "U1 2 0 %d 0" % t) + [4] + mw(15, 0x0300, c["hcap"]) + me(15, 0x0300))
         time.sleep(1.0)
         ops = []
         for k in range(4):
             ad = 0x0400 + 128 * k
             ops += op_cmd(15, b"M-R" + bytes([ad & 255, ad >> 8, 128])) + [7, 15, 128, 0x36 + k]
-        r2 = gt.script(ops, 3.0, 20)
+        r2 = gt.script(ops, 20)
         raw = b"".join(bytes(u.readmem(0x3600 + 256 * k, 128)) for k in range(4))
         hdrs = []
         for i in range(0, 512, 8):
@@ -362,7 +379,7 @@ def hcap(a, u, c, g, gt, out):
         out["hcap"][t] = hdrs
         gt.note(step="hcap %d" % t, u1=r["err"], mr=r2["ok"], nhdr=len(hdrs),
                 bad=sorted({h["true"][0] for h in hdrs if not h["ok"]}), good=sorted({h["true"][0] for h in hdrs if h["ok"]}))
-    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4], 3.0)
+    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
     gt.note(step="dos back", **r)
     out["fails"] = 0
 
