@@ -715,6 +715,233 @@ class SilMix(Sil):
     DRIVES = ((10, "sil81.s", "1581"), (9, "sil.s", "1541"))
 
 
+class Srv4(unittest.TestCase):
+    """srv4.s, the resident server (fast2.md path step 4), booted the way the module will boot it: boot.s
+    in the drive's "#" buffer (poked here: the M-W, M-E is the module's), the image streamed on CLK (gen_rd
+    built with BOOT, run in place; then srv4's chunks, the table holes included, and its init), a session
+    started, then READ commands over the ATN link (h4.s, the host): every sector of a track per zone
+    (track 1 with a recalibration first), a set with a sector the track lacks (its blocks, then the $FF
+    record), a bad command checksum (the $FF record at once), the exit signal and a new session, QUIT
+    (the drive back in its ROM). Screen on, every block compared with the image."""
+    TRACKS = (19, 25, 31, 1, 19)
+    BOOT_T = 18                         # the DOS reads here first: $22 even, ph1's even branch
+
+    @staticmethod
+    def dos_read(lab, t):
+        """Drive 8's DOS reads track t sector 0 (job 0, buffer $0300): the head and $22 on t."""
+        lab.poke(0x0006, bytes([t, 0]))
+        lab.poke(0x0000, b"\x80")
+        for _ in range(10):
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.enter()
+            if lab.peek(0, 0)[0] < 0x80:
+                break
+        z, v = lab.peek(0, 0)[0], lab.peek(0x1c00, 0x1c00)[0]
+        t22 = lab.peek(0x22, 0x22)[0]
+        print("DOS read of track %d: job %02x, $22 %d, phase %d" % (t, z, t22, v & 3), file=sys.stderr)
+        return z, t22
+
+    def build(self):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        from test_gcr_drive import build_org
+        c = {"gen_tabs": gen_tabs}
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
+            c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
+            grd, grs, _ = build_org(os.path.join(LAB, "gen_rd.s"), tmp, ("BOOT",))
+            srv, _, sl = build_org(os.path.join(LAB, "srv4.s"), tmp)
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp)
+        c["srvl"] = sl
+        jobs, hblk = gen_tabs.rd_gen()
+        # srv4's chunks in source order: zero page, page 2, the holes, hi, init
+        names = [("zstart", "zend"), ("next", "end")] + [("k%d" % i, "k%de" % i) for i in range(8)] + \
+            [("hi", "hiend"), ("ini", "iniend")]
+        chunks, off = [], 0
+        for a, b in names:
+            n = sl[b] - sl[a]
+            chunks.append((sl[a], srv[off:off + n]))
+            off += n
+        self.assertEqual(off, len(srv))
+        print("srv4: %d bytes; %s" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks)),
+              file=sys.stderr)
+        c["imga"] = self.records([(grs, grd), (gen_tabs.RD_GEN_JOBS, jobs), (gen_tabs.RD_GEN_H, hblk)], grs)
+        c["imgb"] = self.records(chunks, sl["start"])
+        return c
+
+    @staticmethod
+    def records(chunks, jsr):
+        out = bytearray()
+        for a, d in chunks:
+            for i in range(0, len(d), 255):
+                p = d[i:i + 255]
+                out += bytes([(a + i) >> 8, (a + i) & 255, len(p)]) + p
+        return bytes(out + bytes([jsr >> 8, jsr & 255, 0]))
+
+    def h4(self, lab, c, entry, secs=30):
+        hl = c["hl"]
+        ok = Sil.run_c64(self, lab, hl[entry], hl["done"], secs)
+        res = lab.peek(hl["res"], hl["res"], "c")[0]
+        return ok, res
+
+    def stream(self, lab, c, img, entry):
+        hl, IMG = c["hl"], 0x4000
+        lab.mon("device c:")
+        lab.poke(IMG, img, "c")
+        lab.poke(0xfb, bytes([IMG & 255, IMG >> 8]), "c")
+        lab.poke(hl["cnt"], bytes([len(img) & 255, len(img) >> 8]), "c")
+        ok, res = self.h4(lab, c, entry, 60)
+        print("%s: %d bytes, %s res %d" % (entry, len(img), "done" if ok else "STUCK", res), file=sys.stderr)
+        self.assertTrue(ok and res == 0, "%s failed (res %d)" % (entry, res))
+
+    def session(self, lab, c, tries=1):
+        for i in range(tries):
+            ok, res = self.h4(lab, c, "pss", 5)
+            if ok and res == 0:
+                print("session started (try %d)" % (i + 1), file=sys.stderr)
+                return
+        self.fail("no session (res %d)" % res)
+
+    @staticmethod
+    def cmd(g, op, t, want, bad=False):
+        dens = 0x60 if t < 18 else 0x40 if t < 25 else 0x20 if t < 31 else 0
+        b = [op | (dens if op else 0), t, g.rd_perm(t), len(want)] + [g.rd_perm(s) for s in want]
+        b += [0] * (25 - len(b))
+        x = 0
+        for v in b:
+            x ^= v
+        return bytes(b + [x ^ (0x55 if bad else 0)])
+
+    def read(self, lab, c, cmd, nblk, secs=40):
+        """One command; returns (ok, res, [(sector, ck, block)], per ms a block)."""
+        hl = c["hl"]
+        lab.mon("device c:")
+        lab.poke(hl["cmdb"], cmd, "c")
+        lab.poke(hl["nblk"], bytes([nblk]), "c")
+        ok, res = self.h4(lab, c, "prd", secs)
+        n = lab.peek(hl["n"], hl["n"], "c")[0]
+        recs = []
+        if n:
+            rec = lab.peek(0x1800, 0x1800 + 4 * n - 1, "c")
+            got = lab.peek(0x2000, 0x2000 + 256 * n - 1, "c")
+            ends = []
+            for k in range(n):
+                s_, ck, ahi, blo = rec[4 * k:4 * k + 4]
+                recs.append((s_, ck, got[256 * k:256 * k + 256]))
+                ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
+            per = (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
+        else:
+            per = 0
+        if os.environ.get("SRV4DBG") or any(r[0] == FFSEC for r in recs):
+            lab.mon("device 8:")
+            print("drive zp %s cmd %s via2 %s" % (lab.peek(0, 8).hex(), lab.peek(0xe0, 0xf9).hex(),
+                  lab.peek(0x1c00, 0x1c00).hex()), "sent", cmd.hex(), file=sys.stderr)
+            lab.mon("device c:")
+        if not (ok and res == 0):
+            lab.mon("device 8:")
+            print("STUCK: n %d res %d; drive" % (n, res), lab.mon("r"), lab.peek(0, 0x0f).hex(), file=sys.stderr)
+            lab.mon("device c:")
+        return ok, res, recs, per
+
+    def blocks_ok(self, t, recs, orig, want):
+        bad = []
+        for s_, ck, blk in recs:
+            off = d64_offset(t, s_) if s_ < gcr.sectors(t) else 0
+            x = 0
+            for b in blk:
+                x ^= b
+            if s_ not in want or blk != orig[off:off + 256] or ck != x:
+                bad.append((s_, blk == orig[off:off + 256], ck == x))
+                if len(bad) == 1:
+                    print("first bad: sector %d ck %02x (xor %02x)\n got %s\nwant %s" % (
+                        s_, ck, x, blk.hex(), orig[off:off + 256].hex()), file=sys.stderr)
+        return bad
+
+    def pc8(self, lab):
+        return Sil.pc_of(self, lab, 8)
+
+    def test_boot_and_read(self):
+        c = self.build()
+        g, hl = c["gen_tabs"], c["hl"]
+        lab = Lab("srv4")
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        try:
+            lab.mon("device 8:")
+            z, t22 = self.dos_read(lab, self.BOOT_T)
+            self.assertEqual((z, t22), (1, self.BOOT_T), "the DOS's read before boot")
+            lab.poke(0x0500, c["boot"])
+            lab.mon("r pc=0500")
+            lab.mon("device c:")
+            lab.poke(c["horg"], c["h4"], "c")
+            self.stream(lab, c, c["imga"], "pboot")
+            for _ in range(2):                  # gen_rd: about 25 ms
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            self.stream(lab, c, c["imgb"], "pstr")
+            self.session(lab, c)
+            for i, t in enumerate(self.TRACKS):
+                ns = gcr.sectors(t)
+                op = 0x9f if t == 1 else 0x1f
+                ok, res, recs, per = self.read(lab, c, self.cmd(g, op, t, range(ns)), ns)
+                print("track %2d%s: %d blocks, %.1f ms a block, order %s" % (
+                    t, " (recal)" if op & 0x80 else "", len(recs), per, [r[0] for r in recs]), file=sys.stderr)
+                self.assertTrue(ok and res == 0, "track %d: stuck (res %d)" % (t, res))
+                self.assertEqual(self.blocks_ok(t, recs, orig, range(ns)), [], "track %d: bad blocks" % t)
+                self.assertEqual(sorted(r[0] for r in recs), list(range(ns)))
+            t = 31
+            ns = gcr.sectors(t)
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, [3, 20, 5]), 3)
+            print("track 31, sectors 3, 20, 5: %s" % [r[0] for r in recs], file=sys.stderr)
+            self.assertTrue(ok and res == 0)
+            self.assertEqual(sorted(r[0] for r in recs[:2]), [3, 5])
+            self.assertEqual(self.blocks_ok(t, recs[:2], orig, (3, 5)), [])
+            self.assertEqual([r[0] for r in recs[2:]], [FFSEC])
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, range(ns), bad=True), ns)
+            print("bad checksum: %s" % [r[0] for r in recs], file=sys.stderr)
+            self.assertTrue(ok and res == 0)
+            self.assertEqual([r[0] for r in recs], [FFSEC])
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
+            self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
+                            "a read after the bad command")
+            ok, res = self.h4(lab, c, "pex")
+            self.assertTrue(ok and res == 0)
+            for _ in range(2):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            pc = self.pc8(lab)
+            sl = c["srvl"]
+            print("after the exit signal: drive pc $%04x (out $%04x..$%04x)" % (pc, sl["out"], sl["idle"]),
+                  file=sys.stderr)
+            self.assertTrue(sl["out"] <= pc < sl["idle"], "the exit signal did not end the session")
+            self.session(lab, c)
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 25, [1, 2]), 2)
+            self.assertTrue(ok and res == 0 and self.blocks_ok(25, recs, orig, (1, 2)) == [] and len(recs) == 2,
+                            "a read in the new session")
+            ok, res, _, _ = self.read(lab, c, bytes(26), 0)
+            self.assertTrue(ok and res == 0)
+            for _ in range(3):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            pc = self.pc8(lab)
+            print("after QUIT: drive pc $%04x" % pc, file=sys.stderr)
+            self.assertGreaterEqual(pc, 0xc000, "QUIT: the drive is not back in its ROM")
+        finally:
+            lab.close()
+
+
+FFSEC = 103     # rd_unperm($FF): the $FF record's sector as the host decodes it
+
+
+class Srv4Odd(Srv4):
+    """Srv4 booted after the DOS read an odd track: ph1's other branch."""
+    BOOT_T = 17
+
+
 def blank_d81(name=b"LAB9", ident=b"L9"):
     """A freshly formatted D81: header at 40/0, BAM at 40/1 and 40/2, an empty directory at 40/3."""
     img = bytearray(3200 * 256)

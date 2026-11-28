@@ -410,6 +410,50 @@ So detection must measure the machine, never read a setting. On the C64U line co
 
 **Not tested.** A real C64 as host, the silencer on hardware, a stock-ROM 1541, other 1541s, a longer bus or a third drive (DATA's rise), the FNX-1591 as the active drive, the host-gap sweep inside the real protocol (`rxs3.s`, chained lateness), PAL-N and the old NTSC VIC.
 
+## Path step 4 measured: the resident server under VICE (2026-11-27)
+
+Items 0, 2 and 3 of the list below, in the lab: a bootstrap, and a server that owns the drive until QUIT. `experiments/gcr`: `boot.s`, `srv4.s`, `h4.s` (the lab host), test `Srv4`.
+
+**Boot.** `boot.s` (118 bytes) goes into the `#` buffer at `$0500` by `M-W` and runs by `M-E`. It takes the drive (`SEI`, stack pointer `$FF`), moves its 102-byte body to `$0180` (above `gen_rd`'s room) and saves the DOS's track (`$22`) at `$FD`. Then it receives records clocked on CLK with the bit on DATA, one bit an edge, about 120 cycles a bit. It never uses ATN, because the other drives are still in their DOS. A record is hi, lo, n and n bytes; n = 0 means `JSR hi:lo`. Two images go over: first `gen_rd` with its jobs, JSR'd to build `rd`'s tables, then `srv4` with a JSR into its init.
+
+**Server.** `srv4` is 780 bytes, with no byte of the DOS used after boot:
+
+| Where | Bytes | What |
+|---|---|---|
+| zero page `$09` | 208 | the send and the command receive; ph1 at `$D9`, the command at `$E0`-`$F9` |
+| page 2 | 248 | the reader (header match, `rd`'s loop) |
+| `rd`'s table holes (k0..k7) | 169 | the timeouts, seek, density, recal; one `.assert` a hole |
+| `$078F` | 102 | the states (out, session start, idle, exit) |
+| `$0100` | 53 | init, run once in `gen_rd`'s dead page |
+
+- **The protocol is as in the `srv4.s` header.** A session start is CLK alone after a quiet bus, then a DATA handshake. It is meant to leave other devices alone, but this run has one drive: nothing here shows it next to a second device. A command is 26 bytes on the ATN link with an XOR check and nothing more: the fields are not range-checked (`nwant` 0 sends nothing and the host times out; over 21 overruns `want` into srv4's own zero-page code; track 0 steps past the stop), and an all-zero frame passes as QUIT. The host is ours and builds them right; the module needs a range check and a non-zero XOR seed. READ sends the wanted sectors in arrival order. One `$FF` record (sector 103 to the host) means a command failing the XOR, no wanted header within 199 syncs, or no sync for about 0.7 s (the last is not exercised by the test). CLK and DATA held for about 35 ms leave the session. QUIT jumps through the DOS's reset vector.
+- **The send is a single loop of PLAs.** Pass 1 sends the sector and d254..d0, pass 2 d255 and the checksum; `TSX` tells the passes apart. `Srv3`'s two `JSR`s for the tail are gone: the drive's preparation into the checksum drops from 20 to 13, the host's gap from 30 to 24. The longest step in a block is now into d255 (the drive's 28, the host's 40).
+
+**The stepper phase (found here).** Recalibrating means 82 half-steps out from 42 against the stop. From an odd track that leaves the stepper's phase 2 half-steps off track 1's. The head sits at the stop either way, but the next seek lands a track off: track 25 got the `$FF` record. Init now derives track 1's phase (`ph1`) from the DOS's track and the phase in `VIA2`. After every recal the server forces `ph1` and settles. If the DOS never read (`$22` is 0), `ph1` is a guess. The host must have the DOS read a block before booting `srv4`, which costs it nothing.
+
+**Results.** VICE, PAL, screen on, on f44746b (160 s; a second run on 667f941 within noise) and on 7530da1 booted after the DOS read track 18 (`Srv4`) and track 17 (`Srv4Odd`), both branches of `ph1` (326 s). The session starts on the first try in every run. Every block is byte-exact with the checksum right. The run covers a recal, the missing-sector and bad-check `$FF` paths, exit and a new session, and QUIT back to the DOS (PC in ROM).
+
+| track (sectors) | `Srv4`, ms a block / revolutions | `Srv3`, screen on |
+|---|---|---|
+| 1 (21), after a recal | 38.1 to 38.2 / 4.00 to 4.01 | 38.6 / 4.00 |
+| 19 (19) | 42.0 to 43.9 / 3.99 to 4.17 | 43.3 / 4.06 |
+| 25 (18) | **45.1 to 45.8 / 4.06 to 4.12** | 34.6 / 3.13 |
+| 31 (17) | 35.2 to 35.3 / 2.99 to 3.00 | 35.2 / 2.99 |
+
+- **Track 25 loses a revolution.** `h4`'s receive loop is 84 cycles a byte, against `rxs3`'s 77.5. Zone 2 was within about 1 ms of the interleave step (see "Why not 3 revolutions everywhere"), and the extra 1.7 ms of send tips it over.
+- **The fix is likely on the host.** `h4` is lab code, built for checking the server, not for speed. The module's receive loop gets the levers listed under `Srv3` (wire-order bytes, fixed flip registers), aiming for 70 cycles a byte or less. That it is not a server limit stays a hypothesis until a faster host shows track 25 at 3 revolutions.
+
+**Known limits.** Each must be closed or accepted before the module:
+- One v2 drive per bus. The session start addresses no device.
+- The header's checksum is not compared. Only the track and sector are matched. This must be fixed before prod.
+- A host lost at any point in a session (a crash, a reset, the Ultimate's menu) leaves the drive in it. In a record it waits on a flip with no timeout. In `idle` the next ordinary ATN traffic to another device is taken as command flips: after about 53 ATN pulses the XOR fails (255 times in 256), the `$FF` record waits on ATN, and from then on every ATN assert has srv4 drive CLK and DATA with junk, corrupting the bus for every device until the drive is reset. The module needs a watchdog (or an idle-session timeout back to `out`) before prod.
+- The boot's JSR has no handshake. The host waits about 2 s for `gen_rd` before it streams `srv4`.
+- From the `M-E` until `srv4` reaches `out`, the drive acknowledges no ATN properly: `boot.s` keeps ATNA clear with the DOS masked, so any ATN (the host's own `CLOSE` of the command channel, traffic to another drive) has the hardware hold DATA, and the KERNAL's CLK edges would be taken as image bits. The module contract: no ATN on the bus from the `M-E` to the session start. The test pokes `boot.s` and sets the PC, so this window is not covered.
+- `ph1` is a guess when the DOS has not read (above).
+- Errors (item 4), write (item 5) and the CLK/DATA fallback are not built.
+
+**Not run:** hardware (the next gate, under the lock), `Srv3`/`Sil` regression on this tip (no shared file changed but `test_gcr_write.py`), `make test-host` (no kernel change), NTSC.
+
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 
 Once v2 is a module, run three configurations end to end, same workloads, VICE and hardware: `fast` v1, "JiffyDOS everywhere" (`JIFFY=1`, JiffyDOS ROMs in the C64 and drives), and `fast` v2. Each run states the pool size, the ms a block for sequential read and for write, and the caveats. The questions it answers:
@@ -419,10 +463,10 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 
 ## What has to be built, in order
 
-0. **Bootstrap.** Every lab piece is poked and started by the debugger. Under a live DOS its stack is in page 1 (`$0100` up from the DOS's stack pointer) and its buffer pointers in zero page, so `gen.s`, `gen_rd.s` and the jobs cannot be written there by `M-W`. A short loader in a DOS buffer (`M-W`, `M-E`) takes the drive (`SEI`, its own stack pointer), then receives the rest on the fast protocol. Hater finding on `gen_rd` (2026-11-26).
+0. **Bootstrap** (lab; done under VICE, path step 4). Every lab piece is poked and started by the debugger. Under a live DOS its stack is in page 1 (`$0100` up from the DOS's stack pointer) and its buffer pointers in zero page, so `gen.s`, `gen_rd.s` and the jobs cannot be written there by `M-W`. A short loader in a DOS buffer (`M-W`, `M-E`) takes the drive (`SEI`, its own stack pointer), then receives the rest on the fast protocol. Hater finding on `gen_rd` (2026-11-26).
 1. **Sender with the permutation folded in** (lab; done, measured above). `rd` then the send of the stack page in v1's protocol, to a host receive loop in the lab. Measure T, with the screen on.
 2. **Server loop** (lab; done for one track, measured above: no command loop, seek or header map yet). Command, seek, header map of the track (one revolution, or learnt from reads), read a set, send in arrival order. Measure ms a block across a track, per zone.
-3. **Timeouts.** A sync or revolution count everywhere `rd` and the server wait. The lab code has none; a resident server without them hangs the drive on a missing sector.
+3. **Timeouts** (lab; done in `srv4` but for a host gone mid-record, path step 4). A sync or revolution count everywhere `rd` and the server wait. The lab code has none; a resident server without them hangs the drive on a missing sector.
 4. **Errors.** `rd` does not see invalid GCR (`fast-io.md` 18.20). The host compares the checksum. On a mismatch it retries and then falls back to a DOS read, which means resetting the drive to the DOS: costly, rare, and it must be safe.
 5. **Write mode.** Switch, `wr2` per sector, verify by reading back (a mode switch again, or a raw compare against the written GCR, which `rd`'s tables cannot do; open).
 6. **Integration as a module** (`fast` v2 or a new name). This includes what the kernel must stop assuming about the drive (DOS channels, the `#` buffer, the status channel) while the server owns it.

@@ -185,11 +185,28 @@ def rd_layout(base=RD_BASE):
     return {base + a: v for a, v in mem.items()}, at
 
 
+def rd_holes(minlen=8):
+    """Runs of at least minlen bytes inside the packed tables that no entry uses, largest first (ties
+    by address): [(address, length)]. A decode of an invalid GCR byte may read them; anything there is
+    as good as the zeros the drive powered up with (the checksum catches the block)."""
+    mem, _ = rd_layout()
+    runs, s = [], None
+    for a in range(min(mem), max(mem) + 2):
+        if a not in mem and a <= max(mem):
+            s = a if s is None else s
+        elif s is not None:
+            runs.append((s, a - s))
+            s = None
+    return sorted((r for r in runs if r[1] >= minlen), key=lambda r: (-r[1], r[0]))
+
+
 def write_rd(path):
     _, at = rd_layout()
     with open(path, "w") as f:
         for k in range(8):
             f.write("T%d = $%04x\n" % (k, at[k]))
+        for i, (a, n) in enumerate(rd_holes()):
+            f.write("HOLE%d = $%04x\nHOLE%dE = $%04x\n" % (i, a, i, a + n))
 
 
 # --- gen_rd.s: rd's tables built on the drive ---------------------------------------------------

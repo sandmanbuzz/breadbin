@@ -82,8 +82,15 @@ vv:     adc #0
         dec cnt
         bne pair
         beq tbl
+.ifdef BOOT
+fin:    rts                     ; JSR'd by boot.s
+.else
 fin:    inc gdone               ; for the lab
         jmp *
+.endif
 gdone:  .byte 0
 end:
 .assert end - start <= 256, error, "gen_rd must fit the stack page"
+.ifdef BOOT
+.assert end <= $0180, error, "gen_rd: runs into boot.s's body (BODY)"
+.endif
