@@ -21,7 +21,7 @@ import ultimate  # noqa: E402
 import debugstream  # noqa: E402
 import gcr  # noqa: E402
 from margin import get_cfg, set_cfg  # noqa: E402
-from test_gcr_write import Srv4, FFSEC  # noqa: E402
+from test_gcr_write import Srv4, FFSEC, Seeker  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
@@ -187,6 +187,7 @@ def main():
     ap.add_argument("--dev", type=int, default=8, help="the drive's bus number (Ultimate drive A: 9)")
     ap.add_argument("--mount-a", action="store_true", help="mount a fresh image on the Ultimate's drive A first (random data on every track, unlinked; removed after): the reference run; with --bus 'C64U <-> Internal' --dev 9")
     ap.add_argument("--dos", default="", help="only these DOS commands (comma separated), the error channel read before the first and after each: the drive's state")
+    ap.add_argument("--raw", action="store_true", help="--seq: the drive's own count, no Seeker (T@H probes need it)")
     ap.add_argument("--dosread", action="store_true", help="only the slow path: the DOS reads sectors 0 and n-1 of every track (errors), then 1/0 against the pattern")
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
@@ -347,20 +348,44 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         tracks = ()
     else:
         tracks = (a.seq or "19,25,31,1r,19").split(",")
+    pl = [0.0]
+
+    def rd(cm, n):
+        ok, res, polls, recs, per = gt.read(cm, n)
+        pl[0] = polls
+        return ok, res, recs, per
+    sk = Seeker(g, rd)
+    learnt = set()
     for t in tracks:
         t, _, h = t.partition("@")          # T@H: seek T, take H's headers (and density): where the head is
         t, rc = int(t.rstrip("r")), t.endswith("r")
-        h = int(h) if h else t
-        ns = gcr.sectors(h)
+        ns = gcr.sectors(int(h) if h else t)
         op = 0x9f if rc else 0x1f
-        cm = bytearray(Srv4.cmd(g, op, h, range(ns)))
-        cm[25] ^= cm[1] ^ t
-        cm[1] = t
-        ok, res, polls, recs, per = gt.read(bytes(cm), ns)
+        if h and not a.raw:                 # raw by nature: the drive's count, not the Seeker's
+            raise SystemExit("T@H needs --raw")
+        if a.raw:
+            h = int(h) if h else t
+            cm = bytearray(Srv4.cmd(g, op, h, range(ns)))
+            cm[25] ^= cm[1] ^ t
+            cm[1] = t
+            ok, res, polls, recs, per = gt.read(bytes(cm), ns)
+            ncmd = 1
+        else:
+            h, n0 = t, len(sk.log)
+            ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)
+            polls, per = pl[0], 0
+            out.setdefault("seeker", []).append(sk.log[n0:])
+        for s_, ck, blk in recs:             # a track nobody patterned: its first clean read is the reference
+            x = 0
+            for b in blk:
+                x ^= b
+            if s_ < ns and x == ck and (h, s_) not in known:
+                known[(h, s_)] = blk
+                learnt.add((h, s_))
         bad = bad_blocks(h, recs, known, range(ns))
         good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
         fails += not good
-        gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, n=len(recs),
+        gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
                 ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
     if a.map or a.seq:
         ok, res, polls, _, _ = gt.read(bytes(26), 0)

@@ -225,8 +225,9 @@ h4:     bvc h4
         lda T6,x
         sec
         adc T7,y                ; rd_perm(track)
+        sta ck                  ; the $FF record's checksum: the last header's track (the host unperms it)
         cmp trkp
-        bne find
+        bne tmo                 ; another track: the host learns where the head is, at once
         lda o2
         and #$0f
         tax
@@ -307,7 +308,7 @@ rd2:    ldy trk
         and #$9f
         eor op
         sta VIA2
-        jmp next
+        jmp ck0
 k2e:
 .assert k2e <= HOLE2E, error, "srv4: k2"
 
@@ -371,6 +372,9 @@ al:     ldx ph1                 ; between tracks), so a half-step out first, the
         jsr ap
         lda ph1
         jmp ap
+ck0:    lda trkp                ; no header yet: the $FF record says the wanted track
+        sta ck
+        jmp next
 k7e:
 .assert k7e <= HOLE7E, error, "srv4: k7"
 

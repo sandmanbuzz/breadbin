@@ -900,6 +900,7 @@ class Srv4(unittest.TestCase):
             self.assertEqual(sorted(r[0] for r in recs[:2]), [3, 5])
             self.assertEqual(self.blocks_ok(t, recs[:2], orig, (3, 5)), [])
             self.assertEqual([r[0] for r in recs[2:]], [FFSEC])
+            self.assertEqual(recs[2][1], t, "the $FF record of a set with a missing sector: the track it is on")
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, range(ns), bad=True), ns)
             print("bad checksum: %s" % [r[0] for r in recs], file=sys.stderr)
             self.assertTrue(ok and res == 0)
@@ -907,6 +908,26 @@ class Srv4(unittest.TestCase):
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
                             "a read after the bad command")
+            cm = bytearray(self.cmd(g, 0x1f, 20, range(19)))     # seek 19 (the head's there), want 20's headers
+            cm[25] ^= cm[1] ^ 19
+            cm[1] = 19
+            t0 = time.time()
+            ok, res, recs, _ = self.read(lab, c, bytes(cm), 19)
+            print("another track's headers: %s in %.1f s" % ([r[:2] for r in recs], time.time() - t0), file=sys.stderr)
+            self.assertTrue(ok and res == 0)
+            self.assertEqual([r[:2] for r in recs], [(FFSEC, 19)], "the $FF record names the track the head is on")
+            sk = Seeker(g, lambda cm, n: self.read(lab, c, cm, n))
+            sk.off = -2                         # the host's count two tracks out: it sends 27 for 25
+            ok, res, recs, n = sk.get(25, range(17))
+            print("seeker, off -2: %d commands, log %s, off %d" % (n, sk.log, sk.off), file=sys.stderr)
+            self.assertTrue(ok and res == 0 and n == 2 and sk.off == 0)
+            self.assertEqual(self.blocks_ok(25, recs, orig, range(17)), [])
+            self.assertEqual(sorted(r[0] for r in recs), list(range(17)))
+            ok, res, recs, n = sk.get(1, range(21), recal=True)
+            print("seeker, recal for 1: %d commands, log %s" % (n, sk.log[-2:]), file=sys.stderr)
+            self.assertTrue(ok and res == 0 and n == 2 and sk.off == 0)
+            self.assertEqual(self.blocks_ok(1, recs, orig, range(21)), [])
+            self.assertEqual(sorted(r[0] for r in recs), list(range(21)))
             ok, res = self.h4(lab, c, "pex")
             self.assertTrue(ok and res == 0)
             for _ in range(2):
@@ -936,6 +957,56 @@ class Srv4(unittest.TestCase):
 
 
 FFSEC = 103     # rd_unperm($FF): the $FF record's sector as the host decodes it
+
+
+class Seeker:
+    """The host's half of srv4's head position. The drive steps by its own count (cur) and never learns
+    the truth; its $FF record's checksum is the track of the last header it saw (the wanted track when it
+    saw none, or only the wanted track's). The host keeps off = physical - the drive's count and sends
+    t - off. A recalibration aims at a track at least SAFE: the stop is not track 1 on every 1541 (the
+    physical one here lets the head two tracks lower, where the media can carry stale headers that say
+    1 and 2), so near the stop no header can be trusted; it reads sector 0 there to learn off.
+    read(cmd, nblk) -> (ok, res, recs, per); get -> (ok, res, recs, commands)."""
+    SAFE = 9
+    TRIES = 3
+
+    def __init__(self, g, read):
+        self.g, self.read, self.off, self.log = g, read, 0, []
+
+    def one(self, op, t, want):
+        cm = bytearray(Srv4.cmd(self.g, op, t, want))
+        b = (t - self.off) & 255
+        cm[25] ^= cm[1] ^ b
+        cm[1] = b
+        ok, res, recs, per = self.read(bytes(cm), len(want))
+        ff = [r for r in recs if r[0] == FFSEC]
+        a = ff[0][1] if ff else t
+        self.log.append((t, b, a, len(recs) - len(ff)))
+        if ok and res == 0 and a != t and 1 <= a <= 42:
+            self.off += a - t
+        return ok, res, recs, per, a
+
+    def get(self, t, want, recal=False):
+        n = 0
+        if recal:
+            t0 = max(t, self.SAFE)
+            self.off = 0
+            ok, res, recs, _, a = self.one(0x9f, t0, [0])
+            n += 1
+            if not (ok and res == 0):
+                return ok, res, [], n
+        want, got = list(want), []
+        for _ in range(self.TRIES):
+            ok, res, recs, per, a = self.one(0x1f, t, want)
+            n += 1
+            if not (ok and res == 0):
+                return ok, res, got + recs, n
+            blk = [r for r in recs if r[0] != FFSEC]
+            got += blk
+            want = [s for s in want if s not in {r[0] for r in blk}]
+            if not want or a == t:
+                return ok, res, got + [r for r in recs if r[0] == FFSEC], n
+        return ok, res, got + [(FFSEC, a, bytes(256))], n
 
 
 class Srv4Odd(Srv4):
