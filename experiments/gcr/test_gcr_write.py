@@ -999,9 +999,12 @@ class Seeker:
     (half-track) reads one of them or nothing: either is a plain answer.
     A block counts only with its data checksum and its header checksum (s ^ t ^ the disk ID: srv4's
     259th byte) right; a rejected one stays wanted.
-    read(cmd, nblk) -> (ok, res, recs, per); get -> (ok, res, blocks, commands)."""
+    A command failing the drive's XOR also reads 0: a link fault costs a recalibration, nothing worse.
+    read(cmd, nblk) -> (ok, res, recs, per); get -> (ok, res, blocks, commands): ok only when the track's
+    answer is complete (every wanted block, or the head on t with every header seen: the rest are not
+    there); a give-up (MAXCMD commands, no header twice) is ok False with res 0 and the good blocks so far."""
     SAFE = 9
-    MAXCMD = 6
+    MAXCMD = 8
 
     def __init__(self, g, read, ident):
         self.g, self.read, self.idx = g, read, ident[0] ^ ident[1]
@@ -1042,6 +1045,7 @@ class Seeker:
     def get(self, t, want, recal=False):
         want, got, n, blank, need, pin = list(want), [], 0, 0, recal, False
         while want and n < self.MAXCMD:
+            blk = []
             if need or not 1 <= t - self.off <= 42:
                 self.off, self.cand, need, pin = 0, None, False, True
                 ok, _, _, a = self.one(0x9f, self.SAFE, [0])
@@ -1052,6 +1056,8 @@ class Seeker:
             n += 1
             if not ok:
                 return False, self.res, got, n
+            got += blk
+            want = [s for s in want if s not in {r[0] for r in blk}]
             if a == 0:
                 blank += 1
                 need = blank == 1           # no header: recalibrate once, then give up
@@ -1062,11 +1068,9 @@ class Seeker:
                 self.learn(self.SAFE, a)
                 pin = self.cand is not None
                 continue
-            got += blk
-            want = [s for s in want if s not in {r[0] for r in blk}]
             if self.learn(t, a) and not rej:
-                break                       # on t, every header seen, the rest are not on the track
-        return True, 0, got, n
+                return True, 0, got, n      # on t, every header seen, the rest are not on the track
+        return not want, 0, got, n
 
 
 class FakeSrv4:
@@ -1147,7 +1151,7 @@ class SeekerUnit(unittest.TestCase):
         d2 = FakeSrv4(self.g, headers=lambda p: None)
         k2 = self.sk(d2)
         ok, res, got, n = k2.get(19, range(19))
-        self.assertEqual((got, n), ([], 2), "no header twice (the recal too): give up, no blocks")
+        self.assertEqual((ok, got, n), (False, [], 2), "no header twice (the recal too): give up, no blocks")
 
     def test_count_out_of_range_recalibrates(self):
         d = FakeSrv4(self.g)
@@ -1165,7 +1169,33 @@ class SeekerUnit(unittest.TestCase):
         self.assertEqual(k.log[0][3:], (17, 2))
         k = self.sk(FakeSrv4(self.g), ident=b"XX")
         ok, res, got, n = k.get(19, range(19))
-        self.assertEqual((got, n), ([], Seeker.MAXCMD), "a wrong ID: no block passes")
+        self.assertEqual((ok, got, n), (False, [], Seeker.MAXCMD), "a wrong ID: no block passes")
+
+    def test_blocks_before_a_blank_kept(self):
+        # blocks arrive, then the $FF record says no header (a dropout mid-track): the blocks stay got
+        d = FakeSrv4(self.g)
+        r0 = d.read
+        def rd(cm, nblk):
+            ok, res, out, per = r0(cm, nblk)
+            if d.n == 1:
+                out = out[:5] + [(FFSEC, 0, bytes(256), 0)]
+            return ok, res, out, per
+        k = Seeker(self.g, rd, b"L9")
+        ok, res, got, n = k.get(19, range(19))
+        self.assertTrue(ok)
+        self.assertEqual(sorted(r[0] for r in got), list(range(19)))
+        self.assertEqual([e[1] for e in k.log], [19, 9, 19])
+        self.assertEqual(k.log[2][3], 14, "only the 14 missing asked again")
+
+    def test_misread_while_pinned(self):
+        # the physical stop; one misread header track while pinned at SAFE: the two-agreeing rule holds
+        d = FakeSrv4(self.g, stop=-1, headers=lambda p: {-1: 1, 0: 2}.get(p, p if 1 <= p <= 35 else None))
+        d.misread[1] = 12
+        k = self.sk(d)
+        ok, res, got, n = k.get(1, range(21), recal=True)
+        self.assertTrue(ok)
+        self.assertEqual(k.off, -2)
+        self.assertTrue(all(r[2][0] == 1 for r in got), "blocks from the real track 1")
 
     def test_missing_sector_ends(self):
         k = self.sk(FakeSrv4(self.g))

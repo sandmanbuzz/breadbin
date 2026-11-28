@@ -291,7 +291,10 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             u.writemem(PAT + 256 * i, pats[(t, s)])
         for i, (t, s) in enumerate(keys):
             ops += op_cmd(15, "B-P 2 0") + [2, (PAT >> 8) + i] + op_cmd(15, "U2 2 0 %d %d" % (t, s)) + [4]
-    ops += op_cmd(15, "U1 2 0 18 0") + [3, SCRATCH - 1] + [4]     # the BAM: the disk ID for the header checksums
+    ops += op_cmd(15, "U1 2 0 18 0") + [3, SCRATCH - 1] + [4]     # the BAM's ID, noted only
+    # the header checksums take the ID the headers carry, which the DOS compares (error 29): $12/$13 the ID
+    # it learnt at init, $16/$17 the last header it read (18's): a disk whose BAM text says otherwise reads
+    ops += op_cmd(15, b"M-R\x12\x00\x06") + [7, 15, 6, SCRATCH - 2]
     ops += op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4]
     gt.cold()
     r = gt.script(ops)
@@ -300,9 +303,13 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     if not (r["ok"] and r["res"] == 0) or any(e != "00" for e in r["err"]):
         raise RuntimeError("script A failed")
     gt.cold()
-    ident = bytes(u.readmem(((SCRATCH - 1) << 8) + 0xa2, 2))
+    hid = bytes(u.readmem((SCRATCH - 2) << 8, 6))
+    ident = hid[4:6]
     idx = ident[0] ^ ident[1]
     out["disk_id"] = ident.hex()
+    out["bam_id"] = bytes(u.readmem(((SCRATCH - 1) << 8) + 0xa2, 2)).hex()
+    if hid[0:2] != ident:
+        raise RuntimeError("the DOS's IDs disagree: $12/$13 %s, $16/$17 %s" % (hid[0:2].hex(), ident.hex()))
     # script B: the 1581 muted, boot into drive 8's $0500, M-E (no CLOSE after it: ATN)
     ops = []
     if a.mute:
@@ -385,19 +392,23 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
         gt.note(step="dos back", **r)
         if learnt:                          # what srv4 alone vouched for, checked by the DOS's read
-            lt = sorted(learnt)[:(0x8b00 - PAT) >> 8]
-            ops = op_open(2, DEV[0], 2, b"#")
-            for i, (t, s) in enumerate(lt):
-                ops += op_cmd(15, "U1 2 0 %d %d" % (t, s)) + [3, (PAT >> 8) + i] + [4]
-            gt.cold()
-            r = gt.script(ops + [6, 2, 6, 15])
-            gt.cold()
-            dos = bytes(u.readmem(PAT, 256 * len(lt)))
-            diff = ["%d/%d" % k for i, k in enumerate(lt) if dos[256 * i:256 * i + 256] != known[k]]
-            errs = [(lt[i], e) for i, e in enumerate(r["err"]) if e != "00"]
-            gt.note(step="learnt by DOS", ok=r["ok"], res=r["res"], n=len(lt), of=len(learnt), differ=diff[:8],
+            al, per, diff, errs, sok, nck = sorted(learnt), (0x8b00 - PAT) >> 8, [], [], True, 0
+            for c0 in range(0, len(al), per):   # every one of them, a buffer's worth a script
+                lt = al[c0:c0 + per]
+                ops = [6, 15] + op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, b"#")
+                for i, (t, s) in enumerate(lt):
+                    ops += op_cmd(15, "U1 2 0 %d %d" % (t, s)) + [3, (PAT >> 8) + i] + [4]
+                gt.cold()
+                r = gt.script(ops + [6, 2, 6, 15])
+                gt.cold()
+                dos = bytes(u.readmem(PAT, 256 * len(lt)))
+                diff += ["%d/%d" % k for i, k in enumerate(lt) if dos[256 * i:256 * i + 256] != known[k]]
+                errs += [(lt[i], e) for i, e in enumerate(r["err"]) if e != "00"]
+                sok &= bool(r["ok"] and r["res"] == 0) and len(r["err"]) == len(lt)
+                nck += len(lt)
+            gt.note(step="learnt by DOS", ok=sok, n=nck, of=len(learnt), differ=diff[:8],
                     ndiffer=len(diff), err_not_00=errs[:8])
-            fails += bool(diff) or bool(errs) or not (r["ok"] and r["res"] == 0)
+            fails += bool(diff) or bool(errs) or not sok or nck != len(learnt)
         out["fails"] = fails
         return
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5], b=31 - sk.off), 3)

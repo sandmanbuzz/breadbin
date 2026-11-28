@@ -9,7 +9,7 @@
 ; the next record follows its RTS). The image's last record JSRs the server, which never returns.
 PB   = $1800
 BODY = $0180                    ; gen_rd has $0100-$0179; the stack stays at $01FF down
-btrk = $fd                      ; srv4's BTRK; $F7-$FF: above gen_rd's jobs and srv4's command
+btrk = $fd                      ; srv4's BTRK; $FD-$FF: above srv4's command ($E0-$F9) and its ph1, ho1, hk ($FA-$FC)
 v    = $fe
 lst  = $ff
 

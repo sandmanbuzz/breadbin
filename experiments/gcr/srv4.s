@@ -106,10 +106,10 @@ sgo:    lda secp
 lp:     pla
         tax
         ora #$10
-lpa:    pairs4                  ; pass 1: the sector, d254 .. d0 (256); pass 2: d255, the checksum
+lpa:    pairs4                  ; pass 1: the sector, d254 .. d0 (256); pass 2: d255, ck, hk (259 in all)
         dey
         bne lp
-        tsx                     ; $FF after pass 1, $01 after pass 2
+        tsx                     ; $FF after pass 1, $02 after pass 2
         bpl ak
         lda ck
         sta $0101               ; over d254, sent: the 258th byte is the 2nd PLA of pass 2
