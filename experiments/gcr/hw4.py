@@ -185,8 +185,11 @@ def main():
     ap.add_argument("--raw", action="store_true", help="--seq: the drive's own count, no Seeker (T@H probes need it)")
     ap.add_argument("--dosread", action="store_true", help="only the slow path: the DOS reads sectors 0 and n-1 of every track (errors), then 1/0 against the pattern")
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
+    ap.add_argument("--cycles", type=int, default=1, help="--seq/--map: this many boots, each ended by QUIT and the DOS's checks (the fallback's path: srv4 -> DOS -> srv4)")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
+    if a.cycles > 1 and not (a.seq or a.map):
+        ap.error("--cycles needs --seq or --map")
     DEV[0] = a.dev
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a kill still runs the restore
 
@@ -310,82 +313,92 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     out["bam_id"] = bytes(u.readmem(((SCRATCH - 1) << 8) + 0xa2, 2)).hex()
     if hid[0:2] != ident:
         raise RuntimeError("the DOS's IDs disagree: $12/$13 %s, $16/$17 %s" % (hid[0:2].hex(), ident.hex()))
-    # script B: the 1581 muted, boot into drive 8's $0500, M-E (no CLOSE after it: ATN)
-    ops = []
-    if a.mute:
-        ops += op_open(14, a.mute, 15) + mw(14, 0x0300, mute) + me(14, 0x0300)
-    ops += mw(15, 0x0500, c["boot"]) + me(15, 0x0500)
-    tm = time.time()
-    r = gt.script(ops)
-    gt.note(step="script B", **r)
-    if not (r["ok"] and r["res"] == 0):
-        raise RuntimeError("script B failed")
-    ok, res, polls = gt.stream(c["imga"], "pboot")
-    gt.note(step="pboot", ok=ok, res=res, polls=polls, bytes=len(c["imga"]))
-    if not (ok and res == 0):
-        raise RuntimeError("pboot")
-    time.sleep(2.0)                     # gen_rd
-    ok, res, polls = gt.stream(c["imgb"], "pstr")
-    gt.note(step="pstr", ok=ok, res=res, polls=polls, bytes=len(c["imgb"]))
-    if not (ok and res == 0):
-        raise RuntimeError("pstr")
-    ok, res, polls = gt.go("pss", 10)
-    gt.note(step="session", ok=ok, res=res, polls=polls)
-    if not (ok and res == 0):
-        raise RuntimeError("session")
     fails = 0
-    if a.map:
-        out["map"] = {}
-        for t in [int(x) for x in a.map.split(",")]:
-            row = []
-            for s in range(gcr.sectors(t)):
-                ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, t, [s], fill=a.fill), 1)
-                got = [r[0] for r in recs]
-                row.append("+" if ok and res == 0 and got == [s] and not bad_blocks(t, recs, pats, [s], idx) else
-                           "-" if got == [FFSEC] else "?%s/%s" % (res, got))
-            out["map"][t] = "".join(x if len(x) == 1 else "[%d:%s]" % (s, x) for s, x in enumerate(row))
-            gt.note(step="map %d" % t, row=out["map"][t])
-            fails += row.count("+") != len(row)
-        tracks = ()
-    else:
-        tracks = (a.seq or "19,25,31,1r,19").split(",")
-    pl = [0.0]
-
-    def rd(cm, n):
-        ok, res, polls, recs, per = gt.read(cm, n)
-        pl[0] = polls
-        return ok, res, recs, per
-    sk = Seeker(g, rd, ident)
-    learnt = set()
-    for t in tracks:
-        t, _, h = t.partition("@")          # T@H: seek T, take H's headers (and density): where the head is
-        t, rc = int(t.rstrip("r")), t.endswith("r")
-        ns = gcr.sectors(int(h) if h else t)
-        op = 0x9f if rc else 0x1f
-        if h and not a.raw:                 # raw by nature: the drive's count, not the Seeker's
-            raise SystemExit("T@H needs --raw")
-        if a.raw:
-            h = int(h) if h else t
-            ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, h, range(ns), b=t), ns)
-            ncmd = 1
+    for cy in range(a.cycles):
+        if cy:                          # the DOS back (the fallback's state): it reads the boot track, which
+            gt.note(step="cycle %d" % cy)  # ph1's branch needs, and srv4 boots again
+            gt.cold()
+            r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, b"#")
+                          + op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4])
+            gt.note(step="DOS read %d/0" % a.boot_track, **r)
+            if not (r["ok"] and r["res"] == 0 and r["err"] == ["00"]):
+                raise RuntimeError("the DOS's read before boot, cycle %d" % cy)
+        # script B: the 1581 muted, boot into drive 8's $0500, M-E (no CLOSE after it: ATN)
+        ops = []
+        if a.mute and not cy:          # mute81 once: its silence lasts COUNT2's time
+            ops += op_open(14, a.mute, 15) + mw(14, 0x0300, mute) + me(14, 0x0300)
+        ops += mw(15, 0x0500, c["boot"]) + me(15, 0x0500)
+        tm = time.time()
+        r = gt.script(ops)
+        gt.note(step="script B", **r)
+        if not (r["ok"] and r["res"] == 0):
+            raise RuntimeError("script B failed")
+        ok, res, polls = gt.stream(c["imga"], "pboot")
+        gt.note(step="pboot", ok=ok, res=res, polls=polls, bytes=len(c["imga"]))
+        if not (ok and res == 0):
+            raise RuntimeError("pboot")
+        time.sleep(2.0)                     # gen_rd
+        ok, res, polls = gt.stream(c["imgb"], "pstr")
+        gt.note(step="pstr", ok=ok, res=res, polls=polls, bytes=len(c["imgb"]))
+        if not (ok and res == 0):
+            raise RuntimeError("pstr")
+        ok, res, polls = gt.go("pss", 10)
+        gt.note(step="session", ok=ok, res=res, polls=polls)
+        if not (ok and res == 0):
+            raise RuntimeError("session")
+        if a.map:
+            out["map"] = {}
+            for t in [int(x) for x in a.map.split(",")]:
+                row = []
+                for s in range(gcr.sectors(t)):
+                    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, t, [s], fill=a.fill), 1)
+                    got = [r[0] for r in recs]
+                    row.append("+" if ok and res == 0 and got == [s] and not bad_blocks(t, recs, pats, [s], idx) else
+                               "-" if got == [FFSEC] else "?%s/%s" % (res, got))
+                out["map"][t] = "".join(x if len(x) == 1 else "[%d:%s]" % (s, x) for s, x in enumerate(row))
+                gt.note(step="map %d" % t, row=out["map"][t])
+                fails += row.count("+") != len(row)
+            tracks = ()
         else:
-            h, n0 = t, len(sk.log)
-            ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)
-            polls, per = pl[0], 0
-            out.setdefault("seeker", []).append(sk.log[n0:])
-        for s_, ck, blk, hk in recs:         # a track nobody patterned: its first clean read is the reference
-            x = 0                           # (checked by the DOS after QUIT)
-            for b in blk:
-                x ^= b
-            if s_ < ns and x == ck and hk == s_ ^ h ^ idx and (h, s_) not in known:
-                known[(h, s_)] = blk
-                learnt.add((h, s_))
-        bad = bad_blocks(h, recs, known, range(ns), idx)
-        good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
-        fails += not good
-        gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
-                ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
-    if a.map or a.seq:
+            tracks = (a.seq or "19,25,31,1r,19").split(",")
+        pl = [0.0]
+
+        def rd(cm, n):
+            ok, res, polls, recs, per = gt.read(cm, n)
+            pl[0] = polls
+            return ok, res, recs, per
+        sk = Seeker(g, rd, ident)
+        learnt = set()
+        for t in tracks:
+            t, _, h = t.partition("@")          # T@H: seek T, take H's headers (and density): where the head is
+            t, rc = int(t.rstrip("r")), t.endswith("r")
+            ns = gcr.sectors(int(h) if h else t)
+            op = 0x9f if rc else 0x1f
+            if h and not a.raw:                 # raw by nature: the drive's count, not the Seeker's
+                raise SystemExit("T@H needs --raw")
+            if a.raw:
+                h = int(h) if h else t
+                ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, h, range(ns), b=t), ns)
+                ncmd = 1
+            else:
+                h, n0 = t, len(sk.log)
+                ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)
+                polls, per = pl[0], 0
+                out.setdefault("seeker", []).append(sk.log[n0:])
+            for s_, ck, blk, hk in recs:         # a track nobody patterned: its first clean read is the reference
+                x = 0                           # (checked by the DOS after QUIT)
+                for b in blk:
+                    x ^= b
+                if s_ < ns and x == ck and hk == s_ ^ h ^ idx and (h, s_) not in known:
+                    known[(h, s_)] = blk
+                    learnt.add((h, s_))
+            bad = bad_blocks(h, recs, known, range(ns), idx)
+            good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
+            fails += not good
+            gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
+                    ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
+        if not (a.map or a.seq):
+            break
         ok, res, polls, _, _ = gt.read(Srv4.quit(g), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
         time.sleep(3.0)
@@ -409,6 +422,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             gt.note(step="learnt by DOS", ok=sok, n=nck, of=len(learnt), differ=diff[:8],
                     ndiffer=len(diff), err_not_00=errs[:8])
             fails += bool(diff) or bool(errs) or not sok or nck != len(learnt)
+    if a.map or a.seq:
         out["fails"] = fails
         return
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5], b=31 - sk.off), 3)
