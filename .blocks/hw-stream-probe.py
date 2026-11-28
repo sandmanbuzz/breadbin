@@ -6,8 +6,8 @@
 # example = ["--mode", "1541 Only", "--seconds", "2"]
 #
 # [returns]
-# keys = ["mode", "packets", "gaps", "gap_sizes", "gap_spacing", "words", "top_addr", "flags", "cadence", "window", "nic", "restored"]
-# doc = "window is the UTC time of the first and last packet; nic the receiving interface's counter deltas over the capture; top_addr is the 12 most frequent addresses with counts; flags the distinct flag bytes with counts; hold tools/with-lock -r ultimate around the call"
+# keys = ["mode", "packets", "gaps", "gap_sizes", "words_per_packet", "malformed", "gap_spacing", "words", "top_addr", "flags", "cadence", "window", "nic", "restored"]
+# doc = "gap_spacing is words between gaps; window is the UTC time of the first and last packet; nic the receiving interface's counter deltas over the capture; top_addr is the 12 most frequent addresses with counts; flags the distinct flag bytes with counts; hold tools/with-lock -r ultimate around the call"
 #
 # [params]
 # mode = { type = "str", required = true, help = "Debug Stream Mode value, e.g. '1541 Only', '6510 & 1541'" }
@@ -15,7 +15,7 @@
 # raw = { type = "path", default = "", help = "Also write the raw words (u32 LE) here" }
 # baseline = { type = "str", default = "", help = "Mode to restore afterwards (default: the mode found before the capture)" }
 # gaplog = { type = "path", default = "", help = "Write one CSV line per sequence gap: UTC time of the packet after it, last seq, next seq, packets missed" }
-# cadence = { type = "str", default = "", help = "Address (hex) whose reads mark a fixed period (e.g. fffe, the IRQ vector): word counts between them, apart for intervals spanning a sequence gap (data lost there: short by 360 words a missed packet)" }
+# cadence = { type = "str", default = "", help = "Address (hex) whose reads mark a fixed period (e.g. fffe, the IRQ vector): word counts between them, apart for intervals spanning a sequence gap (data lost there)" }
 # ///
 """Probe a debug stream mode. Host is BREADBIN_ULTIMATE; the interface is found by routing toward it."""
 import argparse, collections, datetime, json, os, socket, struct, subprocess, sys, time, urllib.parse
@@ -68,7 +68,7 @@ def main():
     rx.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(GROUP) + socket.inet_aton(me))
     rx.settimeout(1.0)
     addr, flags, pk, gaps, words, last = collections.Counter(), collections.Counter(), 0, 0, 0, None
-    started = False
+    started, bad, lens = False, 0, collections.Counter()
     cad = int(a.cadence, 16) if a.cadence else None
     hits, gapat, gsz = [], [], collections.Counter()   # word indices of cadence reads; word index of each gap
     rawf = open(a.raw, "wb") if a.raw else None
@@ -89,8 +89,11 @@ def main():
                 d = rx.recv(2048)
             except socket.timeout:
                 continue
-            if len(d) < 1444:
+            k = (len(d) - 4) >> 2
+            if k <= 0 or len(d) & 3:
+                bad += 1
                 continue
+            lens[k] += 1
             t1 = time.time()
             t0 = t0 or t1
             seq = struct.unpack_from("<H", d, 0)[0]
@@ -101,16 +104,16 @@ def main():
                 gapat.append(words)
                 gsz[(seq - last - 1) & 0xFFFF] += 1
             last = seq
-            w = struct.unpack_from("<360I", d, 4)
+            w = struct.unpack_from("<%dI" % k, d, 4)
             pk += 1
             if rawf:
-                rawf.write(d[4:1444])
-            words += 360
+                rawf.write(d[4:4 + 4 * k])
+            words += k
             for i, x in enumerate(w):
                 addr[x & 0xFFFF] += 1
                 flags[x >> 24] += 1
                 if (x & 0xFFFF) == cad and x >> 24 & 1:
-                    hits.append(words - 360 + i)
+                    hits.append(words - k + i)
     finally:
         err = None
         try:
@@ -133,9 +136,9 @@ def main():
             k = bisect.bisect_right(gapat, h1)
             (span if k < len(gapat) and gapat[k] <= h2 else clean)[h2 - h1] += 1
         cadence = {"addr": a.cadence, "reads": len(hits), "clean": clean.most_common(5), "spanning_gap": span.most_common(5)}
-    sp = collections.Counter((b - c) // 360 for c, b in zip(gapat, gapat[1:]))
+    sp = collections.Counter(b - c for c, b in zip(gapat, gapat[1:]))
     print(json.dumps({"mode": a.mode, "packets": pk, "gaps": gaps, "words": words,
-                      "gap_sizes": sorted(gsz.items()), "gap_spacing": sp.most_common(4), "cadence": cadence,
+                      "gap_sizes": sorted(gsz.items()), "words_per_packet": lens.most_common(4), "malformed": bad, "gap_spacing": sp.most_common(4), "cadence": cadence,
                       "window": [utc(t0) if t0 else None, utc(t1) if t1 else None], "nic": {"if": ifn, **nd},
                       "top_addr": [[f"{k:04x}", v] for k, v in addr.most_common(12)],
                       "flags": [[f"{k:02x}", v] for k, v in flags.most_common(12)],

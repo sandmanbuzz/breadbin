@@ -5,13 +5,13 @@ the stream shows the serial bus cold, and learns that the C64 finished a step fr
 polling memory.
 
 Format (fw 1.2.x, docs: memory notes on the debug stream): UDP to a multicast group; a packet is u16 seq,
-2 bytes, then 360 little-endian u32 words, one per 6510 cycle: bits 0-15 the address, 16-23 the data,
+2 bytes, then up to 360 little-endian u32 words, one per cycle: bits 0-15 the address, 16-23 the data,
 24-31 flags (bit 0: read; bits 4, 5, 6: CLK, DATA, ATN levels, 1 released). Mode "6510 w/IEC".
 
-The 6510 modes are not lossless (fw 1.2.1, FPGA 126, core 1.50; docs/hardware-notes.md, 2026-11-28): each
-PAL video frame (312 x 63 = 19,656 cycles) goes out as 54 full packets (19,440 cycles); the frame's last 216
-cycles are never sent and the sequence number skips one. So one missed seq per frame is that hole, frame-locked,
-the same each frame; more than one in a row is real loss. `1541 Only` showed no gaps.
+Packets are not all full: in the 6510 modes the last packet of each PAL frame carries 216 words (an 868-byte
+datagram; 54 x 360 + 216 = 312 x 63), and `6510 & 1541` sends 353- and 354-word packets. Take every datagram
+as (len - 4) / 4 words. Counted that way the stream showed no sequence gaps (docs/hardware-notes.md,
+2026-11-28), so any gap is lost data.
 
     w = Watch(u, watch=(0x1110,)).start()
     w.cold(100)                     # no IEC line change for 100 ms of machine time, the stream alive
@@ -26,8 +26,7 @@ GROUP, PORT = "239.0.1.66", 11002
 CFG = "/v1/configs/" + urllib.parse.quote("Data Streams") + "/" + urllib.parse.quote("Debug Stream Mode")
 WPMS = 1000             # words a millisecond (one a 6510 cycle: 985 PAL, 1023 NTSC); thresholds only
 LINES = 0x70
-GAP_OK = 1              # the per-frame hole (216 cycles, see above) keeps the quiet window: the line levels on
-                        # either side are compared, so only a pulse wholly inside a 0.22 ms hole goes unseen
+GAP_OK = 0              # packets a gap may miss and still count as quiet: none, a gap is lost data
 
 
 class StreamError(RuntimeError):
@@ -41,7 +40,7 @@ class Watch:
         self.n = 0              # words seen
         self.quiet_from = 0     # word index after the last IEC line change, or the last long sequence gap
         self.edges = 0          # IEC line changes, in all
-        self.gaps = 0           # packets missed, in all (GAP_OK or fewer in a row keep the quiet window)
+        self.gaps = 0           # packets missed, in all (any gap restarts the quiet window)
         self.lines = None
         self.pkts = 0           # packets received
         self.gaplog = []        # (packets received before it, packets missed)
@@ -100,10 +99,11 @@ class Watch:
                 continue
             except OSError:
                 return
-            if len(d) < 1444:
+            k = (len(d) - 4) >> 2
+            if k <= 0 or len(d) & 3:
                 continue
             seq = d[0] | d[1] << 8
-            x = np.frombuffer(d, dtype="<u4", count=360, offset=4)
+            x = np.frombuffer(d, dtype="<u4", count=k, offset=4)
             fl = x >> 24
             ln = (fl & LINES).astype(np.int16)
             prev = ln[0] if self.lines is None else self.lines
@@ -128,7 +128,7 @@ class Watch:
                         self.r[a] = base + int(i)
                     else:
                         self.w[a].append((base + int(i), int(x[i] >> 16 & 0xFF)))
-                self.n = base + 360
+                self.n = base + k
                 self.pkts += 1
                 self.pkt_t = time.time()
 
