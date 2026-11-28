@@ -384,7 +384,8 @@ jt:     .word pboot, pstr, pss, prd, pex, pscr
 hgo:    .byte 0
 ; pscr: a KERNAL script at (ip), ops: 0 end; 1 lfn n bytes: a command on lfn (n 1-255); 2 page: 256
 ; bytes from page to lfn 2; 3 page: 256 bytes from lfn 2 into page; 4: lfn 15's error channel, its
-; first two characters into ERR + 2k (k counts in ek); 5 lfn dev sa n name: OPEN; 6 lfn: CLOSE.
+; first two characters into ERR + 2k (k counts in ek); 5 lfn dev sa n name: OPEN; 6 lfn: CLOSE;
+; 7 lfn n page: n bytes (1-255) from lfn into page.
 ; STATUS after each op ORed into sts; res 3 (and kerr the KERNAL's code) on a failed OPEN/CHKIN/CHKOUT.
 pscr:   cli
         lda #0
@@ -402,7 +403,24 @@ sc:     lda STATUS
         lda ot + 1, x
         sta oj + 2
 oj:     jmp $ffff
-ot:     .word sce, op1, op2, op3, op4, op5, op6
+ot:     .word sce, op1, op2, op3, op4, op5, op6, op7
+op7:    jsr gb                  ; lfn n page: n bytes from lfn into page (an M-R's answer)
+        tax
+        jsr CHKIN
+        jsr ck
+        jsr gb
+        sta c4
+        jsr gb
+        sta o7a + 2
+        lda #0
+        sta o7a + 1
+o7l:    jsr CHRIN
+o7a:    sta $ff00
+        inc o7a + 1
+        dec c4
+        bne o7l
+        jsr CLRCHN
+        jmp sc
 op6:    jsr gb
         jsr CLOSE
         jmp sc
