@@ -425,10 +425,11 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         good = ok and res == 0 and [r[:2] for r in recs] == [(FFSEC, 0)]
         fails += not good
         gt.note(step="range trk %d nwant %d" % (b, n), ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
+    time.sleep(3.0)                     # srv4's idle timeout (about 1.5 s) ends the session: prd reopens it
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 19, [0, 7], b=19 - sk.off), 2)
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7), idx)
     fails += not good
-    gt.note(step="19 [0,7]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
+    gt.note(step="19 [0,7] after 3 s", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
     ok, res, polls = gt.go("pex", 10)
     gt.note(step="exit", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
