@@ -65,6 +65,8 @@ class Gate:
         self.u, self.c, self.hl, self.w, self.log = u, c, c["hl"], w, []
 
     def note(self, **kw):
+        if self.w.mixed:
+            kw["drive_resets"] = self.w.dr[0xFFFC]     # drive A reset-vector reads so far (6510 & 1541)
         self.log.append(kw)
         print(json.dumps(kw), file=sys.stderr, flush=True)
 
@@ -148,6 +150,16 @@ def me(lfn, addr):
     return op_cmd(lfn, b"M-E" + bytes([addr & 255, addr >> 8]))
 
 
+def bam():
+    """18/0 of an empty disk: a random one makes every write 73 (DOS mismatch, byte 2 must be 'A')."""
+    b = bytearray([18, 1, 0x41, 0])
+    for t in range(1, 36):
+        n = gcr.sectors(t)
+        b += bytes([n, 0xFF, 0xFF, (1 << (n - 16)) - 1]) if t != 18 else bytes(4)
+    b += b"HW4".ljust(16, b"\xa0") + b"\xa0\xa0" + b"H4" + b"\xa0" + b"2A" + b"\xa0" * 4
+    return bytes(b.ljust(256, b"\0"))
+
+
 def bad_blocks(t, recs, pats, want):
     bad = []
     for s_, ck, blk in recs:
@@ -175,6 +187,7 @@ def main():
     ap.add_argument("--dev", type=int, default=8, help="the drive's bus number (Ultimate drive A: 9)")
     ap.add_argument("--mount-a", action="store_true", help="mount a fresh image on the Ultimate's drive A first (random data on every track, unlinked; removed after): the reference run; with --bus 'C64U <-> Internal' --dev 9")
     ap.add_argument("--dos", default="", help="only these DOS commands (comma separated), the error channel read before the first and after each: the drive's state")
+    ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
     DEV[0] = a.dev
@@ -201,14 +214,14 @@ def main():
         img = bytearray()
         for t in range(1, 36):
             for s in range(gcr.sectors(t)):
-                img += pats.get((t, s)) or pattern(a.seed + 1000, t, s)
+                img += pats.get((t, s)) or (bam() if (t, s) == (18, 0) else pattern(a.seed + 1000, t, s))
                 known[(t, s)] = bytes(img[-256:])
         img = bytes(img)
     assert len(pats) * 256 <= 0x8b00 - PAT
 
     changed, out = {}, {"boot_track": a.boot_track, "steps": []}
     u = Retry(ultimate.Ultimate.from_env(timeout=20), out)
-    w = debugstream.Watch(u, (hl["hgo"], hl["done"]))
+    w = debugstream.Watch(u, (hl["hgo"], hl["done"]), mode=a.smode, dwatch=(0xFFFC,))
     gt = Gate(u, c, w)
     gt.log = out["steps"]
     try:
@@ -219,7 +232,7 @@ def main():
         if img is not None and out.get("mounted"):
             u.remove("a")
         if w.started:
-            out["stream"] = {"mode_back": w.stop(), "gaps": w.gaps, "words": w.n, "edges": w.edges}
+            out["stream"] = {"mode_back": w.stop(), "gaps": w.gaps, "words": w.n, "edges": w.edges, "drive_resets": w.dr.get(0xFFFC)}
         for item, v in changed.items():
             set_cfg(u, item, v)
         if changed:

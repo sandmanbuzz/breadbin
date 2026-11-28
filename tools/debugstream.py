@@ -17,6 +17,10 @@ as (len - 4) / 4 words. Counted that way the stream showed no sequence gaps (doc
     w.cold(100)                     # no IEC line change for 100 ms of machine time, the stream alive
     w.writes(0x1110, after=n0)      # [(word index, data)]
     w.stop()                        # the stream stopped, the mode put back
+
+In "6510 & 1541" the two CPUs' cycles interleave: flag bit 7 is 1 on a 6510 word, 0 on a drive word, and only
+the drive words carry the IEC levels (bits 4-6). There `watch` is matched on 6510 words, the line levels and
+`dwatch` (reads counted) on drive words; drive A is the emulated drive.
 """
 import socket, threading, time, urllib.parse
 
@@ -34,8 +38,11 @@ class StreamError(RuntimeError):
 
 
 class Watch:
-    def __init__(self, u, watch=(), mode="6510 w/IEC"):
+    def __init__(self, u, watch=(), mode="6510 w/IEC", dwatch=()):
         self.u, self.mode, self.addrs = u, mode, np.array(sorted(set(watch)), dtype=np.uint32)
+        self.mixed = "6510 &" in mode and "1541" in mode
+        self.daddrs = np.array(sorted(set(dwatch)), dtype=np.uint32)
+        self.dr = {int(a): 0 for a in self.daddrs}     # drive reads: count
         self.lock = threading.RLock()
         self.n = 0              # words seen
         self.quiet_from = 0     # word index after the last IEC line change, or the last long sequence gap
@@ -105,9 +112,20 @@ class Watch:
             seq = d[0] | d[1] << 8
             x = np.frombuffer(d, dtype="<u4", count=k, offset=4)
             fl = x >> 24
-            ln = (fl & LINES).astype(np.int16)
+            if self.mixed:
+                dv = (fl & 0x80) == 0
+                dpos = np.flatnonzero(dv)
+                xd, x, fl = x[dv], x[~dv], fl[~dv]
+                ln = ((xd >> 24) & LINES).astype(np.int16)
+                dh = xd[np.isin(xd & 0xFFFF, self.daddrs) & ((xd >> 24) & 1 == 1)] if len(self.daddrs) else ()
+                if not len(ln):
+                    ln = np.full(1, self.lines if self.lines is not None else 0, np.int16)
+            else:
+                ln, dh = (fl & LINES).astype(np.int16), ()
             prev = ln[0] if self.lines is None else self.lines
             ed = np.flatnonzero(np.diff(ln, prepend=prev) != 0)
+            if self.mixed and len(ed):
+                ed = dpos[ed] - ed - 1      # the 6510 words before that drive word, less one: quiet_from = their count
             hit = np.flatnonzero(np.isin(x & 0xFFFF, self.addrs)) if len(self.addrs) else ()
             with self.lock:
                 base = self.n
@@ -122,13 +140,15 @@ class Watch:
                 if len(ed):
                     self.edges += len(ed)
                     self.quiet_from = base + int(ed[-1]) + 1
+                for a in dh:
+                    self.dr[int(a & 0xFFFF)] += 1
                 for i in hit:
                     a, f = int(x[i] & 0xFFFF), int(fl[i])
                     if f & 1:
                         self.r[a] = base + int(i)
                     else:
                         self.w[a].append((base + int(i), int(x[i] >> 16 & 0xFF)))
-                self.n = base + k
+                self.n = base + len(x)
                 self.pkts += 1
                 self.pkt_t = time.time()
 
