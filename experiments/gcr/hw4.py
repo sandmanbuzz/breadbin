@@ -27,7 +27,8 @@ JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6}
 
 
 def pattern(seed, t, s):
-    return bytes(random.Random("%d/%d/%d" % (seed, t, s)).randrange(256) for _ in range(256))
+    r = random.Random("%d/%d/%d" % (seed, t, s))
+    return bytes(r.randrange(256) for _ in range(256))
 
 
 class Retry:
@@ -144,7 +145,9 @@ def bad_blocks(t, recs, pats, want):
         for b in blk:
             x ^= b
         if s_ not in want or blk != pats.get((t, s_)) or ck != x:
-            bad.append({"s": s_, "data": blk == pats.get((t, s_)), "ck": ck == x})
+            p = pats.get((t, s_), bytes(256))
+            bad.append({"s": s_, "data": blk == p, "ck": ck == x, "ndiff": sum(u != v for u, v in zip(blk, p)),
+                        "is": ["%d/%d" % k for k, v in pats.items() if v == blk][:1], "head": blk[:8].hex()})
     return bad
 
 
@@ -218,7 +221,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         for i, (t, s) in enumerate(keys):
             ops += op_cmd(15, "B-P 2 0") + [2, (PAT >> 8) + i] + op_cmd(15, "U2 2 0 %d %d" % (t, s)) + [4]
     ops += op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4]
-    r = gt.script(ops, 5.0 if a.no_write else 60.0, 240)
+    r = gt.script(ops, 5.0 if a.no_write else 150.0, 300)  # no DMA polls while the DOS writes (60 s once ran out)
     gt.note(step="script A", **{k: v for k, v in r.items() if k != "err"},
             err_not_00=[(i, e) for i, e in enumerate(r["err"]) if e != "00"], nerr=len(r["err"]))
     if not (r["ok"] and r["res"] == 0) or any(e != "00" for e in r["err"]):

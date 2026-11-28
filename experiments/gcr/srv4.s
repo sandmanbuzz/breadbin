@@ -354,17 +354,23 @@ k5e:
         .org HOLE6              ; in iex's branch range
 k6:
 ix:     jmp idle
-k6e:
-.assert k6e <= HOLE6E, error, "srv4: k6"
-
-        .org HOLE7              ; a phase at the stop: 82 half-steps end 2 off it from an odd track
-k7:
-al:     lda VIA2
-        and #$fc
-        ora ph1
+ap:     eor VIA2                ; phase A (bits 0, 1), then 41 ms
+        and #$03
+        eor VIA2
         sta VIA2
         ldx #32
         jmp dly
+k6e:
+.assert k6e <= HOLE6E, error, "srv4: k6"
+
+        .org HOLE7              ; track 1's phase after the stop. 82 half-steps leave the phase 2 off
+k7:                             ; ph1 (180 degrees: no pull either way, on hardware the head can stay
+al:     ldx ph1                 ; between tracks), so a half-step out first, then ph1: 90 degrees each
+        dex
+        txa
+        jsr ap
+        lda ph1
+        jmp ap
 k7e:
 .assert k7e <= HOLE7E, error, "srv4: k7"
 
