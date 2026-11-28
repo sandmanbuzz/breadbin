@@ -811,3 +811,15 @@ Reported by the firmware session (another Claude session, Ultimate under the `ul
 - **Hazard noted:** a memory read that times out on `$DD00` during a run is the DMA hazard, not a bus fault to work around. Do not read memory while a transfer is in flight.
 
 **Open:** the counters between runs (ft_nf: fallbacks on the JiffyDOS run, the question that decides whether the slow spans are fallbacks); the drive-side program counter during a burst (whether the JiffyDOS ROM's attention handler runs inside the fast blob's sends); and the VICE result (JiffyDOS drive faster under `fast`) against the hardware result, which is unresolved.
+
+### 2026-11-28, debug stream: the 6510 modes drop the last 216 cycles of every video frame (fast2 session)
+
+Fw 1.2.1, FPGA 126, core 1.50; receiver this side of a switch, `.blocks/hw-stream-probe.py` (`--gaplog`, `--cadence fffe`).
+
+- **Shape:** in `6510 w/IEC` and `6510 Only`, exactly one sequence number is missing after every 54 packets, at a fixed phase from the stream start (missing seq = 6 mod 55 in a 60 s run, 3,010 of 3,010). `6510 & 1541` the same, every 109. `1541 Only`: 0 gaps in 10 s (27,787 packets, 1 MHz).
+- **What is lost:** IRQ intervals ($FFFE reads) are 16,420 to 16,425 words clean and 16,204 to 16,208 across a gap: 216 cycles missing, not a packet's 360. 54 x 360 + 216 = 19,656 = 312 x 63, one PAL frame. Received words plus 216 a gap come to about 985,000 a second, the PAL cycle rate. So each frame is sent as 54 full packets and its last 216 cycles are dropped with a seq skipped: the emitter, frame-locked, not the network.
+- **Not the receiver or the network:** over 60 s the receiving NIC's multicast count was below received plus missing (the missed packets never arrived); NIC missed 0, socket receive errors 0. All packets came from the one REST address.
+- **Not configuration or workload:** the same after a config load from flash, in PAL and in NTSC-50, with WiFi disabled, at BASIC READY and with Breadbin at the shell prompt.
+- **Unexplained:** a session counted 0 gaps over about 9 M words on 2026-11-24 (fw 1.2.1, Breadbin running, System Mode not recorded, FPGA and core versions not recorded).
+- **Consequence:** about 1.1% of 6510 time is invisible, always at the same point of the frame, so an event locked to the raster can be missed every time. `tools/debugstream.py` treats a single-seq gap as this hole (`GAP_OK = 1`); its quiet check compares line levels across it, so only a pulse wholly inside the 0.22 ms hole goes unseen. Drive-side tracing (`1541 Only`) is not affected.
+- **Not checked:** where in the frame the hole falls (raster line), and whether NTSC System Mode (263 lines x 65) changes the hole's size.

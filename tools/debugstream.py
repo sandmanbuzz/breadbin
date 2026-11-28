@@ -8,6 +8,11 @@ Format (fw 1.2.x, docs: memory notes on the debug stream): UDP to a multicast gr
 2 bytes, then 360 little-endian u32 words, one per 6510 cycle: bits 0-15 the address, 16-23 the data,
 24-31 flags (bit 0: read; bits 4, 5, 6: CLK, DATA, ATN levels, 1 released). Mode "6510 w/IEC".
 
+The 6510 modes are not lossless (fw 1.2.1, FPGA 126, core 1.50; docs/hardware-notes.md, 2026-11-28): each
+PAL video frame (312 x 63 = 19,656 cycles) goes out as 54 full packets (19,440 cycles); the frame's last 216
+cycles are never sent and the sequence number skips one. So one missed seq per frame is that hole, frame-locked,
+the same each frame; more than one in a row is real loss. `1541 Only` showed no gaps.
+
     w = Watch(u, watch=(0x1110,)).start()
     w.cold(100)                     # no IEC line change for 100 ms of machine time, the stream alive
     w.writes(0x1110, after=n0)      # [(word index, data)]
@@ -21,7 +26,8 @@ GROUP, PORT = "239.0.1.66", 11002
 CFG = "/v1/configs/" + urllib.parse.quote("Data Streams") + "/" + urllib.parse.quote("Debug Stream Mode")
 WPMS = 1000             # words a millisecond (one a 6510 cycle: 985 PAL, 1023 NTSC); thresholds only
 LINES = 0x70
-GAP_OK = 2              # packets (0.36 ms each) a gap may miss and still count as quiet: a transfer is longer
+GAP_OK = 1              # the per-frame hole (216 cycles, see above) keeps the quiet window: the line levels on
+                        # either side are compared, so only a pulse wholly inside a 0.22 ms hole goes unseen
 
 
 class StreamError(RuntimeError):
