@@ -158,6 +158,7 @@ def main():
     ap.add_argument("--count2", type=int, default=5, help="mute81's COUNT2: about (COUNT2 - 1) x 41 s + 6.5 s")
     ap.add_argument("--bus", default="C64U <-> External")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--seq", default="", help="whole-track reads in this order instead of 19,25,31,1r,19 (r: recalibrate first)")
     ap.add_argument("--map", default="", help="tracks (1,19,...) to read one sector a command instead of the sequence: which sectors srv4 finds")
     ap.add_argument("--hcap", default="", help="tracks to capture raw header bytes on by hcap.s under the DOS (no boot): what srv4's header decode sees")
     ap.add_argument("--fill", type=lambda x: int(x, 0), default=0, help="--map: this byte in the unused want slots")
@@ -270,17 +271,18 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
             fails += row.count("+") != len(row)
         tracks = ()
     else:
-        tracks = (19, 25, 31, 1, 19)
+        tracks = (a.seq or "19,25,31,1r,19").split(",")
     for t in tracks:
+        t, rc = int(t.rstrip("r")), t.endswith("r")
         ns = gcr.sectors(t)
-        op = 0x9f if t == 1 else 0x1f
+        op = 0x9f if rc else 0x1f
         ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, t, range(ns)), ns)
         bad = bad_blocks(t, recs, pats, range(ns))
         good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
         fails += not good
         gt.note(step="track %d%s" % (t, " recal" if op & 0x80 else ""), ok=ok, res=res, polls=polls, n=len(recs),
                 ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
-    if a.map:
+    if a.map or a.seq:
         ok, res, polls, _, _ = gt.read(bytes(26), 0, 1.0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
         time.sleep(3.0)
