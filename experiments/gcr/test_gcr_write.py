@@ -812,11 +812,12 @@ class Srv4(unittest.TestCase):
     SEED = 0xA5                         # srv4.s SEED: the command's XOR starts there
 
     @staticmethod
-    def cmd(g, op, t, want, bad=False, b=None, fill=0):
+    def cmd(g, op, t, want, bad=False, b=None, fill=0, n=None):
         """op, physical track t (density, the headers' track), the wire track b (the drive's count; t by
-        default: the Seeker's offset), the wanted sectors; fill the unused want slots."""
+        default: the Seeker's offset), the wanted sectors; fill the unused want slots; n the nwant byte
+        (len(want) by default: out-of-range frames for the drive's check)."""
         dens = 0x60 if t < 18 else 0x40 if t < 25 else 0x20 if t < 31 else 0
-        c = [op | (dens if op else 0), t if b is None else b, g.rd_perm(t), len(want)] + [g.rd_perm(s) for s in want]
+        c = [op | (dens if op else 0), t if b is None else b, g.rd_perm(t), len(want) if n is None else n] + [g.rd_perm(s) for s in want]
         c += [fill] * (25 - len(c))
         x = Srv4.SEED
         for v in c:
@@ -931,6 +932,13 @@ class Srv4(unittest.TestCase):
             self.assertTrue(ok and res == 0)
             self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "a bad command after blocks: no header (0), "
                              "not the last block's data checksum")
+            for b, n in ((19, 0), (19, 22), (19, 255), (0, 2), (43, 2), (255, 2)):
+                ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7], b=b, n=n), 2)
+                self.assertTrue(ok and res == 0)
+                self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "out of range: trk %d nwant %d" % (b, n))
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
+            self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
+                            "a read after the range checks: the head never moved")
             t0 = time.time()                    # seek 19 (the head's there), want 20's headers
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 20, range(19), b=19), 19)
             print("another track's headers: %s in %.1f s" % ([r[:2] for r in recs], time.time() - t0), file=sys.stderr)

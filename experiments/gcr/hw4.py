@@ -420,6 +420,11 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     good = ok and res == 0 and [r[:2] for r in recs] == [(FFSEC, 0)]
     fails += not good
     gt.note(step="bad checksum", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
+    for b, n in ((31 - sk.off, 0), (31 - sk.off, 22), (0, 2), (43, 2)):    # the drive's range check
+        ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 5], b=b, n=n), 2)
+        good = ok and res == 0 and [r[:2] for r in recs] == [(FFSEC, 0)]
+        fails += not good
+        gt.note(step="range trk %d nwant %d" % (b, n), ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 19, [0, 7], b=19 - sk.off), 2)
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7), idx)
     fails += not good

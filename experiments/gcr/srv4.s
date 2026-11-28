@@ -23,7 +23,7 @@
 ; READ: busy (CLK held), motor on (330 ms more if it was off), seek, then each wanted sector as its
 ; header comes round, sent as srv ATNL does (sector, d254..d0, d255, the data checksum, the header's
 ; checksum: 259 bytes; the host compares the last with s ^ t ^ the disk ID); then idle. A command
-; failing the XOR (the fields are not range-checked: nwant 0 sends nothing, over 21 overruns want), no
+; failing the XOR or out of range (nwant 1-21, trk 1-42; trkp and want are not checked: they match no header), no
 ; sync for about 0.7 s, a header of another track, or 199 syncs with no wanted header: one record with
 ; sector $FF (rd_unperm 103: no sector) whose checksum byte is the last header's track since the last
 ; send (RDP0, which the host reads as 0: none), then idle. The host drops the rest of the set.
@@ -181,7 +181,7 @@ cx:     eor op,x
         lda op
         bne c3
         jmp ($fffc)             ; QUIT: the DOS's reset
-c3:     jmp rd0                 ; READ (track and set are the host's to get right; the check guards the wire)
+c3:     jmp rng                 ; READ: nwant 1-21, trk 1-42, else the $FF record (trkp and want: no header matches)
 bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
 zend:
 .assert zend <= op, error, "srv4: zero page code runs into the command"
@@ -407,6 +407,24 @@ hk1:    ldx o2
         jmp rdl
 k9e:
 .assert k9e <= HOLE9E, error, "srv4: k9"
+        .org HOLE10
+k10:
+rng:    ldy nwant               ; Y: dly sets it, rd3 and rd2 load their own
+        dey
+        cpy #21
+        bcc rn1
+rbad:   jmp tmo
+k10e:
+.assert k10e <= HOLE10E, error, "srv4: k10"
+        .org HOLE11
+k11:
+rn1:    ldy trk
+        dey
+        cpy #42
+        bcs rbad
+        jmp rd0                 ; X $FF from the check: rd0's spin-up
+k11e:
+.assert k11e <= HOLE11E, error, "srv4: k11"
 
         .org $078f              ; after the tables; gen_rd's H block is dead by now
 hi:
