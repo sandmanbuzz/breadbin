@@ -180,13 +180,14 @@ def main():
     ap.add_argument("--count2", type=int, default=5, help="mute81's COUNT2: about (COUNT2 - 1) x 41 s + 6.5 s")
     ap.add_argument("--bus", default="C64U <-> External")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--seq", default="", help="whole-track reads in this order instead of 19,25,31,1r,19 (r: recalibrate first)")
+    ap.add_argument("--seq", default="", help="whole-track reads in this order instead of 19,25,31,1r,19 (r: recalibrate first; T@H: seek T, accept H's headers)")
     ap.add_argument("--map", default="", help="tracks (1,19,...) to read one sector a command instead of the sequence: which sectors srv4 finds")
     ap.add_argument("--hcap", default="", help="tracks to capture raw header bytes on by hcap.s under the DOS (no boot): what srv4's header decode sees")
     ap.add_argument("--fill", type=lambda x: int(x, 0), default=0, help="--map: this byte in the unused want slots")
     ap.add_argument("--dev", type=int, default=8, help="the drive's bus number (Ultimate drive A: 9)")
     ap.add_argument("--mount-a", action="store_true", help="mount a fresh image on the Ultimate's drive A first (random data on every track, unlinked; removed after): the reference run; with --bus 'C64U <-> Internal' --dev 9")
     ap.add_argument("--dos", default="", help="only these DOS commands (comma separated), the error channel read before the first and after each: the drive's state")
+    ap.add_argument("--dosread", action="store_true", help="only the slow path: the DOS reads sectors 0 and n-1 of every track (errors), then 1/0 against the pattern")
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
@@ -270,6 +271,22 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         gt.note(step="dos", **r)
         out["fails"] = int(not (r["ok"] and r["res"] == 0))
         return
+    if a.dosread:                       # the slow path: the DOS reads sectors 0 and n-1 of every track, then 1/0
+        ops = op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, b"#")
+        rs = [(t, s) for t in range(1, 36) for s in (0, gcr.sectors(t) - 1)] + [(1, 0)]
+        for t, s in rs:
+            ops += op_cmd(15, "U1 2 0 %d %d" % (t, s)) + [3, SCRATCH] + [4]
+        gt.cold()
+        t0 = time.time()
+        r = gt.script(ops + [6, 2, 6, 15])
+        dt = time.time() - t0
+        gt.cold()
+        blk = bytes(u.readmem(SCRATCH << 8, 256))
+        bad = [(rs[i] if i < len(rs) else i, e) for i, e in enumerate(r["err"]) if e != "00"]
+        gt.note(step="dosread", ok=r["ok"], res=r["res"], s=round(dt, 2), nerr=len(r["err"]), err_not_00=bad[:8],
+                t1s0_pattern=blk == pats[(1, 0)])
+        out["fails"] = int(not (r["ok"] and r["res"] == 0) or bool(bad) or blk != pats[(1, 0)])
+        return
     # script A: the patterns by the DOS, then the DOS's head and $22 on the boot track
     keys = sorted(pats)
     ops = op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, b"#")
@@ -331,14 +348,19 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     else:
         tracks = (a.seq or "19,25,31,1r,19").split(",")
     for t in tracks:
+        t, _, h = t.partition("@")          # T@H: seek T, take H's headers (and density): where the head is
         t, rc = int(t.rstrip("r")), t.endswith("r")
-        ns = gcr.sectors(t)
+        h = int(h) if h else t
+        ns = gcr.sectors(h)
         op = 0x9f if rc else 0x1f
-        ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, t, range(ns)), ns)
-        bad = bad_blocks(t, recs, known, range(ns))
+        cm = bytearray(Srv4.cmd(g, op, h, range(ns)))
+        cm[25] ^= cm[1] ^ t
+        cm[1] = t
+        ok, res, polls, recs, per = gt.read(bytes(cm), ns)
+        bad = bad_blocks(h, recs, known, range(ns))
         good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
         fails += not good
-        gt.note(step="track %d%s" % (t, " recal" if op & 0x80 else ""), ok=ok, res=res, polls=polls, n=len(recs),
+        gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, n=len(recs),
                 ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
     if a.map or a.seq:
         ok, res, polls, _, _ = gt.read(bytes(26), 0)
