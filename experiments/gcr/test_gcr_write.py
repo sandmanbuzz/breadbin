@@ -976,12 +976,33 @@ class Srv4(unittest.TestCase):
                 lab.s.sendall(b"x\n")
                 time.sleep(1.0)
                 lab.enter()
-            pc = self.pc8(lab)
-            print("after 3 s idle: drive pc $%04x" % pc, file=sys.stderr)
-            self.assertTrue(sl["out"] <= pc < sl["idle"], "the idle timeout did not end the session")
+            pc, via = self.pc8(lab), lab.peek(0x1c00, 0x1c00)[0]
+            print("after 3 s idle: drive pc $%04x, VIA2 $%02x" % (pc, via), file=sys.stderr)
+            self.assertTrue(sl["out"] <= pc < sl["os"], "the idle timeout did not end the session")
+            self.assertEqual(via & 0x04, 0, "the idle timeout left the motor on")
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
                             "a read after the timeout: prd's session start opens a new session")
+            # a host lost mid-start: CLK held and never let go (the motor is on after the read): the drive
+            # holds DATA, gives up after about 3.3 ms and goes to out with the motor off, DATA released
+            lab.mon("device c:")
+            p0 = lab.peek(0xdd00, 0xdd00, "c")[0]
+            lab.poke(0xdd00, bytes([p0 | 0x10]), "c")
+            lab.mon("device 8:")
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.enter()
+            pc, via, pb = self.pc8(lab), lab.peek(0x1c00, 0x1c00)[0], lab.peek(0x1800, 0x1800)[0]
+            print("host lost mid-start: drive pc $%04x, VIA2 $%02x, PB $%02x" % (pc, via, pb), file=sys.stderr)
+            self.assertTrue(sl["out"] <= pc < sl["os"], "a host lost mid-start: the drive not in out")
+            self.assertEqual(via & 0x04, 0, "a host lost mid-start left the motor on")
+            self.assertEqual(pb & 0x02, 0, "a host lost mid-start: the drive still holds DATA")
+            lab.mon("device c:")
+            lab.poke(0xdd00, bytes([p0]), "c")
+            lab.mon("device 8:")
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
+            self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
+                            "a read after the lost start")
             ok, res, recs, _ = self.read(lab, c, bytes(26), 1)      # nblk 1: h4 takes the $FF record
             self.assertTrue(ok and res == 0)
             self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "an all-zero frame is not a QUIT")

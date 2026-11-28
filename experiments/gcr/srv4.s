@@ -10,8 +10,9 @@
 ;         DATA go.
 ;   idle: in a session. Lines released. ATN asserted: a command. CLK and DATA held, ATN released, for
 ;         about 33 ms (the silencers' exit signal, which lasts more than 42 ms): back to out. CLK alone:
-;         a session start again (out's handshake, without its quiet wait). About 1.5 s with nothing:
-;         back to out (the motor off), so a host lost between commands leaves the bus clean; the host
+;         a session start again (out's handshake, without its quiet wait; one that fails goes to out,
+;         motor off). About 1.5 s with nothing: out (the motor off, the quiet wait counted as done: a
+;         start racing the timeout is taken), so a host lost between commands leaves the bus clean; the host
 ;         opens every command and the exit with a session start, and needs no clock of the drive's.
 ;         (A host lost inside a record leaves the send waiting on ATN: the next ATN traffic is clocked
 ;         through it until the set ends. Not covered: the C64's reset line resets the drive too.)
@@ -452,7 +453,7 @@ os:     ldy #8                  ; idle comes here too: a session start in a sess
 oc:     lda PB
         and #$85
         cmp #$04
-        bne o0
+        bne out                 ; out, not o0: from idle the motor is on (out keeps it off)
         dey
         bne oc
         lda #$02
@@ -462,7 +463,7 @@ ow:     lda PB
         beq idle                ; the host let CLK go
         dey
         bne ow
-        beq o0                  ; not within 3.3 ms: DATA is released at o1
+        beq out                 ; not within 3.3 ms (a host lost mid-start): DATA released at o1, motor off
 oq:     txa
         beq o1
         dex
@@ -484,8 +485,10 @@ i2:     dex
         bne i1
         dey
         bne i1
-        jmp out                 ; about 1.5 s quiet: the session ends (motor off), the drive back to a
-                                ; silent device on ATN: a lost host leaves the bus clean after that
+        jsr mof                 ; about 1.5 s quiet: the session ends (motor off), the drive back to a
+        ldx #0                  ; silent device on ATN: a lost host leaves the bus clean after that. Into
+        jmp o1                  ; out with its quiet count done (idle was quiet): a session start that
+                                ; races the timeout is still taken
 hiend:
 .assert hiend <= $0800, error, "srv4: hi leaves the drive's RAM"
 

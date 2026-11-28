@@ -138,7 +138,7 @@ pss:    jsr setup
         jsr sst
         jmp okd
 ; sst: the session start; srv4 takes it in `out` and in `idle`, and its idle ends the session after about
-; 1.5 s, so every command and the exit open with one. Errors leave by e1/e2 (dn resets nothing it needs).
+; 1.5 s, so every command and the exit open with one. Errors drop the return address and leave by e1/e2.
 sst:    ldx #4
         jsr dms                 ; quiet: srv4 counts 64 polls (about 2 ms)
         lda base
@@ -152,6 +152,8 @@ s1:     bit PORT
         bne s1
         dey
         bne s1
+        pla                     ; sst's return address: a failure leaves by e1/e2, not rts
+        pla
         jmp e1
 s2:     lda base
         sta PORT                ; CLK released
@@ -163,6 +165,8 @@ s3:     bit PORT
         bne s3
         dey
         bne s3
+        pla
+        pla
         jmp e2
 s4:     rts
 
