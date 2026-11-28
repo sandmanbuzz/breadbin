@@ -400,16 +400,16 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             fails += bool(diff) or bool(errs) or not (r["ok"] and r["res"] == 0)
         out["fails"] = fails
         return
-    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5]), 3)
+    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5], b=31 - sk.off), 3)
     good = ok and res == 0 and sorted(r[0] for r in recs[:2]) == [3, 5] and not bad_blocks(31, recs[:2], pats, (3, 5), idx) \
         and [r[:2] for r in recs[2:]] == [(FFSEC, 31)]
     fails += not good
     gt.note(step="31 [3,20,5]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
-    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, range(17), bad=True), 17)
+    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, range(17), bad=True, b=31 - sk.off), 17)
     good = ok and res == 0 and [r[:2] for r in recs] == [(FFSEC, 0)]
     fails += not good
     gt.note(step="bad checksum", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
-    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 19, [0, 7]), 2)
+    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 19, [0, 7], b=19 - sk.off), 2)
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(19, recs, pats, (0, 7), idx)
     fails += not good
     gt.note(step="19 [0,7]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
@@ -420,7 +420,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     ok, res, polls = gt.go("pss", 10)
     gt.note(step="session 2", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
-    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 25, [1, 2]), 2)
+    ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 25, [1, 2], b=25 - sk.off), 2)
     good = ok and res == 0 and len(recs) == 2 and not bad_blocks(25, recs, pats, (1, 2), idx)
     fails += not good
     gt.note(step="25 [1,2]", ok=ok, res=res, polls=polls, order=[r[0] for r in recs], good=good)
