@@ -416,7 +416,7 @@ Items 0, 2 and 3 of the list below, in the lab: a bootstrap, and a server that o
 
 **Boot.** `boot.s` (118 bytes) goes into the `#` buffer at `$0500` by `M-W` and runs by `M-E`. It takes the drive (`SEI`, stack pointer `$FF`), moves its 102-byte body to `$0180` (above `gen_rd`'s room) and saves the DOS's track (`$22`) at `$FD`. Then it receives records clocked on CLK with the bit on DATA, one bit an edge, about 120 cycles a bit. It never uses ATN, because the other drives are still in their DOS. A record is hi, lo, n and n bytes; n = 0 means `JSR hi:lo`. Two images go over: first `gen_rd` with its jobs, JSR'd to build `rd`'s tables, then `srv4` with a JSR into its init.
 
-**Server.** `srv4` is 780 bytes, with no byte of the DOS used after boot:
+**Server.** `srv4` is 780 bytes (805 since the stop fix, below), with no byte of the DOS used after boot:
 
 | Where | Bytes | What |
 |---|---|---|
@@ -453,6 +453,13 @@ Items 0, 2 and 3 of the list below, in the lab: a bootstrap, and a server that o
 - Errors (item 4), write (item 5) and the CLK/DATA fallback are not built.
 
 **Not run:** hardware (the next gate, under the lock), `Srv3`/`Sil` regression on this tip (no shared file changed but `test_gcr_write.py`), `make test-host` (no kernel change), NTSC.
+
+**The stop is not track 1 (hardware, 2026-11-28).** On the physical 1541 the recalibration left the head 2 tracks below the DOS's track 1, over stale headers that say track 1 and 2 with all-zero data (`docs/hardware-notes.md`, the 2026-11-28 entry). Every seek after it was 2 tracks low: zeros with a good checksum on track 1, no header on track 19. Drive A and VICE stop exactly at track 1. The DOS slow path on the same disk is clean. The fix trusts headers, not the stop:
+- **The drive reports where it is.** The `$FF` record's checksum byte is the track of the last header seen (the host unperms it like every byte), or the wanted track if it saw none. A header of another track ends the command at once, with that `$FF` record: about a sector of time, not 199 syncs.
+- **The host keeps the offset** (`Seeker` in `test_gcr_write.py`): off = physical track − the drive's count, and the command carries t − off. A `$FF` record naming a track a ≠ t (1 to 42) adds a − t and retries, 3 tries.
+- **A recalibration aims at max(t, 9)** and reads sector 0 there, with off reset to 0, then learns it. Near the stop no header is trusted: on the physical drive the stale ones there say exactly what the real ones would.
+- **Measured:** VICE `Srv4` and `Srv4Odd` green (the `$FF` record names 19 when the headers are 20's; a host offset of −2 is corrected in 2 commands; recal-for-1 takes 2). Physical 1541, `hw4 --seq 2,19,1r,1,2,19,25,31,1r,19` and `2,17,19,1r,2,17,1,35,1r,2,18`: 0 failures, every recalibration learns −2. Drive A: 0 failures, offset 0. `srv4` is 805 bytes.
+- **For the module:** the offset is per drive and per session; the module keeps it host-side (1 byte), the drive stays dumb. `ph1` stays: it is the phase, the offset is the track.
 
 ## Acceptance: the head-to-head (owner, 2026-11-26)
 

@@ -823,3 +823,13 @@ Fw 1.2.1, FPGA 126, core 1.50; `.blocks/hw-stream-probe.py` (`--gaplog`, `--cade
 - **A wrong inference to note:** the receiving NIC's `multicast` counter read below the number of datagrams the socket received, so it is not a datagram count; it cannot place a loss.
 - **Consistent with** the 2026-11-24 session's 0 gaps over about 9 M words, whose receiver did not filter on length.
 - **The rule:** a receiver takes every datagram, whatever its length; any sequence gap is lost data. `tools/debugstream.py` restarts its quiet window on any gap (`GAP_OK = 0`).
+
+### 2026-11-28, physical 1541: the bump stop is two tracks below the DOS's track 1 (fast2 session)
+
+Physical JiffyDOS 1541 as device 8 (stock bus, 1581 muted), `srv4` under `experiments/gcr/hw4.py`; drive A and VICE for comparison.
+
+- **What failed:** after `srv4`'s recalibration (82 half-steps out against the stop, then the phase of track 1 forced), track 1 read blocks of all zeros with a good checksum, and track 19 found no header of its own. Before the recalibration the same track 1 read the pattern.
+- **Where the head was:** `hw4 --raw --seq T@H` seeks the drive's count T and reports the headers it finds. After the recalibration, `3@1` read the patterned track 1 with 0 bad blocks, `21@19` read track 19 clean and `19@17` found track 17's headers: the head sat 4 half-steps (2 tracks) below where the DOS's track 1 is. At the drive's believed tracks 1 and 2 the media carries old headers that say track 1 and 2, with all-zero data: formatting below the DOS's track 1 that the DOS never visits.
+- **The drive and the disk are fine.** The DOS slow path (`hw4 --dosread`: `U1` of sectors 0 and n-1 on every track 1 to 35, then the 1/0 block against the pattern) read 71 blocks, all error `00`, 1/0 equal to the pattern, in 29.8 s. No reformat needed.
+- **Drive A and VICE** stop exactly at track 1: the same recalibration lands right there.
+- **The rule for any code that steps the head:** the mechanical stop is not track 1 on every 1541. Only a header read away from the stop says where the head is. `srv4` now reports the last header's track in its `$FF` record, and the host aims a recalibration at track 9 or higher and learns its offset from a header there (`docs/design/fast2.md`, path step 4, "The stop is not track 1"). With that: physical `--seq 2,19,1r,1,2,19,25,31,1r,19` and `2,17,19,1r,2,17,1,35,1r,2,18`, 0 failures, every recalibration learns an offset of -2; drive A, offset 0, 0 failures.
