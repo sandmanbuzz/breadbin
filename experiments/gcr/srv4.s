@@ -9,8 +9,12 @@
 ;         server holds DATA, the host lets CLK go (within about 3.3 ms, or back to out), the server lets
 ;         DATA go.
 ;   idle: in a session. Lines released. ATN asserted: a command. CLK and DATA held, ATN released, for
-;         about 33 ms (the silencers' exit signal, which lasts more than 42 ms): back to out. About
-;         1.1 s with nothing: the motor off.
+;         about 33 ms (the silencers' exit signal, which lasts more than 42 ms): back to out. CLK alone:
+;         a session start again (out's handshake, without its quiet wait). About 1.5 s with nothing:
+;         back to out (the motor off), so a host lost between commands leaves the bus clean; the host
+;         opens every command and the exit with a session start, and needs no clock of the drive's.
+;         (A host lost inside a record leaves the send waiting on ATN: the next ATN traffic is clocked
+;         through it until the set ends. Not covered: the C64's reset line resets the drive too.)
 ; Command: the preamble (one flip pair, no data: the first assert after quiet meets a silenced 1541 in
 ; its blind timeout path, and the release restarts its timer), then 26 bytes, each four flips (assert,
 ; release, assert, release) carrying (DATA, CLK) from bit 7 down, a line held is 1, read 24 to 31 cycles
@@ -444,7 +448,7 @@ o1:     lda PB
         bne o0
         txa
         bne o0
-        ldy #8
+os:     ldy #8                  ; idle comes here too: a session start in a session is the host's
 oc:     lda PB
         and #$85
         cmp #$04
@@ -471,6 +475,8 @@ i1:     lda PB
         bpl i3
         jmp cmd
 i3:     and #$05
+        cmp #$04                ; CLK alone: a session start (the host's every command opens with one)
+        beq os
         cmp #$05
         bne i2
         jmp iex
@@ -478,8 +484,8 @@ i2:     dex
         bne i1
         dey
         bne i1
-        jsr mof                 ; about 1.1 s quiet
-        jmp i1
+        jmp out                 ; about 1.5 s quiet: the session ends (motor off), the drive back to a
+                                ; silent device on ATN: a lost host leaves the bus clean after that
 hiend:
 .assert hiend <= $0800, error, "srv4: hi leaves the drive's RAM"
 

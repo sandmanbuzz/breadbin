@@ -972,6 +972,16 @@ class Srv4(unittest.TestCase):
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 25, [1, 2]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(25, recs, orig, (1, 2)) == [] and len(recs) == 2,
                             "a read in the new session")
+            for _ in range(3):                  # the host gone quiet: idle ends the session in about 1.5 s
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            pc = self.pc8(lab)
+            print("after 3 s idle: drive pc $%04x" % pc, file=sys.stderr)
+            self.assertTrue(sl["out"] <= pc < sl["idle"], "the idle timeout did not end the session")
+            ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
+            self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
+                            "a read after the timeout: prd's session start opens a new session")
             ok, res, recs, _ = self.read(lab, c, bytes(26), 1)      # nblk 1: h4 takes the $FF record
             self.assertTrue(ok and res == 0)
             self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "an all-zero frame is not a QUIT")

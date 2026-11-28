@@ -5,11 +5,11 @@
 ;          cycles a bit (boot.s reads DATA within 29 of the edge and needs about 75 at a byte's end).
 ;          Ends with CLK released (8 edges a byte) and DATA released. A JSR record must be the last.
 ;   pss:   session start: 4 ms released, CLK held, DATA held within 10 ms, CLK released, DATA released.
-;   prd:   the command at cmdb (26 bytes), then nblk records (0: none, QUIT) as rxs3 receives them,
+;   prd:   a session start, the command at cmdb (26 bytes), then nblk records (0: none, QUIT) as rxs3 receives them,
 ;          stopping after a record with sector 103 (the $FF record): block k into page DEST + k, 5
 ;          bytes at REC + 5k (sector, checksum, timer A high, timer B low, header checksum); n the
 ;          records received.
-;   pex:   the exit signal: CLK and DATA held 50 ms.
+;   pex:   a session start, the exit signal: CLK and DATA held 50 ms.
 ; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released; 3 (HW) a KERNAL call.
 ; -D HW: a PRG with a BASIC stub for the real machine (hw4.py): a dispatcher (disp) instead of jmp *, and
 ; pscr, a KERNAL script interpreter for the DOS side (patterns, mute81, the boot's M-W and M-E).
@@ -135,7 +135,11 @@ b2:     dec cnt
         jmp okd
 
 pss:    jsr setup
-        ldx #4
+        jsr sst
+        jmp okd
+; sst: the session start; srv4 takes it in `out` and in `idle`, and its idle ends the session after about
+; 1.5 s, so every command and the exit open with one. Errors leave by e1/e2 (dn resets nothing it needs).
+sst:    ldx #4
         jsr dms                 ; quiet: srv4 counts 64 polls (about 2 ms)
         lda base
         ora #$10
@@ -160,9 +164,10 @@ s3:     bit PORT
         dey
         bne s3
         jmp e2
-s4:     jmp okd
+s4:     rts
 
 pex:    jsr setup
+        jsr sst
         lda base
         ora #$30
         sta PORT                ; CLK and DATA held
@@ -178,6 +183,7 @@ dm1:    dey
         rts
 
 prd:    jsr setup
+        jsr sst
         lda base
         ora #$08                ; the reads after an assert see ATN's pin as 1
         lsr
