@@ -742,7 +742,8 @@ class Srv4(unittest.TestCase):
         print("DOS read of track %d: job %02x, $22 %d, phase %d" % (t, z, t22, v & 3), file=sys.stderr)
         return z, t22
 
-    def build(self):
+    def build(self, hw=False):
+        """hw: h4 built as hw4.py's PRG (-D HW)."""
         sys.path.insert(0, LAB)
         import gen_tabs
         from test_gcr_drive import build_org
@@ -752,7 +753,7 @@ class Srv4(unittest.TestCase):
             c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
             grd, grs, _ = build_org(os.path.join(LAB, "gen_rd.s"), tmp, ("BOOT",))
             srv, _, sl = build_org(os.path.join(LAB, "srv4.s"), tmp)
-            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp)
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("HW",) if hw else ())
         c["srvl"] = sl
         jobs, hblk = gen_tabs.rd_gen()
         # srv4's chunks in source order: zero page, page 2, the holes, hi, init

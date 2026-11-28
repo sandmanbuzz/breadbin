@@ -9,7 +9,9 @@
 ;          stopping after a record with sector 103 (the $FF record): block k into page DEST + k, 4
 ;          bytes at REC + 4k (sector, checksum, timer A high, timer B low); n the records received.
 ;   pex:   the exit signal: CLK and DATA held 50 ms.
-; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released.
+; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released; 3 (HW) a KERNAL call.
+; -D HW: a PRG with a BASIC stub for the real machine (hw4.py): a dispatcher (disp) instead of jmp *, and
+; pscr, a KERNAL script interpreter for the DOS side (patterns, mute81, the boot's M-W and M-E).
 .include "rxtab.inc"
 .include "wait.inc"
 PORT = $dd00
@@ -42,7 +44,31 @@ FFSEC = 103                     ; rd_unperm($FF)
         eor PORT - ASR, x
 .endmacro
 
+.ifdef HW
+SETLFS = $ffba
+SETNAM = $ffbd
+OPEN   = $ffc0
+CLOSE  = $ffc3
+CHKIN  = $ffc6
+CHKOUT = $ffc9
+CLRCHN = $ffcc
+CHRIN  = $ffcf
+CHROUT = $ffd2
+STATUS = $90
+ERR    = $c000                  ; pscr's error digits, two a step 4
+        .org $0801              ; hw4.py: run_prg, RUN, SYS 2061 (hwst); from $0900 on as the lab build
+        .word nl, 10
+        .byte $9e, "2061", 0
+nl:     .word 0
+hwst:   lda PORT
+        and #$07
+        sta base                ; dn's lines-released value before any entry ran
+        jmp disp
+.assert hwst = 2061, error, "h4: the SYS address"
+        .res $0900 - *
+.else
         .org $0900
+.endif
 start:
 setup:  sei
         lda PORT
@@ -59,13 +85,17 @@ okd:    lda #0
 e2:     lda #2
         .byte $2c
 e1:     lda #1
-        sta res
+ers:    sta res
 dn:     lda base
         sta PORT
         lda #REL
         sta DDRA
         inc done
+.ifdef HW
+        jmp disp
+.else
         jmp *
+.endif
 
 pboot:  jsr setup
         jsr hsup
@@ -220,7 +250,7 @@ pw:     dey
         bne blk0
         jmp okd
 blk0:   jmp blk
-        .align 256
+        .res (256 - (* & 255)) & 255     ; page-align by address (see U)
 blk:    lda pg
         sta sa+2
         sta se+2
@@ -335,7 +365,151 @@ fin:    lda #0
 .assert >go = >dly, error, "h4: the wake's branch crosses a page"
 
         .include "hstart.inc"
-.align 256
+.ifdef HW
+; the hardware dispatcher (hw4.py): it writes the inputs and done 0 by DMA while we spin here (no IEC
+; traffic, so a DMA halt is harmless), then hgo = 1 + the index in jt
+disp:   cli
+dp0:    lda hgo
+        beq dp0
+        ldx #0
+        stx hgo
+        asl
+        tax
+        lda jt - 2, x
+        sta dj + 1
+        lda jt - 1, x
+        sta dj + 2
+dj:     jmp $ffff
+jt:     .word pboot, pstr, pss, prd, pex, pscr
+hgo:    .byte 0
+; pscr: a KERNAL script at (ip), ops: 0 end; 1 lfn n bytes: a command on lfn (n 1-255); 2 page: 256
+; bytes from page to lfn 2; 3 page: 256 bytes from lfn 2 into page; 4: lfn 15's error channel, its
+; first two characters into ERR + 2k (k counts in ek); 5 lfn dev sa n name: OPEN; 6 lfn: CLOSE.
+; STATUS after each op ORed into sts; res 3 (and kerr the KERNAL's code) on a failed OPEN/CHKIN/CHKOUT.
+pscr:   cli
+        lda #0
+        sta res
+        sta sts
+        sta ek
+sc:     lda STATUS
+        ora sts
+        sta sts
+        jsr gb
+        asl
+        tax
+        lda ot, x
+        sta oj + 1
+        lda ot + 1, x
+        sta oj + 2
+oj:     jmp $ffff
+ot:     .word sce, op1, op2, op3, op4, op5, op6
+op6:    jsr gb
+        jsr CLOSE
+        jmp sc
+sce:    jsr CLRCHN
+        jmp okd
+kf:     sta kerr
+        jsr CLRCHN
+        lda #3
+        jmp ers
+op1:    jsr gb
+        tax
+        jsr CHKOUT
+        jsr ck
+        jsr gb
+        sta c4
+o1l:    jsr gb
+        jsr CHROUT
+        dec c4
+        bne o1l
+        jsr CLRCHN
+        jmp sc
+op2:    jsr gb
+        sta o2a + 2
+        ldx #2
+        jsr CHKOUT
+        jsr ck
+        lda #0
+        sta c4
+o2l:    ldx c4
+o2a:    lda $ff00, x
+        jsr CHROUT
+        inc c4
+        bne o2l
+        jsr CLRCHN
+        jmp sc
+op3:    jsr gb
+        sta o3a + 2
+        ldx #2
+        jsr CHKIN
+        jsr ck
+        lda #0
+        sta c4
+o3l:    jsr CHRIN
+        ldx c4
+o3a:    sta $ff00, x
+        inc c4
+        bne o3l
+        jsr CLRCHN
+        jmp sc
+op4:    ldx #15
+        jsr CHKIN
+        jsr ck
+        jsr CHRIN
+        ldx ek
+        sta ERR, x
+        jsr CHRIN
+        ldx ek
+        sta ERR + 1, x
+        inx
+        inx
+        stx ek
+o4l:    lda STATUS
+        bne o4e
+        jsr CHRIN
+        cmp #13
+        bne o4l
+o4e:    jsr CLRCHN
+        jmp sc
+op5:    jsr gb
+        pha
+        jsr gb
+        tax
+        jsr gb
+        tay
+        pla
+        jsr SETLFS
+        jsr gb
+        ldx ip
+        ldy ip + 1
+        pha
+        jsr SETNAM
+        pla
+        clc
+        adc ip
+        sta ip
+        bcc o5
+        inc ip + 1
+o5:     jsr OPEN
+        jsr ck
+        jmp sc
+ck:     bcc ck1                 ; a KERNAL call failed: out of the op
+        pla
+        pla
+        jmp kf
+ck1:    rts
+gb:     ldy #0                  ; the next script byte, flags from it
+        lda (ip), y
+        inc ip
+        bne gb1
+        inc ip + 1
+gb1:    cmp #0
+        rts
+sts:    .byte 0
+ek:     .byte 0
+kerr:   .byte 0
+.endif
+        .res (256 - (* & 255)) & 255     ; page-align by address: .align counts from the segment, not the .org
 U:      rx_u
 U2:     .res 256
 base:   .byte 0
