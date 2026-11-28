@@ -37,6 +37,8 @@ class Watch:
         self.edges = 0          # IEC line changes, in all
         self.gaps = 0           # packets missed, in all (GAP_OK or fewer in a row keep the quiet window)
         self.lines = None
+        self.pkts = 0           # packets received
+        self.gaplog = []        # (packets received before it, packets missed)
         self.pkt_t = 0.0        # wall time of the last packet
         self.w = {int(a): [] for a in self.addrs}      # writes: (index, data)
         self.r = {int(a): 0 for a in self.addrs}       # last read: index
@@ -106,6 +108,7 @@ class Watch:
                 miss = 0 if last is None else (seq - last - 1) & 0xFFFF
                 if miss:
                     self.gaps += miss
+                    self.gaplog.append((self.pkts, miss))
                     if miss > GAP_OK:
                         self.quiet_from = base
                 last = seq
@@ -120,6 +123,7 @@ class Watch:
                     else:
                         self.w[a].append((base + int(i), int(x[i] >> 16 & 0xFF)))
                 self.n = base + 360
+                self.pkts += 1
                 self.pkt_t = time.time()
 
     def wait(self, pred, tmo):

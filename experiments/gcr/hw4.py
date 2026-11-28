@@ -25,6 +25,7 @@ from test_gcr_write import Srv4, FFSEC  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
+DEV = [8]                # the drive under test (--dev)
 COLD = 100              # ms of a released bus before any memory access
 JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6}
 
@@ -171,8 +172,12 @@ def main():
     ap.add_argument("--map", default="", help="tracks (1,19,...) to read one sector a command instead of the sequence: which sectors srv4 finds")
     ap.add_argument("--hcap", default="", help="tracks to capture raw header bytes on by hcap.s under the DOS (no boot): what srv4's header decode sees")
     ap.add_argument("--fill", type=lambda x: int(x, 0), default=0, help="--map: this byte in the unused want slots")
+    ap.add_argument("--dev", type=int, default=8, help="the drive's bus number (Ultimate drive A: 9)")
+    ap.add_argument("--mount-a", action="store_true", help="mount a fresh image on the Ultimate's drive A first (random data on every track, unlinked; removed after): the reference run; with --bus 'C64U <-> Internal' --dev 9")
+    ap.add_argument("--dos", default="", help="only these DOS commands (comma separated), the error channel read before the first and after each: the drive's state")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
+    DEV[0] = a.dev
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a kill still runs the restore
 
     t0 = Srv4("test_boot_and_read")
@@ -190,6 +195,15 @@ def main():
         subprocess.run(["ld65", "-t", "none", "-S", "0x0300", "-o", os.path.join(tmp, "h.bin"), o], check=True)
         c["hcap"] = open(os.path.join(tmp, "h.bin"), "rb").read()
     pats = {(t, s): pattern(a.seed, t, s) for t in TRACKS for s in range(gcr.sectors(t))}
+    known = dict(pats)          # every block whose content is known: the patterns, and with --mount-a the image
+    img = None
+    if a.mount_a:
+        img = bytearray()
+        for t in range(1, 36):
+            for s in range(gcr.sectors(t)):
+                img += pats.get((t, s)) or pattern(a.seed + 1000, t, s)
+                known[(t, s)] = bytes(img[-256:])
+        img = bytes(img)
     assert len(pats) * 256 <= 0x8b00 - PAT
 
     changed, out = {}, {"boot_track": a.boot_track, "steps": []}
@@ -198,10 +212,12 @@ def main():
     gt = Gate(u, c, w)
     gt.log = out["steps"]
     try:
-        run(a, u, c, g, hl, gt, out, changed, prg, mute, pats)
+        run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img)
     except Exception as e:  # noqa: BLE001
         out["error"] = "%s: %s" % (type(e).__name__, e)
     finally:
+        if img is not None and out.get("mounted"):
+            u.remove("a")
         if w.started:
             out["stream"] = {"mode_back": w.stop(), "gaps": w.gaps, "words": w.n, "edges": w.edges}
         for item, v in changed.items():
@@ -213,12 +229,16 @@ def main():
     sys.exit(0 if out.get("fails") == 0 and "error" not in out else 1)
 
 
-def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
+def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     cur = get_cfg(u, "Serial Bus Mode")
     if cur != a.bus:
         changed["Serial Bus Mode"] = cur
         set_cfg(u, "Serial Bus Mode", a.bus)
     out["config"] = {"System Mode": get_cfg(u, "System Mode"), "Serial Bus Mode": get_cfg(u, "Serial Bus Mode")}
+    if img is not None:
+        u.mount("a", img, mode="unlinked", name="hw4.d64")
+        out["mounted"] = True
+        out["drives"] = [d for d in u.drives()["drives"] if "a" in d]
     u.reboot()
     time.sleep(3.0)
     gt.w.start()
@@ -229,9 +249,17 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         raise RuntimeError("h4 not resident")
     if a.hcap:
         return hcap(a, u, c, g, gt, out)
+    if a.dos:
+        ops = op_open(15, DEV[0], 15) + [4] + [4]
+        for x in a.dos.split(","):
+            ops += op_cmd(15, x) + [4]
+        r = gt.script(ops + [6, 15])
+        gt.note(step="dos", **r)
+        out["fails"] = int(not (r["ok"] and r["res"] == 0))
+        return
     # script A: the patterns by the DOS, then the DOS's head and $22 on the boot track
     keys = sorted(pats)
-    ops = op_open(15, 8, 15) + op_open(2, 8, 2, b"#")
+    ops = op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, b"#")
     if not a.no_write:
         for i, (t, s) in enumerate(keys):
             u.writemem(PAT + 256 * i, pats[(t, s)])
@@ -294,7 +322,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         ns = gcr.sectors(t)
         op = 0x9f if rc else 0x1f
         ok, res, polls, recs, per = gt.read(Srv4.cmd(g, op, t, range(ns)), ns)
-        bad = bad_blocks(t, recs, pats, range(ns))
+        bad = bad_blocks(t, recs, known, range(ns))
         good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
         fails += not good
         gt.note(step="track %d%s" % (t, " recal" if op & 0x80 else ""), ok=ok, res=res, polls=polls, n=len(recs),
@@ -303,7 +331,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
         ok, res, polls, _, _ = gt.read(bytes(26), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
         time.sleep(3.0)
-        r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
+        r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
         gt.note(step="dos back", **r)
         out["fails"] = fails
         return
@@ -335,7 +363,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats):
     gt.note(step="quit", ok=ok, res=res, polls=polls)
     fails += not (ok and res == 0)
     time.sleep(3.0)                     # the drive back in its ROM
-    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
+    r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
     gt.note(step="dos back", **r)
     fails += not (r["ok"] and r["res"] == 0 and r["err"] and r["err"][0] in ("73", "00"))
     out["mute_s"] = round(time.time() - tm, 1)
@@ -355,7 +383,7 @@ def hcap(a, u, c, g, gt, out):
     """Raw header bytes per track under the DOS: the true decode next to srv4's."""
     T = g.rd_tables()
     out["hcap"] = {}
-    r = gt.script(op_open(15, 8, 15) + [4] + op_open(2, 8, 2, b"#"))
+    r = gt.script(op_open(15, DEV[0], 15) + [4] + op_open(2, DEV[0], 2, b"#"))
     gt.note(step="open", **r)
     for t in [int(x) for x in a.hcap.split(",")]:
         # the code after the read: the "#" buffer may be $0300
@@ -379,7 +407,7 @@ def hcap(a, u, c, g, gt, out):
         out["hcap"][t] = hdrs
         gt.note(step="hcap %d" % t, u1=r["err"], mr=r2["ok"], nhdr=len(hdrs),
                 bad=sorted({h["true"][0] for h in hdrs if not h["ok"]}), good=sorted({h["true"][0] for h in hdrs if h["ok"]}))
-    r = gt.script([6, 2, 6, 15] + op_open(15, 8, 15) + [4])
+    r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
     gt.note(step="dos back", **r)
     out["fails"] = 0
 
