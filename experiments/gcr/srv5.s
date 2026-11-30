@@ -1,0 +1,520 @@
+; srv5: srv4 (the resident v2 server, fast2.md) with kr as its reader: Krill's loop shape, our tables
+; (kr.s, krloop.inc, kr_tabs.py). The wire protocol, the states and the head handling are srv4's (srv4.s
+; describes them); what changed is memory and the reader.
+;   - The tables (kr_tabs.image: 156 bytes of KR_PAGE, 59 of zero page) come with the code in boot.s's
+;     records: no gen_rd, no rd tables (4 pages), no code in table holes.
+;   - The block lands in the stack page as kr leaves it (d_i at $01FF - i): the send's PLAs from SP 0
+;     give d254..d0, then d255 ($0100), as srv4's did.
+;   - The header is decoded with kr's tables (sector, track, the checksum hk), rd_perm'd as srv4's. A
+;     wanted sector leaves the set only once its block is read: a data block whose first GCR byte is not
+;     the $07 marker's goes back to the hunt with the set intact (srv4 had no check).
+; Memory: zero page T2/T4/T5 with the variables in their gaps ($00-$7F), the loop $0080-zend, boot's
+; BTRK at $FD (init reads it once); the stack page the block (init, below boot's body, runs once first);
+; $0200 the hunt and kr's entry; $0300 the send and the command; $0400 the rest; the command at CMDB;
+; KR_PAGE the tables, its gaps free.
+;
+;   The loop is Krill's: Loader by Krill. Copyright 2022 Gunnar Ruthenberg. BSD-3, the full notice in
+;   krloop.inc and kr.s.
+.setcpu "6502X"
+.include "kr_tabs.inc"
+VIA2 = $1c00
+DATA = $1c01
+DDRA = $1c03
+PCR  = $1c0c
+PB   = $1800
+BTRK = $fd                      ; boot.s keeps the DOS's track there
+
+v     = $00                     ; variables in the zero-page tables' gaps (kr_tabs.zp_entries)
+secp  = $01
+cur   = $02
+hcnt  = $03
+dir   = $08
+tgt   = $10
+ck    = $11                     ; the 258th byte: the data checksum, or (the $FF record) the last header's track
+ph1   = $18                     ; the stepper phase that holds the head at track 1 (the stop)
+ho1   = $19                     ; the header's o1, o2, o3
+o2    = $20
+o3    = $21
+hk    = $22                     ; the 259th byte: the matched header's checksum (rd_perm)
+hix   = $23                     ; the wanted sector's index in want
+lpt   = $3e                     ; LOAD's pointer ($3E, $3F)
+SEED  = $a5
+RDP0  = $21                     ; rd_perm(0): 'no header', the host unperms it to 0
+CMDB  = $0600
+op    = CMDB                    ; the command: op, trk, trkp, nwant, want[21], check
+trk   = CMDB + 1
+trkp  = CMDB + 2
+nwant = CMDB + 3
+want  = CMDB + 4
+WANT_MAX = 21
+CMDN  = 26
+
+        .org $0080
+        .include "krloop.inc"
+.assert zend <= BTRK, error, "srv5: the loop runs into BTRK"
+
+        .org $0200
+pg2:
+next:   lda nwant
+        bne nx
+        jmp idle
+nx:     lda #200                ; syncs to the next wanted header
+        sta hcnt
+find:   dec hcnt
+        beq tmo
+        ldy #0
+        ldx #0
+fs:     bit VIA2                ; a sync
+        bpl fs1
+        dex
+        bne fs
+        dey
+        bne fs
+tmo:    lda #0                  ; no sync, no wanted header, a bad command: a $FF record, then idle
+        sta nwant
+        tax
+        txs
+        dex
+        stx secp
+        jmp sgo
+fs1:    lda DATA
+        clv
+h0:     bvc h0
+        clv
+        lda DATA
+        cmp #$52                ; a header?
+        bne find
+h1:     bvc h1                  ; o1: hk's
+        clv
+        lda DATA
+        sta ho1
+h2:     bvc h2
+        clv
+        lda DATA
+        sta o2
+h3:     bvc h3
+        clv
+        lda DATA
+        sta o3
+h4:     bvc h4
+        clv
+        ldy DATA                ; o4
+        and #$0f                ; A is o3
+        tax
+        lda KR_PAGE + KR_K6,x   ; T6[o3&$0F] + T7[o4], carry 0: rd_perm(track)
+        clc
+        adc KR_PAGE + KR_B7,y
+        sta ck                  ; the $FF record's checksum: the last header's track (the host unperms it)
+        cmp trkp
+        bne tmo                 ; another track: the host learns where the head is, at once
+        lda o3
+        alr #%11111100
+        tay
+        lda o2
+        and #$0f
+        tax
+        lda $00,x               ; T4[o2&$0F] ^ T5[(o3&$FC)>>1]: rd_perm(sector)
+        eor a:KR_B5,y
+        ldx nwant
+sl:     cmp want-1,x
+        beq hit
+        dex
+        bne sl
+fnd:    jmp find
+hit:    sta secp
+        stx hix
+        lda ho1                 ; hk: T2[o1&$3E] ^ T3[ARR(o2, C = o1 bit 0)]
+        lsr
+        lda o2
+        arr #%11110000
+        tay
+        lda ho1
+        and #%00111110
+        tax
+        lda $00,x
+        eor KR_PAGE + KR_B3,y
+        sta hk
+sy:     bit VIA2                ; the data block's sync
+        bmi sy
+        lda DATA
+        clv
+w0:     bvc w0                  ; from here to readdata: kr.s's entry, cycle for cycle
+        clv
+        lda DATA                ; o0: $07's first five bits and three of d0's
+        cmp #$55
+        bne fnd
+w1:     bvc w1
+        clv
+        lda DATA                ; o1
+        ldx #%00111110
+        sax decode2 + 1
+        lsr                     ; C = q3hi
+        ldx #$ff
+        txs
+w2:     bvc w2                  ; o2's byte-ready; read it 14 (%11) or 16 cycles on, where the loop does
+pad:    .byte $ea, $ea, $ea     ; %11: nop $eaea (4); else three nops (6)
+        jmp readdata
+dataread:                       ; the last group: d255 pushed, o2 has the checksum's high quintet's tail
+        lda DATA
+        arr #%11110000
+        tay
+        ldx z:decode2 + 1
+        lda $00,x
+        eor KR_PAGE + KR_B3,y
+        sta ck
+        ldx hix                 ; the sector out of the set: the last one into its slot
+        ldy nwant
+        lda want-1,y
+        sta want-1,x
+        dec nwant
+        ldx #0
+        txs                     ; the send's PLAs: $0101.. (d254..d0), then $0100 (d255)
+        jmp sgo
+pg2e:
+.assert pg2e <= $0300, error, "srv5: page 2"
+.assert >w0 = >pad, error, "srv5: entry branches cross a page"
+
+        .org $0300              ; the send and the command: one page, no branch crosses one
+pg3:
+.macro pairs4
+.local p0, p1, p2, p3
+p0:     bit PB                  ; ATN asserted?
+        bpl p0
+        sta PB                  ; b1, b3; ATNA
+        lsr
+        lsr
+        lsr
+        lsr
+p1:     bit PB                  ; released?
+        bmi p1
+        sta PB                  ; b5, b7
+        txa
+        asl
+        ora #$10
+p2:     bit PB
+        bpl p2
+        sta PB                  ; b0, b2; ATNA
+        lsr
+        lsr
+        lsr
+        lsr
+p3:     bit PB
+        bmi p3
+        sta PB                  ; b4, b6
+.endmacro
+sgo:    lda secp
+        tax
+        ora #$10
+        ldy #0
+        sty PB                  ; ready: CLK released
+        beq lpa                 ; always; no jsr: it would push over d255 ($0100) and d0 ($01FF)
+lp:     pla
+        tax
+        ora #$10
+lpa:    pairs4                  ; pass 1: the sector, d254 .. d0 (256); pass 2: d255, ck, hk (259 in all)
+        dey
+        bne lp
+        tsx                     ; $FF after pass 1, $02 after pass 2
+        bpl ak
+        lda ck
+        sta $0101               ; over d254, sent: the 258th byte is the 2nd PLA of pass 2
+        lda hk
+        sta $0102               ; over d253: the 259th
+        ldy #3
+        bne lp                  ; always
+ak:     lda #$18                ; busy: CLK held, ATNA for the ack
+e0:     bit PB
+        bpl e0
+        sta PB
+        lda #$08
+e1:     bit PB                  ; ATN released: ATNA clear
+        bmi e1
+        sta PB
+        jmp ck0                 ; every send ends there: ck is RDP0 until a header sets it
+
+; rb: one command byte into A; two bits a flip, read 24 to 31 cycles after it (jsr+rts the wait).
+; Y counts byte pairs of flips; X kept.
+rb:     ldy #2
+r1:     bit PB
+        bpl r1
+        lda #$10
+        sta PB                  ; ATNA
+        jsr dl
+        lda PB
+        lsr                     ; DATA
+        rol v
+        lsr
+        lsr                     ; CLK
+        rol v
+r2:     bit PB
+        bmi r2
+        lda #0
+        sta PB
+        jsr dl
+        lda PB
+        lsr
+        rol v
+        lsr
+        lsr
+        rol v
+        dey
+        bne r1
+        lda v
+dl:     rts
+
+; a command: the preamble, 26 bytes, busy, the check. A bad one gets the $FF record.
+cmd:    lda #$10
+        sta PB                  ; the preamble: ATNA
+c0:     bit PB
+        bmi c0
+        lda #0
+        sta PB
+        tax
+c1:     jsr rb
+        sta op,x
+        inx
+        cpx #CMDN
+        bne c1
+        lda #$08
+        sta PB                  ; busy, before the host polls
+        ldx #CMDN-1
+        lda #SEED
+cx:     eor op,x
+        dex
+        bpl cx
+        tay
+        bne bad
+        lda op
+        bne c3
+        jmp ($fffc)             ; QUIT: the DOS's reset
+c3:     lsr
+        bcc c4
+        jmp rng                 ; op bit 0: READ
+c4:     jmp ld0                 ; else LOAD
+bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
+pg3e:
+.assert pg3e <= $0400, error, "srv5: page 3"
+
+        .org $0400
+pg4:
+rng:    ldy nwant               ; READ: nwant 1-21, trk 1-42, else the $FF record (trkp, want: no header matches)
+        dey
+        cpy #21
+        bcs rbad
+        ldy trk
+        dey
+        cpy #42
+        bcc rd0
+rbad:   jmp tmo
+rd0:    lda VIA2                ; motor and LED on
+        ora #$0c
+        cmp VIA2
+        sta VIA2
+        beq rd3
+        jsr dly                 ; they were off: X is $FF from the check, 330 ms to spin up
+rd3:    bit op
+        bpl rd2
+        lda #42                 ; recalibrate: out from 42 to the stop, then track 1's phase
+        sta cur
+        ldy #1
+        jsr seek
+        jsr al
+rd2:    ldy trk
+        jsr seek
+        lda VIA2                ; the density (bits 5, 6) from op
+        eor op
+        and #$9f
+        eor op
+        sta VIA2
+        and #$60                ; kr's loop for it: the density switches, the entry's pad
+        lsr
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda dsw0,x
+        sta densityswt
+        lda dsw1,x
+        sta densityswt + 1
+        lda dbr,x
+        sta bitrateswt + 1
+        lda d11,x
+        sta densty11sw
+        lda dpad,x
+        sta pad
+        jmp ck0
+dsw0:   .byte $50, $50, $50, $70
+dsw1:   .byte $fe, $fe, $fe, <(readloop11 - (densityswt + 2))
+dbr:    .byte <(readloop00 - (bitrateswt + 2)), <(readloop01 - (bitrateswt + 2))
+        .byte <(readloop10 - (bitrateswt + 2)), <(readloop11 - (bitrateswt + 2))
+d11:    .byte $70, $70, $70, $f0
+dpad:   .byte $ea, $ea, $ea, $0c
+; LOAD (op even, not 0): DATA held, CLK released: ready for the data; nwant bytes (0: 256) by rb to
+; trk/trkp (low, high), then jmp (want). A bad frame got the $FF record before this (DATA released).
+ld0:    lda trk
+        sta lpt
+        lda trkp
+        sta lpt + 1
+        lda #$02
+        sta PB                  ; ready for the data
+ld1:    jsr rb                  ; Y 0 after it
+        sta (lpt),y
+        inc lpt
+        bne ld3
+        inc lpt + 1
+ld3:    dec nwant
+        bne ld1
+        jmp (want)              ; idle, or code just loaded
+seek:   tya                     ; to track Y from cur: two half-steps (10 ms each) a track, then 41 ms
+        sec                     ; to settle. Clobbers all.
+        sbc cur
+        beq dr
+        sty cur
+        ldy #1
+        bcs s0                  ; in
+        ldy #$ff
+        eor #$ff
+        adc #1                  ; (carry clear)
+s0:     sty dir
+        asl
+        sta tgt                 ; half-steps
+        jmp hs
+dr:     rts
+mof:    lda VIA2                ; motor and LED off
+        and #$f3
+        sta VIA2
+        rts
+hs:     lda VIA2                ; a half-step: the phase (bits 0, 1) + dir
+        clc
+        adc dir
+        eor VIA2
+        and #$03
+        eor VIA2
+        sta VIA2
+        ldx #8
+        jsr dly
+        dec tgt
+        bne hs
+        ldx #32
+dly:    ldy #0                  ; X units of 1280 cycles (0: 256)
+d1:     dey
+        bne d1
+        dex
+        bne dly
+        rts
+ap:     eor VIA2                ; phase A (bits 0, 1), then 41 ms
+        and #$03
+        eor VIA2
+        sta VIA2
+        ldx #32
+        jmp dly
+al:     ldx ph1                 ; between tracks), so a half-step out first, then ph1: 90 degrees each
+        dex
+        txa
+        jsr ap
+        lda ph1
+        jmp ap
+ck0:    lda #RDP0               ; no header seen: the host unperms it to 0 (no track is 0)
+        sta ck
+        jmp next
+iex:    ldx #9                  ; CLK and DATA held: 9 x 256 polls of 15 cycles, about 35 ms
+ie1:    lda PB
+        and #$85
+        cmp #$05
+        bne ix
+        dey
+        bne ie1
+        dex
+        bne ie1
+        jmp out
+ix:     jmp idle
+out:    jsr mof
+o0:     ldx #64
+o1:     lda PB
+        tay
+        lsr
+        lsr
+        lsr
+        and #$10
+        sta PB                  ; ATNA follows ATN, lines released
+        tya
+        and #$85
+        beq oq                  ; quiet
+        cmp #$04                ; CLK alone, after a quiet bus?
+        bne o0
+        txa
+        bne o0
+os:     ldy #8                  ; idle comes here too: a session start in a session is the host's
+oc:     lda PB
+        and #$85
+        cmp #$04
+        bne out                 ; out, not o0: from idle the motor is on (out keeps it off)
+        dey
+        bne oc
+        lda #$02
+        sta PB                  ; DATA held: seen (Y is 0)
+ow:     lda PB
+        and #$04
+        beq idle                ; the host let CLK go
+        dey
+        bne ow
+        beq out                 ; not within 3.3 ms (a host lost mid-start): DATA released at o1, motor off
+oq:     txa
+        beq o1
+        dex
+        bpl o1                  ; always
+idle:   lda #0
+        sta PB                  ; lines released
+        tax
+        tay
+i1:     lda PB
+        bpl i3
+        jmp cmd
+i3:     and #$05
+        cmp #$04                ; CLK alone: a session start (the host's every command opens with one)
+        beq os
+        cmp #$05
+        bne i2
+        jmp iex
+i2:     dex
+        bne i1
+        dey
+        bne i1
+        jsr mof                 ; about 1.5 s quiet: the session ends (motor off), the drive back to a
+        ldx #0                  ; silent device on ATN: a lost host leaves the bus clean after that. Into
+        jmp o1                  ; out with its quiet count done (idle was quiet): a session start that
+                                ; races the timeout is still taken
+pg4e:
+.assert pg4e <= CMDB, error, "srv5: the code runs into the command"
+
+        .org $0100              ; the stack page: init runs once, below boot's body, before any block
+ini:
+start:  cld
+        lda $1c0b
+        ora #$01
+        sta $1c0b               ; ACR: port A latched at byte-ready
+        lda #$ee
+        sta PCR                 ; read mode, byte-ready to V
+        lda #0
+        sta DDRA
+        lda #RDP0
+        sta ck
+        lda BTRK                ; the DOS's track for drive 0, aligned with the phase now
+        sta cur
+        lsr                     ; C: odd (track 1's phase); even: 2 half-steps off
+        lda VIA2
+        and #$03
+        bcs ia
+        eor #$02
+ia:     sta ph1
+        ldy cur
+        bne i0
+        lda #42                 ; the DOS never knew: recalibrate, ph1 a guess (the host has the DOS
+        sta cur                 ; read first: fast2.md)
+        iny
+        jsr seek
+        jsr al
+i0:     jmp out
+iniend:
+.assert iniend <= $0180, error, "srv5: init runs into boot's body"

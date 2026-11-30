@@ -1253,6 +1253,52 @@ class Srv4Odd(Srv4):
     BOOT_T = 17
 
 
+class Srv5(Srv4):
+    """srv5.s (srv4 with kr as its reader) through Srv4's sequence. The image: kr's tables (zero page and
+    KR_PAGE) and srv5's chunks in the first stream, which JSRs an RTS (rb's `dl`), and the second only
+    JSRs init. The wire is srv4's, so is h4."""
+    KR_PAGE = 0x0700
+
+    def build(self, hw=False):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        import kr_tabs
+        from test_gcr_drive import build_org
+        c = {"gen_tabs": gen_tabs}
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
+            kr_tabs.write(os.path.join(tmp, "kr_tabs.inc"), self.KR_PAGE)
+            c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
+            srv, _, sl = build_org(os.path.join(LAB, "srv5.s"), tmp)
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("HW",) if hw else ())
+        c["srvl"] = sl
+        with open(os.path.join(LAB, "srv5.s")) as f:
+            seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
+        self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
+        names = [("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"), ("ini", "iniend")]
+        chunks, off = [], 0
+        for a, b in names:
+            n = sl[b] - sl[a]
+            chunks.append((sl[a], srv[off:off + n]))
+            off += n
+        self.assertEqual(off, len(srv))
+        tabs = kr_tabs.image(self.KR_PAGE)
+        zp = sorted(a for a in tabs if a < 0x100)
+        pg = sorted(a for a in tabs if a >= 0x100)
+        self.assertLess(zp[-1], sl["zstart"], "srv5: the zero-page tables run into the loop")
+        tchunks = [(zp[0], bytes(tabs.get(a, 0) for a in range(zp[0], zp[-1] + 1))),
+                   (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
+        print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
+              len(tabs)), file=sys.stderr)
+        c["imga"] = self.records(tchunks + chunks, sl["dl"])
+        c["imgb"] = self.records([], sl["start"])
+        return c
+
+
+class Srv5Odd(Srv5):
+    BOOT_T = 17
+
+
 def blank_d81(name=b"LAB9", ident=b"L9"):
     """A freshly formatted D81: header at 40/0, BAM at 40/1 and 40/2, an empty directory at 40/3."""
     img = bytearray(3200 * 256)
