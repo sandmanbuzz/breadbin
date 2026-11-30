@@ -25,6 +25,9 @@
 ; bad, not a QUIT). op: 0 QUIT; else bits 0-4 1 (READ), bits 5-6 the density (the host knows the zone),
 ; bit 7 recalibrate first (from 42 to the stop). trk is the drive's count (the host's Seeker keeps the
 ; offset to the physical track), trkp the physical track the headers must say.
+; op even (not 0): LOAD. trk/trkp an address (low, high), nwant n (0: 256), want[0..1] where to jump
+; after: the drive releases CLK and holds DATA (ready; a bad frame's $FF record has DATA released), the
+; host sends n bytes with the command's flips, the drive stores them and jumps (idle: a plain load).
 ; READ: busy (CLK held), motor on (330 ms more if it was off), seek, then each wanted sector as its
 ; header comes round, sent as srv ATNL does (sector, d254..d0, d255, the data checksum, the header's
 ; checksum: 259 bytes; the host compares the last with s ^ t ^ the disk ID); then idle. A command
@@ -186,7 +189,7 @@ cx:     eor op,x
         lda op
         bne c3
         jmp ($fffc)             ; QUIT: the DOS's reset
-c3:     jmp rng                 ; READ: nwant 1-21, trk 1-42, else the $FF record (trkp and want: no header matches)
+c3:     jmp x12                 ; op bit 0: READ (rng), else LOAD
 bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
 zend:
 .assert zend <= op, error, "srv4: zero page code runs into the command"
@@ -430,6 +433,44 @@ rn1:    ldy trk
         jmp rd0                 ; X $FF from the check: rd0's spin-up
 k11e:
 .assert k11e <= HOLE11E, error, "srv4: k11"
+; LOAD (op even, not 0): DATA held, CLK released: ready for the data; nwant bytes (0: 256) by rb to
+; trk/trkp (low, high), then jmp (want). A bad frame got the $FF record before this (DATA released).
+        .org HOLE12
+k12:
+x12:    lsr                     ; A is op
+        bcs jr                  ; READ
+        lda #$02
+        sta PB                  ; ready for the data
+        bcc ld1                 ; always
+k12e:
+.assert k12e <= HOLE12E, error, "srv4: k12"
+        .org HOLE13
+k13:
+ld1:    jsr rb                  ; Y 0 after it
+        sta (trk),y
+        inc trk
+        jmp ld2
+k13e:
+.assert k13e <= HOLE13E, error, "srv4: k13"
+        .org HOLE14
+k14:
+ld2:    bne ld3
+        inc trkp
+ld3:    dec nwant
+        bne ld1
+        beq lx                  ; always
+k14e:
+.assert k14e <= HOLE14E, error, "srv4: k14"
+        .org HOLE15
+k15:
+lx:     jmp (want)              ; idle, or code just loaded
+k15e:
+.assert k15e <= HOLE15E, error, "srv4: k15"
+        .org HOLE17
+k17:
+jr:     jmp rng                 ; READ: nwant 1-21, trk 1-42, else the $FF record (trkp and want: no header matches)
+k17e:
+.assert k17e <= HOLE17E, error, "srv4: k17"
 
         .org $078f              ; after the tables; gen_rd's H block is dead by now
 hi:
