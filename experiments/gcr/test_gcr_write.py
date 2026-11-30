@@ -839,13 +839,18 @@ class Srv4(unittest.TestCase):
             ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
         return recs, (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
 
-    def read(self, lab, c, cmd, nblk, secs=40):
-        """One command; returns (ok, res, [(sector, ck, block)], per ms a block)."""
+    def read(self, lab, c, cmd, nblk, secs=40, load=None):
+        """One command; returns (ok, res, [(sector, ck, block)], per ms a block). load: bytes a LOAD
+        sends after the command (h4's pld), then nblk records as a READ's."""
         hl = c["hl"]
         lab.mon("device c:")
         lab.poke(hl["cmdb"], cmd, "c")
         lab.poke(hl["nblk"], bytes([nblk]), "c")
-        ok, res = self.h4(lab, c, "prd", secs)
+        lab.poke(hl["n"], b"\0", "c")      # rtail clears it; a LOAD without blocks never gets there
+        if load is not None:
+            lab.poke(0x4000, load, "c")
+            lab.poke(hl["nld"], bytes([len(load) & 255, 0x00, 0x40]), "c")
+        ok, res = self.h4(lab, c, "prd" if load is None else "pld", secs)
         n = lab.peek(hl["n"], hl["n"], "c")[0]
         recs, per = [], 0
         if n:
@@ -882,6 +887,23 @@ class Srv4(unittest.TestCase):
     def pc8(self, lab):
         return Sil.pc_of(self, lab, 8)
 
+    def boot(self, lab, c):
+        """The DOS's read of BOOT_T, boot.s, the two streams, a session."""
+        lab.mon("device 8:")
+        z, t22 = self.dos_read(lab, self.BOOT_T)
+        self.assertEqual((z, t22), (1, self.BOOT_T), "the DOS's read before boot")
+        lab.poke(0x0500, c["boot"])
+        lab.mon("r pc=0500")
+        lab.mon("device c:")
+        lab.poke(c["horg"], c["h4"], "c")
+        self.stream(lab, c, c["imga"], "pboot")
+        for _ in range(2):                  # gen_rd: about 25 ms
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.enter()
+        self.stream(lab, c, c["imgb"], "pstr")
+        self.session(lab, c)
+
     def test_boot_and_read(self):
         c = self.build()
         g, hl = c["gen_tabs"], c["hl"]
@@ -889,20 +911,7 @@ class Srv4(unittest.TestCase):
         with open(lab.img, "rb") as f:
             orig = f.read()
         try:
-            lab.mon("device 8:")
-            z, t22 = self.dos_read(lab, self.BOOT_T)
-            self.assertEqual((z, t22), (1, self.BOOT_T), "the DOS's read before boot")
-            lab.poke(0x0500, c["boot"])
-            lab.mon("r pc=0500")
-            lab.mon("device c:")
-            lab.poke(c["horg"], c["h4"], "c")
-            self.stream(lab, c, c["imga"], "pboot")
-            for _ in range(2):                  # gen_rd: about 25 ms
-                lab.s.sendall(b"x\n")
-                time.sleep(1.0)
-                lab.enter()
-            self.stream(lab, c, c["imgb"], "pstr")
-            self.session(lab, c)
+            self.boot(lab, c)
             for i, t in enumerate(self.TRACKS):
                 ns = gcr.sectors(t)
                 op = 0x9f if t == 1 else 0x1f
@@ -978,7 +987,7 @@ class Srv4(unittest.TestCase):
                 lab.enter()
             pc, via = self.pc8(lab), lab.peek(0x1c00, 0x1c00)[0]
             print("after 3 s idle: drive pc $%04x, VIA2 $%02x" % (pc, via), file=sys.stderr)
-            self.assertTrue(sl["out"] <= pc < sl["os"], "the idle timeout did not end the session")
+            self.assertTrue(sl["out"] <= pc < sl["os"] or sl["oq"] <= pc < sl["idle"], "the idle timeout did not end the session")
             self.assertEqual(via & 0x04, 0, "the idle timeout left the motor on")
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, 19, [0, 7]), 2)
             self.assertTrue(ok and res == 0 and self.blocks_ok(19, recs, orig, (0, 7)) == [] and len(recs) == 2,
@@ -994,7 +1003,7 @@ class Srv4(unittest.TestCase):
             lab.enter()
             pc, via, pb = self.pc8(lab), lab.peek(0x1c00, 0x1c00)[0], lab.peek(0x1800, 0x1800)[0]
             print("host lost mid-start: drive pc $%04x, VIA2 $%02x, PB $%02x" % (pc, via, pb), file=sys.stderr)
-            self.assertTrue(sl["out"] <= pc < sl["os"], "a host lost mid-start: the drive not in out")
+            self.assertTrue(sl["out"] <= pc < sl["os"] or sl["oq"] <= pc < sl["idle"], "a host lost mid-start: the drive not in out")
             self.assertEqual(via & 0x04, 0, "a host lost mid-start left the motor on")
             self.assertEqual(pb & 0x02, 0, "a host lost mid-start: the drive still holds DATA")
             lab.mon("device c:")
@@ -1293,6 +1302,125 @@ class Srv5(Srv4):
         c["imga"] = self.records(tchunks + chunks, sl["dl"])
         c["imgb"] = self.records([], sl["start"])
         return c
+
+
+    WRITES = ((1, 20), (1, 3), (19, 0), (25, 17), (31, 9), (35, 16))
+
+    def load(self, g, op, t, want, n, addr, jump, b=None, hk=None):
+        """A LOAD's command: op (even), t and want as a READ's (the write's), then want[16] the count
+        (0: 256), want[17..18] where, want[19..20] the jump; hk (a write's): want[1], the header checksum
+        the wanted header must carry."""
+        f = bytearray(self.cmd(g, op, t, want, b=b)[:25])
+        if hk is not None:
+            f[5] = g.rd_perm(hk)
+        f[20:25] = bytes([n & 255, addr & 255, addr >> 8, jump & 255, jump >> 8])
+        x = self.SEED
+        for v in f:
+            x ^= v
+        return bytes(f + bytes([x]))
+
+    def write(self, lab, c, t, s_, data, ident, hk=None, op=0x1e):
+        """Two LOADs: the block's first 256 GCR bytes to BUF (then idle), the last 69 to BUF2 with the
+        jump to wr; the drive writes s_ on t and reads it back. ident: the disk's two ID bytes, for the
+        header checksum the drive matches (hk overrides it). Returns read()'s tuple."""
+        g, sl = c["gen_tabs"], c["srvl"]
+        if hk is None:
+            hk = s_ ^ t ^ ident[0] ^ ident[1]
+        gb = gcr.datablock(data)
+        ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
+        self.assertTrue(ok and res == 0 and not recs, "the write's first LOAD (res %d)" % res)
+        return self.read(lab, c, self.load(g, op, t, [s_], 69, 0x0100, sl["wr"], hk=hk), 1, load=gb[256:])
+
+    @staticmethod
+    def dos_job(lab, job, t, s_):
+        lab.poke(0x0006, bytes([t, s_]))
+        lab.poke(0x0000, bytes([job]))
+        for _ in range(10):
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.enter()
+            if lab.peek(0, 0)[0] < 0x80:
+                break
+        return lab.peek(0, 0)[0]
+
+    def test_write(self):
+        """W1: a sector per zone (track 1 twice, with a recalibration) written from host-encoded GCR, each
+        read back by the drive and compared by the host; then whole-track READs (the neighbours intact),
+        then QUIT and the DOS's own jobs read every written sector."""
+        c = self.build()
+        g, sl = c["gen_tabs"], c["srvl"]
+        import kr_tabs
+        self.assertFalse(set(kr_tabs.image(self.KR_PAGE)) & set(range(self.KR_PAGE, self.KR_PAGE + 26)),
+                         "srv5: the command (CMDB, 26 bytes) on kr's tables")
+        lab = Lab("srv5w")
+        with open(lab.img, "rb") as f:
+            img = bytearray(f.read())
+        rnd = __import__("random").Random(64)
+        o = d64_offset(18, 0)
+        ident = img[o + 0xa2:o + 0xa4]
+        try:
+            self.boot(lab, c)
+            # a header checksum that is not the disk's: the drive must find no header to write on
+            ok, res, recs, _ = self.write(lab, c, 19, 1, bytes(256), ident, hk=19 ^ 1 ^ ident[0] ^ ident[1] ^ 1)
+            print("write 19/1, wrong hk: %s" % [r[:2] for r in recs], file=sys.stderr)
+            self.assertTrue(ok and res == 0, "the wrong-hk write: stuck (res %d)" % res)
+            self.assertEqual([r[0] for r in recs], [FFSEC], "the wrong-hk write: not refused")
+            ok, res, recs, _ = self.write(lab, c, 19, 2, bytes(256), ident, op=0x9e)
+            print("write 19/2, recalibrate bit: %s" % [r[:2] for r in recs], file=sys.stderr)
+            self.assertTrue(ok and res == 0, "the recalibrating write: stuck (res %d)" % res)
+            self.assertEqual([r[0] for r in recs], [FFSEC], "a write with the recalibrate bit: not refused")
+            for t, s_ in self.WRITES:
+                if (t, s_) == (1, 3):           # a write never recalibrates (below the stop the physical 1541 has
+                    ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x9f, 9, [0]), 1)  # stale track-1 headers):
+                    self.assertTrue(ok and res == 0 and len(recs) == 1, "the recalibration")  # a READ aimed at 9 does
+                data = bytes(rnd.randrange(256) for _ in range(256))
+                ok, res, recs, _ = self.write(lab, c, t, s_, data, ident)
+                print("write %d/%d: %s" % (t, s_, [r[:2] for r in recs]), file=sys.stderr)
+                self.assertTrue(ok and res == 0, "write %d/%d: stuck (res %d)" % (t, s_, res))
+                o = d64_offset(t, s_)
+                img[o:o + 256] = data
+                self.assertEqual(self.blocks_ok(t, recs, img, (s_,)), [], "write %d/%d: the read-back" % (t, s_))
+                self.assertEqual(len(recs), 1)
+            for t in sorted({t for t, _ in self.WRITES}):
+                ns = gcr.sectors(t)
+                ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, range(ns)), ns)
+                self.assertTrue(ok and res == 0, "track %d after the writes: stuck" % t)
+                self.assertEqual(self.blocks_ok(t, recs, img, range(ns)), [], "track %d after the writes" % t)
+                self.assertEqual(sorted(r[0] for r in recs), list(range(ns)))
+                print("track %d after the writes: %d blocks ok" % (t, len(recs)), file=sys.stderr)
+            ok, res, recs, _ = self.read(lab, c, self.quit(g), 0)
+            lab.mon("device 8:")
+            for _ in range(3):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            print("after QUIT: drive pc $%04x, $22 %d, VIA2 $%02x" % (self.pc8(lab), lab.peek(0x22, 0x22)[0],
+                  lab.peek(0x1c00, 0x1c00)[0]), file=sys.stderr)
+            bumped = False
+            for pas in range(2):                # a second pass after a bump, should the first fail
+                bad = False
+                for t, s_ in reversed(self.WRITES):     # track 35 first: the DOS learns where the head is
+                    z0 = self.dos_job(lab, 0xb0, t, 0)
+                    z = self.dos_job(lab, 0x80, t, s_)
+                    got = lab.peek(0x0300, 0x03ff)
+                    o = d64_offset(t, s_)
+                    print("DOS %d/%d: seek %02x read %02x %s, $22 %d" % (t, s_, z0, z, "same" if got == img[o:o + 256]
+                          else "DIFFERENT", lab.peek(0x22, 0x22)[0]), file=sys.stderr)
+                    bad = bad or (z, got) != (1, bytes(img[o:o + 256]))
+                if not bad or pas:
+                    break
+                print("bump: %02x, $22 %d" % (self.dos_job(lab, 0xc0, 1, 0), lab.peek(0x22, 0x22)[0]), file=sys.stderr)
+                bumped = True
+        finally:
+            lab.close()
+        with open(lab.img, "rb") as f:
+            back = f.read()
+        for t, s_ in self.WRITES:
+            o = d64_offset(t, s_)
+            print("d64 %d/%d: %s" % (t, s_, "same" if back[o:o + 256] == img[o:o + 256] else "DIFFERENT"), file=sys.stderr)
+        self.assertEqual(back[:len(img)], bytes(img), "VICE's d64 after the writes")
+        self.assertFalse(bad, "the DOS's reads")
+        self.assertFalse(bumped, "the DOS needed a bump after QUIT: its $22 is not where the head is")
 
 
 class Srv5Odd(Srv5):

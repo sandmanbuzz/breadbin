@@ -21,13 +21,14 @@ import ultimate  # noqa: E402
 import debugstream  # noqa: E402
 import gcr  # noqa: E402
 from margin import get_cfg, set_cfg  # noqa: E402
-from test_gcr_write import Srv4, FFSEC, Seeker  # noqa: E402
+from test_gcr_write import Srv4, Srv5, FFSEC, Seeker  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
 DEV = [8]                # the drive under test (--dev)
 COLD = 100              # ms of a released bus before any memory access
-JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6}
+JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6, "pld": 7}
+LDB = 0x8c00             # a LOAD's bytes (--write: a block's GCR, 325), between the patterns and SCR
 
 
 def pattern(seed, t, s):
@@ -107,12 +108,17 @@ class Gate:
         u.writemem(hl["cnt"], bytes([len(img) & 255, len(img) >> 8]))
         return self.go(entry)
 
-    def read(self, cmd, nblk):
+    def read(self, cmd, nblk, load=None):
+        """load: the bytes h4's pld sends after the command (a LOAD), then nblk records as prd's."""
         u, hl = self.u, self.hl
         self.cold()
         u.writemem(hl["cmdb"], cmd)
         u.writemem(hl["nblk"], bytes([nblk]))
-        ok, res, polls = self.go("prd")
+        u.writemem(hl["n"], b"\0")
+        if load is not None:
+            u.writemem(LDB, load)
+            u.writemem(hl["nld"], bytes([len(load) & 255, LDB & 255, LDB >> 8]))
+        ok, res, polls = self.go("prd" if load is None else "pld")
         n = u.readmem(hl["n"], 1)[0] if ok else 0
         recs, per = [], 0
         if n:
@@ -186,6 +192,8 @@ def main():
     ap.add_argument("--dosread", action="store_true", help="only the slow path: the DOS reads sectors 0 and n-1 of every track (errors), then 1/0 against the pattern")
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--cycles", type=int, default=1, help="--seq/--map: this many boots, each ended by QUIT and the DOS's checks (the fallback's path: srv4 -> DOS -> srv4)")
+    ap.add_argument("--srv", type=int, default=4, choices=(4, 5), help="the server: srv4, or srv5 (kr's reader, the writer)")
+    ap.add_argument("--write", default="", help="--srv 5: write these sectors (T/S,...: a pattern of seed + 500) after a read of their track, each read back by the drive; the DOS reads them after QUIT")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
     if a.cycles > 1 and not (a.seq or a.map):
@@ -193,8 +201,11 @@ def main():
     DEV[0] = a.dev
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a kill still runs the restore
 
-    t0 = Srv4("test_boot_and_read")
+    if a.write and a.srv != 5:
+        ap.error("--write needs --srv 5")
+    t0 = Srv5("test_write") if a.srv == 5 else Srv4("test_boot_and_read")
     c = t0.build(hw=True)
+    c["t0"] = t0
     g, hl = c["gen_tabs"], c["hl"]
     prg = bytes([0x01, 0x08]) + c["h4"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -360,7 +371,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
                 fails += row.count("+") != len(row)
             tracks = ()
         else:
-            tracks = (a.seq or "19,25,31,1r,19").split(",")
+            tracks = () if a.write else (a.seq or "19,25,31,1r,19").split(",")
         pl = [0.0]
 
         def rd(cm, n):
@@ -397,7 +408,38 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             fails += not good
             gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
                     ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
-        if not (a.map or a.seq):
+        sl = c["srvl"]
+        for ts in (a.write.split(",") if a.write else ()):
+            rc = ts.endswith("r")
+            t, s_ = (int(x) for x in ts.rstrip("r").split("/"))
+            ns = gcr.sectors(t)
+            n0 = len(sk.log)
+            ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)  # the head's count learnt first (a write never
+            for r in recs:                                         # recalibrates: the Seeker does, at SAFE)
+                if sk.good(t, r):
+                    known.setdefault((t, r[0]), r[2])              # the neighbours' reference: this read
+            gt.note(step="read %d before the write" % t, ok=ok, res=res, cmds=ncmd, sk=sk.log[n0:], n=len(recs),
+                    nbad=len(bad_blocks(t, recs, known, range(ns), idx)) if (t, 0) in known else None)
+            data = pattern(a.seed + 500, t, s_)
+            gb = gcr.datablock(data)
+            ok1, res1, p1, recs1, _ = gt.read(c["t0"].load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
+            ok, res, polls, recs, _ = gt.read(c["t0"].load(g, 0x1e, t, [s_], 69, 0x0100, sl["wr"], b=t - sk.off,
+                                                           hk=s_ ^ t ^ idx), 1, load=gb[256:])
+            bad = bad_blocks(t, recs, {(t, s_): data}, [s_], idx)
+            good = ok1 and res1 == 0 and not recs1 and ok and res == 0 and len(recs) == 1 and not bad
+            fails += not good
+            gt.note(step="write %d/%d" % (t, s_), ok=(ok1, ok), res=(res1, res), s=(p1, polls), order=[r[:2] for r in recs], bad=bad[:2], good=good)
+            if good:
+                known[(t, s_)] = data
+                learnt.add((t, s_))
+        for t in sorted({int(ts.split("/")[0]) for ts in a.write.split(",")} if a.write else ()):
+            ns = gcr.sectors(t)                     # every written track again: the neighbours intact
+            ok, res, recs, ncmd = sk.get(t, range(ns))
+            bad = bad_blocks(t, recs, known, range(ns), idx)
+            good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
+            fails += not good
+            gt.note(step="track %d after the writes" % t, ok=ok, res=res, cmds=ncmd, n=len(recs), bad=bad[:4], nbad=len(bad), good=good)
+        if not (a.map or a.seq or a.write):
             break
         ok, res, polls, _, _ = gt.read(Srv4.quit(g), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
@@ -422,7 +464,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             gt.note(step="learnt by DOS", ok=sok, n=nck, of=len(learnt), differ=diff[:8],
                     ndiffer=len(diff), err_not_00=errs[:8])
             fails += bool(diff) or bool(errs) or not sok or nck != len(learnt)
-    if a.map or a.seq:
+    if a.map or a.seq or a.write:
         out["fails"] = fails
         return
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5], b=31 - sk.off), 3)

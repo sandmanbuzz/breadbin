@@ -10,6 +10,8 @@
 ;          bytes at REC + 5k (sector, checksum, timer A high, timer B low, header checksum); n the
 ;          records received.
 ;   pex:   a session start, the exit signal: CLK and DATA held 50 ms.
+;   pld:   a session start, a LOAD command at cmdb, nld bytes (0: 256) from ldp; nblk records after it as prd
+;          (srv5's write: the LOAD jumps to the writer, which reads the sector back).
 ; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released; 3 (HW) a KERNAL call.
 ; -D HW: a PRG with a BASIC stub for the real machine (hw4.py): a dispatcher (disp) instead of jmp *, and
 ; pscr, a KERNAL script interpreter for the DOS side (patterns, mute81, the boot's M-W and M-E).
@@ -134,6 +136,106 @@ b2:     dec cnt
         bne sb
         jmp okd
 
+; urel: U2 = U relocated by iob (rxs3), for the receive
+urel:   lda base
+        ora #$08                ; the reads after an assert see ATN's pin as 1
+        lsr
+        lsr
+        eor base
+        sta iob
+        ldx #0
+ur:     txa
+        eor iob
+        tay
+        lda U,x
+        sta U2,y
+        inx
+        bne ur
+        rts
+; scmd: the preamble and the command at cmdb; sn: sn_n bytes (0: 256) from (ip) on the same flips (fl
+; carries the next flip's sense). Two bits a flip, (DATA, CLK) from bit 7 down, 90 or more cycles apart.
+scmd:   lda #ASR
+        sta DDRA                ; the preamble
+        ldy #30
+pa:     dey
+        bne pa
+        lda #REL
+        sta DDRA
+        ldy #18
+pb:     dey
+        bne pb
+        sta fl                  ; REL: the next flip is an assert
+        lda #<cmdb
+        sta ip
+        lda #>cmdb
+        sta ip+1
+        lda #CMDN
+        sta sn_n
+sn:     ldy #0
+cb:     lda (ip),y
+        sta cur
+        lda #4
+        sta c4
+cf:     lda #0
+        asl cur                 ; DATA: b7, b5, b3, b1
+        bcc f0
+        ora #$20
+f0:     asl cur                 ; CLK: b6, b4, b2, b0
+        bcc f1
+        ora #$10
+f1:     ora base
+        sta PORT
+        lda fl
+        eor #REL ^ ASR
+        sta fl
+        sta DDRA                ; the flip
+        ldx #18                 ; 90 or more to the next
+fd:     dex
+        bne fd
+        dec c4
+        bne cf
+        iny
+        cpy sn_n
+        bne cb
+        lda base
+        sta PORT                ; lines released
+        rts
+; pld: a LOAD (op even, not 0, in cmdb: trk/trkp the drive address, nwant the count, want the jump):
+; the command, the drive's ready (CLK released, DATA held; DATA released is the $FF record of a bad
+; frame: res 2), nld bytes (0: 256) from ldp; then, nblk not 0, nblk records as prd (a write's verify).
+pld:    jsr setup
+        jsr sst
+        jsr urel
+        jsr scmd
+        ldy #40                 ; 200 cycles: the drive's busy comes about 74 after the last flip
+lw:     dey
+        bne lw
+        ldx #0
+        lda #12
+        sta wn
+lr:     bit PORT                ; CLK released (the drive past its check)
+        bvs lr1
+        dex
+        bne lr
+        dey
+        bne lr
+        dec wn
+        bne lr
+        jmp e1
+lr1:    bit PORT
+        bpl lr2                 ; DATA held: ready for the data
+        jmp e2
+lr2:    lda ldp
+        sta ip
+        lda ldp+1
+        sta ip+1
+        lda nld
+        sta sn_n
+        jsr sn
+        lda nblk
+        bne lr3
+        jmp okd
+lr3:    jmp rtail
 pss:    jsr setup
         jsr sst
         jmp okd
@@ -188,60 +290,9 @@ dm1:    dey
 
 prd:    jsr setup
         jsr sst
-        lda base
-        ora #$08                ; the reads after an assert see ATN's pin as 1
-        lsr
-        lsr
-        eor base
-        sta iob
-        ldx #0
-ur:     txa                     ; U2 = U relocated by iob (rxs3)
-        eor iob
-        tay
-        lda U,x
-        sta U2,y
-        inx
-        bne ur
-        lda #ASR
-        sta DDRA                ; the preamble
-        ldy #30
-pa:     dey
-        bne pa
-        lda #REL
-        sta DDRA
-        ldy #18
-pb:     dey
-        bne pb
-        sta fl                  ; REL: the next flip is an assert
-        ldx #0
-cb:     lda cmdb,x
-        sta cur
-        lda #4
-        sta c4
-cf:     lda #0
-        asl cur                 ; DATA: b7, b5, b3, b1
-        bcc f0
-        ora #$20
-f0:     asl cur                 ; CLK: b6, b4, b2, b0
-        bcc f1
-        ora #$10
-f1:     ora base
-        sta PORT
-        lda fl
-        eor #REL ^ ASR
-        sta fl
-        sta DDRA                ; the flip
-        ldy #18                 ; 90 or more to the next
-fd:     dey
-        bne fd
-        dec c4
-        bne cf
-        inx
-        cpx #CMDN
-        bne cb
-        lda base
-        sta PORT                ; lines released
-        ldy #40                 ; 200 before the ready poll: busy comes about 74 after the last flip
+        jsr urel
+        jsr scmd
+rtail:  ldy #40                 ; 200 before the ready poll: busy comes about 74 after the last flip
 pw:     dey
         bne pw
         lda #$ff
@@ -405,7 +456,7 @@ dp0:    lda hgo
         lda jt - 1, x
         sta dj + 2
 dj:     jmp $ffff
-jt:     .word pboot, pstr, pss, prd, pex, pscr
+jt:     .word pboot, pstr, pss, prd, pex, pscr, pld
 hgo:    .byte 0
 ; pscr: a KERNAL script at (ip), ops: 0 end; 1 lfn n bytes: a command on lfn (n 1-255); 2 page: 256
 ; bytes from page to lfn 2; 3 page: 256 bytes from lfn 2 into page; 4: lfn 15's error channel, its
@@ -572,4 +623,7 @@ res:    .byte 0
 done:   .byte 0
 cnt:    .word 0
 cmdb:   .res CMDN
+sn_n:   .byte 0
+nld:    .byte 0
+ldp:    .word 0
 .assert REC >= cmdb + CMDN && REC + 5 * 22 <= DEST * 256, error, "h4: the records overlap"

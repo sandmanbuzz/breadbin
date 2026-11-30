@@ -38,9 +38,14 @@ o3    = $21
 hk    = $22                     ; the 259th byte: the matched header's checksum (rd_perm)
 hix   = $23                     ; the wanted sector's index in want
 lpt   = $3e                     ; LOAD's pointer ($3E, $3F)
+wfl   = $28                     ; bit 7: the hunt writes the wanted sector (then reads it back)
+wk    = $29                     ; byte-readies from the header's o4 to the write's sync (per bit rate)
 SEED  = $a5
 RDP0  = $21                     ; rd_perm(0): 'no header', the host unperms it to 0
-CMDB  = $0600
+CMDB  = KR_PAGE                 ; the table page's first 34 bytes are free (kr_tabs.pack)
+BUF   = $0600                   ; a write's GCR: 325 bytes, the first 256 here
+BUF2  = $0100                   ; and the last 69 at the stack page's bottom (idle keeps SP at $FF; the
+                                ; LOAD's and the seek's JSRs stay above $01F0)
 op    = CMDB                    ; the command: op, trk, trkp, nwant, want[21], check
 trk   = CMDB + 1
 trkp  = CMDB + 2
@@ -70,7 +75,8 @@ fs:     bit VIA2                ; a sync
         bne fs
         dey
         bne fs
-tmo:    lda #0                  ; no sync, no wanted header, a bad command: a $FF record, then idle
+tmo:    lsr wfl                 ; not writing any more
+        lda #0                  ; no sync, no wanted header, a bad command: a $FF record, then idle
         sta nwant
         tax
         txs
@@ -134,6 +140,11 @@ hit:    sta secp
         lda $00,x
         eor KR_PAGE + KR_B3,y
         sta hk
+        bit wfl
+        bpl sy
+        cmp want+1              ; a write: hk must be the host's (track, sector, id): a header misread
+        bne fnd                 ; into the wanted sector is not written on
+        jmp wrt                 ; a fixed path per zone, give or take a byte-ready (dwk)
 sy:     bit VIA2                ; the data block's sync
         bmi sy
         lda DATA
@@ -286,12 +297,26 @@ cx:     eor op,x
         bne bad
         lda op
         bne c3
-        jmp ($fffc)             ; QUIT: the DOS's reset
+        ldy #9                  ; QUIT: the head into zone 1, whose density the reset sets, so the DOS (its
+        jsr seek                ; $22 0) learns the track from a header; 9, not 1: a count off by the stop
+                                ; (as far back as track -2, hardware-notes.md) still lands in zone 1
+        jmp ($fffc)             ; the DOS's reset
 c3:     lsr
         bcc c4
         jmp rng                 ; op bit 0: READ
 c4:     jmp ld0                 ; else LOAD
 bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
+w3:     lda #$10
+        bit VIA2
+        beq bad                 ; PB4 low: write-protected (the DOS checks it in software; so do we)
+        lsr
+        sta PB                  ; busy
+        lda #1
+        sta nwant               ; one wanted header, whatever the frame says
+        lda #$80
+        sta wfl
+        ldx #$ff                ; rd0's spin-up
+        jmp rng
 pg3e:
 .assert pg3e <= $0400, error, "srv5: page 3"
 
@@ -343,6 +368,8 @@ rd2:    ldy trk
         sta densty11sw
         lda dpad,x
         sta pad
+        lda dwk,x
+        sta wk
         jmp ck0
 dsw0:   .byte $50, $50, $50, $70
 dsw1:   .byte $fe, $fe, $fe, <(readloop11 - (densityswt + 2))
@@ -350,11 +377,56 @@ dbr:    .byte <(readloop00 - (bitrateswt + 2)), <(readloop01 - (bitrateswt + 2))
         .byte <(readloop10 - (bitrateswt + 2)), <(readloop11 - (bitrateswt + 2))
 d11:    .byte $70, $70, $70, $f0
 dpad:   .byte $ea, $ea, $ea, $0c
-; LOAD (op even, not 0): DATA held, CLK released: ready for the data; nwant bytes (0: 256) by rb to
-; trk/trkp (low, high), then jmp (want). A bad frame got the $FF record before this (DATA released).
-ld0:    lda trk
+dwk:    .byte 8, 8, 8, 8            ; the sync from about the gap's 5th byte (o4, ~4 bytes of decode, 7 more): mid-gap
+wrt:    ldx wk                  ; the header's gap: wk bytes, then the block's sync
+wg:     bvc wg
+        clv
+        dex
+        bne wg
+        lda #$ff
+        sta DDRA
+        sta DATA
+        lda #$ce
+        sta PCR                 ; write
+        ldx #5
+ws:     bvc ws
+        clv
+        dex
+        bne ws
+wb:     lda BUF,x               ; X 0: the 325 GCR bytes
+wb1:    bvc wb1
+        clv
+        sta DATA
+        inx
+        bne wb
+wc:     lda BUF2,x
+wc1:    bvc wc1
+        clv
+        sta DATA
+        inx
+        cpx #69
+        bne wc
+        lda #$55                ; a gap byte, so the last one is clocked out whole
+we:     bvc we
+        clv
+        sta DATA
+we1:    bvc we1
+        lda #$ee
+        sta PCR                 ; read
+        lda #0
+        sta DDRA
+        lsr wfl
+        jmp find
+; LOAD (op even, not 0): DATA held, CLK released: ready for the data; want[16] bytes (0: 256) by rb to
+; want[17..18] (low, high), then jmp (want[19..20]); trk, trkp, nwant, want[0..15] are left for the code
+; jumped to (wr: a READ's). A bad frame got the $FF record before this (DATA released).
+wr:     bit op                  ; LOAD 2's jump: a write never recalibrates (below the stop of some 1541s
+        bmi wx                  ; lie stale headers that say track 1, hardware-notes.md 2026-11-28); the host
+        jmp w3                  ; recalibrates by a READ
+wx:     jmp tmo
+ld0:    lda want + 17
         sta lpt
-        lda trkp
+        lda want + 18
         sta lpt + 1
         lda #$02
         sta PB                  ; ready for the data
@@ -363,9 +435,9 @@ ld1:    jsr rb                  ; Y 0 after it
         inc lpt
         bne ld3
         inc lpt + 1
-ld3:    dec nwant
+ld3:    dec want + 16
         bne ld1
-        jmp (want)              ; idle, or code just loaded
+        jmp (want + 19)         ; idle, wr, or code just loaded
 seek:   tya                     ; to track Y from cur: two half-steps (10 ms each) a track, then 41 ms
         sec                     ; to settle. Clobbers all.
         sbc cur
@@ -464,7 +536,9 @@ oq:     txa
         beq o1
         dex
         bpl o1                  ; always
-idle:   lda #0
+idle:   ldx #$ff
+        txs                     ; BUF2 below: JSRs from here on stay at the page's top
+        lda #0
         sta PB                  ; lines released
         tax
         tay
@@ -486,7 +560,7 @@ i2:     dex
         jmp o1                  ; out with its quiet count done (idle was quiet): a session start that
                                 ; races the timeout is still taken
 pg4e:
-.assert pg4e <= CMDB, error, "srv5: the code runs into the command"
+.assert pg4e <= BUF, error, "srv5: the code runs into the write buffer"
 
         .org $0100              ; the stack page: init runs once, below boot's body, before any block
 ini:

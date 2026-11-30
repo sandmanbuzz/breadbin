@@ -518,3 +518,24 @@ For a read, that is the drive: it decodes during the read, when it would be wait
 5. **The module**, then the head-to-head (above).
 
 Each step ends with one hardware run as its gate, not a series of probes. A hardware-only failure gets a plan by class first (VICE, drive A, the physical drive), not an open-ended series of probes.
+
+## W1 measured: a sector written from host GCR (2026-11-30)
+
+`srv5` is `srv4`'s wire and states with Krill's read loop (`kr.s`, `krloop.inc`, BSD-3, "Loader by Krill"), plus a writer: 1,167 bytes, `experiments/gcr/srv5.s`.
+
+**The protocol: two LOADs.** LOAD 1 puts the block's first 256 GCR bytes at `$0600`. LOAD 2 puts the last 69 at `$0100` (the stack page's bottom; the stack stays above `$01C0`) and jumps to `wr`. LOAD 2's frame is a READ of one sector, plus want[1], the header checksum rd_perm'd. `wr` refuses three things with the `$FF` record: a frame with the recalibrate bit, a write-protected disk (VIA2 PB4) and more than one wanted sector (it forces nwant to 1). The hunt then writes at a header only when track, sector and checksum all match: dwk byte-readies into the gap, 5 sync bytes, 325 GCR bytes, a `$55`. It turns write mode off and reads the block back with the read loop, and the host compares it. The buffers sit clear of the decode tables, so no table rebuild is needed. This departs from the plan above, as does the read-back through the decoder in place of the raw compare (fewer bytes, and the read-back's check is the decode's own).
+
+**A write never recalibrates.** After a recalibration, the physical 1541 sits two tracks below track 1, over stale headers that say track 1 (hardware-notes.md, 2026-11-28; the owner says a stop can be as far back as -2). A recalibrated write would find "track 1, sector s, the right ID" there and write below the DOS's track 1, and its read-back would look perfect. So the host recalibrates with a READ aimed at track 9, learns the offset from two headers that agree (the Seeker), and writes with plain counts. The drive refuses a write frame with op bit 7.
+
+**QUIT parks the head at the drive's track 9** before `jmp ($fffc)`. The DOS's reset leaves `$22` at 0 and zone 1's density, and learns its track from the first header it reads, so the head must be in zone 1. With the stop as far back as -2, a count to 9 lands on 6 to 9.
+
+**Results** (f1feb0b, the R1 check added after):
+- VICE, both boot tracks: a write with the wrong header checksum is refused. 6 writes (1/20; 1/3 after a READ recalibration; 19/0, 25/17, 31/9, 35/16) read back byte-exact. Every written track then reads whole, with every block equal to the image. After QUIT the DOS reads all 6 with no bump, and the d64 equals the expected image.
+- Physical JiffyDOS 1541: the same 6. The recalibration learnt an offset of -2. Every written track re-reads whole with 0 bad blocks against its own read before the write. After QUIT the DOS reads 6/6 with error 00, all equal.
+- Drive A: the same, offset 0.
+- Time: 0.31 s plus 0.4 to 0.9 s a write, with the harness's REST round trips. The up-link is about 360 cycles a byte (117 ms for 325 bytes), and the rest is the wait for the sector. Not a drive figure. W2 targets the up-link.
+
+**Open, from the W1 gate:**
+- The write's position: dwk is per zone and not measured against a ±2% speed mismatch with the drive that formatted the disk. The gate counts the sync start near the gap's 8th byte and the block's end within a byte of the original's.
+- The write-protect refusal is untested, and the host sees it as "no header". The module needs a status of its own for it.
+- The disk ID is checked only through the checksum's XOR. A swapped disk whose id1^id2 matches takes the write; c64fs should check the disk before a batch.
