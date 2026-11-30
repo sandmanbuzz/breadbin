@@ -196,16 +196,20 @@ def main():
     ap.add_argument("--probe", action="store_true", help="--write: map each written track raw (probe5) before and after its write: where our block lands, the tail gap left")
     ap.add_argument("--write", default="", help="--srv 5: write these sectors (T/S,...: a pattern of seed + 500) after a read of their track, each read back by the drive; the DOS reads them after QUIT")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
+    ap.add_argument("--up", default="", help="--srv 5: W2's up-link (h4's fsend, up5) after the session instead of reads: sets UP1,UP2,UP3,UP4,UD separated by ';' (all: Srv5.UP_SETS), slow to fast, --up-n random pages each besides 4 fixed")
+    ap.add_argument("--up-n", type=int, default=4)
     a = ap.parse_args()
     if a.cycles > 1 and not (a.seq or a.map):
         ap.error("--cycles needs --seq or --map")
     DEV[0] = a.dev
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # a kill still runs the restore
 
-    if a.write and a.srv != 5:
-        ap.error("--write needs --srv 5")
+    if (a.write or a.up) and a.srv != 5:
+        ap.error("--write and --up need --srv 5")
     t0 = Srv5("test_write") if a.srv == 5 else Srv4("test_boot_and_read")
     c = t0.build(hw=True)
+    if a.up:                    # the resident h4 has the first set's waits
+        c = t0.up_build(c, up_sets(t0, a.up)[0], hw=True)
     c["t0"] = t0
     g, hl = c["gen_tabs"], c["hl"]
     prg = bytes([0x01, 0x08]) + c["h4"]
@@ -358,6 +362,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
         gt.note(step="session", ok=ok, res=res, polls=polls)
         if not (ok and res == 0):
             raise RuntimeError("session")
+        if a.up:
+            fails += up_sweep(a, u, c, g, gt)
         if a.map:
             out["map"] = {}
             for t in [int(x) for x in a.map.split(",")]:
@@ -457,7 +463,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
             fails += not good
             gt.note(step="track %d after the writes" % t, ok=ok, res=res, cmds=ncmd, n=len(recs), bad=bad[:4], nbad=len(bad), good=good)
-        if not (a.map or a.seq or a.write):
+        if not (a.map or a.seq or a.write or a.up):
             break
         ok, res, polls, _, _ = gt.read(Srv4.quit(g), 0)
         gt.note(step="quit", ok=ok, res=res, polls=polls)
@@ -482,7 +488,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             gt.note(step="learnt by DOS", ok=sok, n=nck, of=len(learnt), differ=diff[:8],
                     ndiffer=len(diff), err_not_00=errs[:8])
             fails += bool(diff) or bool(errs) or not sok or nck != len(learnt)
-    if a.map or a.seq or a.write:
+    if a.map or a.seq or a.write or a.up:
         out["fails"] = fails
         return
     ok, res, polls, recs, _ = gt.read(Srv4.cmd(g, 0x1f, 31, [3, 20, 5], b=31 - sk.off), 3)
@@ -524,6 +530,75 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     fails += not (r["ok"] and r["res"] == 0 and r["err"] and r["err"][0] in ("73", "00"))
     out["mute_s"] = round(time.time() - tm, 1)
     out["fails"] = fails
+
+
+HOST_LABELS = ("hgo", "done", "res", "cmdb", "nblk", "n", "nld", "fup", "upt", "ek", "sts", "kerr", "cnt", "start", "disp")
+
+
+def up_sets(t0, spec):
+    return t0.UP_SETS if spec == "all" else [tuple(int(x) for x in z.split(",")) for z in spec.split(";")]
+
+
+def up_sweep(a, u, c, g, gt):
+    """W2 on the machine: per set, fsend's waits poked into the resident h4 (the layout is the same; only
+    fsend's bytes differ), up5 LOADed, then per page a 1-byte LOAD jumping to it and fsend's 256 bytes; the
+    page comes back as a block. A step per set: exact pages, cycles a byte, ms for a 325-byte block."""
+    t0, sl, hl, horg = c["t0"], c["srvl"], c["hl"], c["horg"]
+    base = 0x801                        # the PRG's load address (horg is its start, past the BASIC stub)
+    sets = up_sets(t0, a.up)
+    rnd = random.Random(a.seed + 25)
+    pats = [bytes(range(256)), bytes(256), b"\xff" * 256, bytes([0x55, 0xaa]) * 128]
+    pats += [bytes(rnd.randrange(256) for _ in range(256)) for _ in range(a.up_n)]
+    gt.cold()
+    u.writemem(0x5000, t0.up_tables())
+    cur, fails = c["h4"], 0
+    for ds in sets:
+        cu = t0.up_build(c, ds, hw=True)
+        # fsend's waits move the code after it (and jt's entries); disp's loop, where the CPU spins, and the
+        # host's labels must not move: then the whole image goes in while it spins (hgo 0 in it, as it is)
+        dp, je = hl["disp"] - base, hl["jt"] - base
+        if cu["horg"] != horg or len(cu["h4"]) != len(cur) or cu["h4"][dp:je] != cur[dp:je] \
+                or any(cu["hl"][k] != hl[k] for k in HOST_LABELS + ("jt",)):
+            raise RuntimeError("up %s: h4's disp or host labels moved" % (ds,))
+        if cu["h4"] != cur:
+            gt.cold()
+            u.writemem(base, cu["h4"])
+            cur = cu["h4"]
+        bad, cycs, wrong, stuck = 0, [], [], None
+        for k, d in enumerate(pats):
+            ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], len(cu["up"]), 0x0600, sl["idle"]), 0, load=cu["up"])
+            if not (ok and res == 0):
+                stuck = "up5's LOAD, page %d: ok %s res %s" % (k, ok, res)
+                break
+            gt.cold()
+            u.writemem(0x4800, d)
+            u.writemem(hl["fup"], b"\1")
+            try:
+                ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], 1, 0x06ff, 0x0600), 1, load=bytes(1))
+            finally:            # a later pld (--write's) must not send after its LOAD
+                gt.cold()
+                u.writemem(hl["fup"], b"\0")
+            if not ok:
+                stuck = "page %d: no done" % k
+                break
+            tm = u.readmem(hl["upt"], 2)
+            cycs.append(0xffff - (tm[0] | tm[1] << 8))
+            page = t0.map_raw(g, recs[0][2]) if res == 0 and len(recs) == 1 else None
+            if page != d:
+                bad += 1
+                wrong.append({"page": k, "res": res, "n": len(recs),
+                              "diff": None if page is None else [i for i in range(256) if page[i] != d[i]][:12]})
+                if page is None:
+                    stuck = "page %d: no block (res %s)" % (k, res)
+                    break
+        cy = max(cycs) if cycs else 0
+        good = bad == 0 and stuck is None
+        fails += not good
+        gt.note(step="up %s" % ",".join(map(str, ds)), good=good, pages=len(pats), bad=bad, wrong=wrong[:4],
+                stuck=stuck, cycles=cycs, per_byte=round(cy / 256, 1), ms_325=round(cy / 256 * 325 / 985.248, 1))
+        if stuck:       # the drive is lost: the later sets would be too
+            break
+    return fails
 
 
 def srv_decode(g, T, o):

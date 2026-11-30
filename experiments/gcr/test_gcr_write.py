@@ -1312,6 +1312,8 @@ class Srv5(Srv4):
 
 
     WRITES = ((1, 20), (1, 3), (19, 0), (25, 17), (31, 9), (35, 16))
+    WRPM = None     # test_write's writes at this drive speed (1/100 rpm), the rest at 300 (Srv5W*)
+    WOBBLE = None   # (VICE's Drive8WobbleFrequency, Drive8WobbleAmplitude) for the whole of test_write
 
     def load(self, g, op, t, want, n, addr, jump, b=None, hk=None):
         """A LOAD's command: op (even), t and want as a READ's (the write's), then want[16] the count
@@ -1450,7 +1452,7 @@ class Srv5(Srv4):
     UP_SETS = ((20, 20, 20, 28, 4), (20, 20, 20, 28, 2), (18, 18, 18, 24, 2), (16, 16, 16, 28, 2),
                (16, 18, 18, 24, 2), (16, 16, 16, 24, 2), (18, 16, 16, 24, 2), (16, 16, 18, 24, 2))
 
-    def up_build(self, c, ds):
+    def up_build(self, c, ds, hw=False):
         sys.path.insert(0, LAB)
         from test_gcr_drive import build_org
         ud = tuple("%s=%d" % (k, v) for k, v in zip(("UP1", "UP2", "UP3", "UP4", "UD"), ds))
@@ -1458,7 +1460,7 @@ class Srv5(Srv4):
             import gen_tabs
             gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
             up, _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % c["srvl"]["sgo"],) + ud[4:])
-            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud[:4])
+            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud[:4] + (("HW",) if hw else ()))
         return dict(c, up=up, h4=h4, horg=horg, hl=hl)
 
     def test_up(self):
@@ -1540,6 +1542,16 @@ class Srv5(Srv4):
         ident = img[o + 0xa2:o + 0xa4]
         try:
             self.boot(lab, c)
+            if self.WRPM or self.WOBBLE:    # the write's read path (header, read-back) at another speed
+                for r, v in (("Drive8RPM", self.WRPM), ("Drive8WobbleFrequency", self.WOBBLE and self.WOBBLE[0]),
+                             ("Drive8WobbleAmplitude", self.WOBBLE and self.WOBBLE[1])):
+                    was = lab.mon('resourceget "%s"' % r).strip()[-60:]
+                    if v:
+                        lab.mon('resourceset "%s" "%d"' % (r, v))
+                    now = lab.mon('resourceget "%s"' % r).strip()[-60:]
+                    print("%s: was %r, now %r" % (r, was, now), file=sys.stderr)
+                    if v:
+                        self.assertIn(str(v), now, "%s not set" % r)
             # a header checksum that is not the disk's: the drive must find no header to write on
             ok, res, recs, _ = self.write(lab, c, 19, 1, bytes(256), ident, hk=19 ^ 1 ^ ident[0] ^ ident[1] ^ 1)
             print("write 19/1, wrong hk: %s" % [r[:2] for r in recs], file=sys.stderr)
@@ -1559,8 +1571,14 @@ class Srv5(Srv4):
                 self.assertTrue(ok and res == 0, "write %d/%d: stuck (res %d)" % (t, s_, res))
                 o = d64_offset(t, s_)
                 img[o:o + 256] = data
-                self.assertEqual(self.blocks_ok(t, recs, img, (s_,)), [], "write %d/%d: the read-back" % (t, s_))
+                rb = self.blocks_ok(t, recs, img, (s_,))
+                if self.WRPM:   # read back at the write's speed, past kr's proven range: the reads at 300 judge
+                    print("write %d/%d: read-back at speed %s" % (t, s_, rb or "ok"), file=sys.stderr)
+                    continue
+                self.assertEqual(rb, [], "write %d/%d: the read-back" % (t, s_))
                 self.assertEqual(len(recs), 1)
+            if self.WRPM:                       # the rest at 300: the neighbours and the DOS read at speed
+                lab.mon('resourceset "Drive8RPM" "30000"')
             for t in sorted({t for t, _ in self.WRITES}):
                 ns = gcr.sectors(t)
                 ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, range(ns)), ns)
@@ -1605,6 +1623,27 @@ class Srv5(Srv4):
 
 class Srv5Odd(Srv5):
     BOOT_T = 17
+
+
+class Srv5W305(Srv5):   # the write's read path (header, read-back) 1.5% fast; VICE's writes take a cell a bit
+                        # whatever the rpm, so these say nothing of the tail margin (fast2.md, R4)
+    WRPM = 30450
+
+
+class Srv5W309(Srv5):   # 3% fast
+    WRPM = 30900
+
+
+class Srv5W315(Srv5):   # 5% fast: past kr's read path (its read-back fails), the write still lands right
+    WRPM = 31500
+
+
+class Srv5W291(Srv5):   # 3% slow
+    WRPM = 29100
+
+
+class Srv5Wob(Srv5):    # VICE's wobble on the whole run
+    WOBBLE = (2000, 300)
 
 
 def blank_d81(name=b"LAB9", ident=b"L9"):
