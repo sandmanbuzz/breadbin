@@ -193,17 +193,38 @@ class Writer(unittest.TestCase):
 
 
 V_WRITERS = {0x69, 0x65, 0x75, 0x6d, 0x7d, 0x79, 0x61, 0x71, 0xe9, 0xe5, 0xf5, 0xed, 0xfd, 0xf9, 0xe1, 0xf1,
-             0xb8, 0x24, 0x2c, 0x28, 0x40}
+             0xb8, 0x24, 0x2c, 0x28, 0x40, 0x6b}
 
 
 def step(m, mem):
-    """One instruction, with LAX abs ($AF) and SBX imm ($CB) added (py65 has no illegal opcodes)."""
+    """One instruction, with NOP abs ($0C), LAX abs ($AF), SBX imm ($CB), SAX zp ($87), ALR ($4B), ARR ($6B) added (py65 has no illegal opcodes)."""
     if mem[m.pc] == 0xcb:
         r = (m.a & m.x) - mem[m.pc + 1]
         m.x = r & 255
         m.p = (m.p & ~0x83) | (r & 0x80) | (0 if r & 255 else 0x02) | (0 if r < 0 else 0x01)
         m.pc += 2
         m.processorCycles += 2
+    elif mem[m.pc] == 0x87:                     # SAX zp
+        mem[mem[m.pc + 1]] = m.a & m.x
+        m.pc += 2
+        m.processorCycles += 3
+    elif mem[m.pc] == 0x4b:                     # ALR imm
+        t = m.a & mem[m.pc + 1]
+        m.a = t >> 1
+        m.p = (m.p & ~0x83) | (0 if m.a else 0x02) | (t & 1)
+        m.pc += 2
+        m.processorCycles += 2
+    elif mem[m.pc] == 0x6b:                     # ARR imm (binary)
+        t = m.a & mem[m.pc + 1]
+        r = (t >> 1) | (0x80 if m.p & 1 else 0)
+        m.a = r
+        m.p = ((m.p & ~0xc3) | (r & 0x80) | (0 if r else 0x02) | (r >> 6 & 1)
+               | (0x40 if (r >> 6 ^ r >> 5) & 1 else 0))
+        m.pc += 2
+        m.processorCycles += 2
+    elif mem[m.pc] == 0x0c:                     # NOP abs (reads, so 4 cycles)
+        m.pc += 3
+        m.processorCycles += 4
     elif mem[m.pc] == 0xaf:
         a = mem[m.pc + 1] | mem[m.pc + 2] << 8
         v = mem[a]
@@ -302,6 +323,114 @@ class Reader(unittest.TestCase):
                   % (track, cpb, n), file=sys.stderr)
         print("rd: %d code bytes, tables %d bytes at $%04x" % (len(code), len(next(iter(img.values()))), min(img)),
               file=sys.stderr)
+
+
+@unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
+class KrReader(unittest.TestCase):
+    """kr.s (Krill's loop shape, our tables) against the model read head of Reader: every bit rate,
+    disk speed 0.97..1.03, every phase of the CPU against the bit stream. Each read of $1C01 is timed at
+    its instruction's last cycle and gets the byte latched at the last byte-ready before it; per read
+    the margin (cycles since that byte-ready, cycles before the next) is collected, so the windows are
+    measured, not assumed. A byte-ready inside an instruction that writes V is applied twice over: the
+    run is repeated with it lost, and both must decode."""
+    PAGE = 0x0700
+
+    def build(self, tmp):
+        import kr_tabs
+        kr_tabs.write(os.path.join(tmp, "kr_tabs.inc"), self.PAGE)
+        code, org, lbl = build_org(os.path.join(LAB, "kr.s"), tmp)
+        nz = lbl["zend"] - lbl["zstart"]
+        return {lbl["zstart"]: code[:nz], lbl["start"]: code[nz:]}, lbl, kr_tabs.image(self.PAGE)
+
+    def run_one(self, parts, lbl, tabs, track, speed, phase, data, lose):
+        from py65.memory import ObservableMemory
+        cpb = gcr.cycles_per_byte(track)
+        hdr = gcr.header(track, 3, 0x30, 0x41)
+        other = gcr.header(track, 2, 0x30, 0x41)
+        junk = bytes((i * 7 + 1) & 255 for i in range(256))
+        sync = [(0xff, True)] * 5
+        stream = []
+        for h, d in ((other, junk), (hdr, data)):
+            stream += sync + [(b, False) for b in h] + [(0x55, False)] * 9
+            stream += sync + [(b, False) for b in gcr.datablock(d)] + [(0x55, False)] * 12
+        period = cpb * speed
+
+        def index(t):
+            return int((t + phase) // period)
+        mem = ObservableMemory()
+        m = MPU(memory=mem)
+        now, reads = [0], []
+        rate = {26: 3, 28: 2, 30: 1, 32: 0}[cpb]
+
+        def rd(a):
+            i = index(now[0])
+            cur = stream[i % len(stream)]
+            if a == 0x1c00:
+                return 0x04 | rate << 5 | (0 if cur[1] else 0x80)
+            if a == 0x1c01 and (lbl["zstart"] <= m.pc < lbl["zend"] or lbl["w0"] <= m.pc < lbl["dsw0"]):
+                t = now[0] + phase
+                reads.append((t - i * period, (i + 1) * period - t, m.pc, i))
+            return cur[0]
+        mem.subscribe_to_read([0x1c00, 0x1c01], rd)
+        mem.subscribe_to_write([0x1c00, 0x1c01, 0x1c03, 0x1c0b, 0x1c0c], lambda a, v: None)
+        for a, v in tabs.items():
+            mem[a] = v
+        for a, bs in parts.items():
+            for i, b in enumerate(bs):
+                mem[a + i] = b
+        for i, b in enumerate(hdr[::-1]):
+            mem[lbl["hdr"] + i] = b
+        m.pc = lbl["start"]
+        last, lost = index(0), 0
+        while mem[lbl["done"]] == 0 and m.processorCycles < 400_000:
+            op, pc0 = mem[m.pc], m.pc
+            now[0] = m.processorCycles + m.cycletime[op] - 1 if op not in (0x87, 0x4b, 0x6b, 0xaf, 0x0c) else \
+                m.processorCycles + {0x87: 3, 0x4b: 2, 0x6b: 2, 0xaf: 4, 0x0c: 4}[op] - 1
+            step(m, mem)
+            cur = index(m.processorCycles)
+            for i in range(last + 1, cur + 1):
+                if not stream[i % len(stream)][1]:
+                    if op in V_WRITERS:
+                        lost += op == 0xb8 and (lbl["zstart"] <= pc0 < lbl["zend"] or lbl["w0"] <= pc0 < lbl["dsw0"])
+                        if lose:
+                            continue
+                    m.p |= 0x40
+            last = cur
+        where = "track %d speed %.3f phase %d lose %s" % (track, speed, phase, lose)
+        self.assertTrue(mem[lbl["done"]], where + ": kr did not finish")
+        got = [mem[0x1ff - i] for i in range(256)]
+        self.assertEqual(got, [gen_tabs.rd_perm(b) for b in data], where)
+        cs = 0
+        for b in data:
+            cs ^= b
+        self.assertEqual(mem[lbl["ck"]], gen_tabs.rd_perm(cs), where)
+        return lost, reads
+
+    def test_kr_every_zone(self):
+        import random
+        with tempfile.TemporaryDirectory() as tmp:
+            parts, lbl, tabs = self.build(tmp)
+        self.assertLessEqual(lbl["zend"], 0x100)
+        self.assertLess(max(a for a in tabs if a < 0x100), lbl["zstart"], "kr: loop over its zero-page tables")
+        rnd = random.Random(5)
+        data = bytes(rnd.randrange(256) for _ in range(256))
+        for track in (1, 18, 25, 31):
+            cpb = gcr.cycles_per_byte(track)
+            n, lost, m3, m1 = 0, 0, [99, 99], [99, 99]
+            for speed in (0.97, 0.985, 1.0, 1.015, 1.03):
+                for phase in range(cpb):
+                    for lose in (False, True):
+                        lo, reads = self.run_one(parts, lbl, tabs, track, speed, phase, data, lose)
+                        lost += lo
+                        for mm in (m3, m1) if abs(speed - 1) < 0.02 else (m3,):
+                            mm[0] = min([mm[0]] + [r[0] for r in reads])
+                            mm[1] = min([mm[1]] + [r[1] for r in reads])
+                        n += 1
+            print("kr track %2d (%d cycles/byte): %d runs decode exactly; every read %.1f+ cycles after its "
+                  "byte-ready and %.1f+ before the next at 1.5%%, %.1f+ and %.1f+ at 3%%; %d byte-readies on "
+                  "a CLV" % (track, cpb, n, m1[0], m1[1], m3[0], m3[1], lost), file=sys.stderr)
+        print("kr: %d zero-page code bytes, %d entry bytes, tables %d bytes" % (
+            len(parts[lbl["zstart"]]), len(parts[lbl["start"]]), len(tabs)), file=sys.stderr)
 
 
 @unittest.skipUnless(MPU and shutil.which("ca65") and shutil.which("ld65"), "needs py65 and cc65")
