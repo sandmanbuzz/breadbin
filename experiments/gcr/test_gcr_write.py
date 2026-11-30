@@ -1320,6 +1320,73 @@ def gcr_header_ts(hdr):
     return d[3], d[2]
 
 
+class KrLab(unittest.TestCase):
+    """kr.s, the compact on-the-fly reader, in every zone and on the extended tracks: per track seek.s
+    steps the head, cap.s finds a header, kr reads that sector as VICE made it from the image (DOS-format
+    GCR) and must give the image's bytes and checksum. RPM: the drive's speed in 1/100 rpm (VICE's
+    Drive8RPM): the subclasses read 3% slow and 3% fast, where the sim (test_gcr_drive.KrReader) puts the
+    edge of the envelope."""
+    TRACKS = (17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41)
+    RPM = 30000
+
+    def test_read_every_zone(self):
+        from test_gcr_drive import KrReader
+        import gen_tabs
+        cap, _ = assemble("cap.s")
+        seek, _ = assemble("seek.s")
+        with tempfile.TemporaryDirectory() as tmp:
+            parts, lbl, tabs = KrReader().build(tmp)
+        lab = Lab("kr%d" % self.RPM, tracks=42, extra=("-drive8rpm", str(self.RPM)))
+        with open(lab.img, "rb") as f:
+            orig = f.read()
+        orig += bytes(256 * 2000)
+        try:
+            _, cur, _ = Write2.header_here(self, lab, cap)
+            for tgt in self.TRACKS:
+                cpb = gcr.cycles_per_byte(tgt)
+                lab.poke(0x300, seek)
+                lab.poke(0x04, bytes([2 * abs(tgt - cur), 1 if tgt > cur else 0xff,
+                                      {26: 3, 28: 2, 30: 1, 32: 0}[cpb] << 5]))
+                self.assertTrue(lab.run(0x300, 0x03), "seek to %d" % tgt)
+                hdr, t, s_ = Write2.header_here(self, lab, cap)
+                self.assertEqual(t, tgt, "seek landed on track %d" % t)
+                cur = t
+                zp = bytes(tabs.get(a, 0) for a in range(0x100))
+                lab.poke(0x0700, bytes(tabs.get(a, 0) for a in range(0x700, 0x800)))
+                for a, bs in parts.items():
+                    if a < 0x100:
+                        zp = zp[:a] + bs + zp[a + len(bs):]
+                    else:
+                        lab.poke(a, bs)
+                lab.poke(4, zp[4:lbl["zend"]])
+                lab.poke(lbl["hdr"], bytes(hdr)[::-1])
+                self.assertTrue(lab.run(lbl["start"], lbl["done"], secs=20), "kr did not finish on track %d" % t)
+                page = lab.peek(0x100, 0x1ff)
+                got = bytes(gen_tabs.rd_unperm(page[0xff - i]) for i in range(256))
+                ck = gen_tabs.rd_unperm(lab.peek(lbl["ck"], lbl["ck"])[0])
+                off = d64_offset(t, s_)
+                want = orig[off:off + 256]
+                x = 0
+                for b in want:
+                    x ^= b
+                print("kr rpm %d track %2d sector %2d (%d cycles/byte): %s, checksum %s" % (
+                    self.RPM, t, s_, cpb, "matches" if got == want else "DIFFERS", "ok" if ck == x else "BAD"),
+                    file=sys.stderr)
+                self.assertEqual(got, want, "kr on track %d" % t)
+                self.assertEqual(ck, x, "checksum on track %d" % t)
+            lab.v._cmd("x")
+        finally:
+            lab.close()
+
+
+class KrLabSlow(KrLab):
+    RPM = 29100
+
+
+class KrLabFast(KrLab):
+    RPM = 30900
+
+
 def d64_offset(t, s):
     n = 0
     for tr in range(1, t):
