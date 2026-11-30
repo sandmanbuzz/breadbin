@@ -193,6 +193,7 @@ def main():
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--cycles", type=int, default=1, help="--seq/--map: this many boots, each ended by QUIT and the DOS's checks (the fallback's path: srv4 -> DOS -> srv4)")
     ap.add_argument("--srv", type=int, default=4, choices=(4, 5), help="the server: srv4, or srv5 (kr's reader, the writer)")
+    ap.add_argument("--probe", action="store_true", help="--write: map each written track raw (probe5) before and after its write: where our block lands, the tail gap left")
     ap.add_argument("--write", default="", help="--srv 5: write these sectors (T/S,...: a pattern of seed + 500) after a read of their track, each read back by the drive; the DOS reads them after QUIT")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     a = ap.parse_args()
@@ -420,6 +421,21 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
                     known.setdefault((t, r[0]), r[2])              # the neighbours' reference: this read
             gt.note(step="read %d before the write" % t, ok=ok, res=res, cmds=ncmd, sk=sk.log[n0:], n=len(recs),
                     nbad=len(bad_blocks(t, recs, known, range(ns), idx)) if (t, 0) in known else None)
+            def probe(when):
+                recs = []
+                for cm, n, ld in c["t0"].probe_cmds(c, t, b=t - sk.off):
+                    okp, resp, _, recs, _ = gt.read(cm, n, load=ld)
+                    if not (okp and resp == 0):
+                        break
+                good = okp and resp == 0 and len(recs) == 1
+                m = c["t0"].map_raw(g, recs[0][2]) if good else b""
+                ents = c["t0"].map_parse(m) if good else []
+                sec = c["t0"].map_sectors(ents)
+                gt.note(step="map %d/%d %s" % (t, s_, when), ok=okp, res=resp, n=len(sec), it=sec.get(s_),
+                        sec=sorted(sec.items()), ents=ents, raw=m.hex())
+                return good
+            if a.probe:
+                fails += not probe("before")
             data = pattern(a.seed + 500, t, s_)
             gb = gcr.datablock(data)
             ok1, res1, p1, recs1, _ = gt.read(c["t0"].load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
@@ -432,6 +448,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             if good:
                 known[(t, s_)] = data
                 learnt.add((t, s_))
+            if a.probe:
+                fails += not probe("after")
         for t in sorted({int(ts.split("/")[0]) for ts in a.write.split(",")} if a.write else ()):
             ns = gcr.sectors(t)                     # every written track again: the neighbours intact
             ok, res, recs, ncmd = sk.get(t, range(ns))

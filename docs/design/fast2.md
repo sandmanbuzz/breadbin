@@ -536,6 +536,60 @@ Each step ends with one hardware run as its gate, not a series of probes. A hard
 - Time: 0.31 s plus 0.4 to 0.9 s a write, with the harness's REST round trips. The up-link is about 360 cycles a byte (117 ms for 325 bytes), and the rest is the wait for the sector. Not a drive figure. W2 targets the up-link.
 
 **Open, from the W1 gate:**
-- The write's position: dwk is per zone and not measured against a ±2% speed mismatch with the drive that formatted the disk. The gate counts the sync start near the gap's 8th byte and the block's end within a byte of the original's.
+- The write's position: measured below (R4). It keeps the DOS's own margin.
 - The write-protect refusal is untested, and the host sees it as "no header". The module needs a status of its own for it.
 - The disk ID is checked only through the checksum's XOR. A swapped disk whose id1^id2 matches takes the write; c64fs should check the disk before a batch.
+
+## R4 measured: where a write lands (2026-11-30)
+
+**The probe.** `probe5.s` (at `BUF`, sent by LOAD) maps a track raw after a READ has put the head there at its density. From the next sync it records 42 entries of 6 bytes: the sync's length in 9-cycle polls, the GCR bytes o0, o2 and o3 after it, and the byte count up to the next sync's detection. The map goes to the host as a block. `hw4.py --probe` maps each written track before and after its write; on tracks 1, 19, 25 and 31 the DOS has just rewritten every sector, so a written sector's "before" is the DOS's own block in the same place. `.blocks/wr-margin.py` compares the two. The tuple per sector is (header stretch, data sync polls, data stretch, next sync polls); a stretch counts bytes from the first byte after a sync up to the next sync's detection, at 1-byte resolution.
+
+**The real drive's byte latch** (VICE does not model it): read DATA (`$1C01`) while still in the sync, before `clv`; without that read, o0 came back a byte late on the physical 1541. And leave no unread byte-ready between two bytes you read: with o1 skipped, o2 was stale. Code that counts byte-readies without reading (`srv5`'s `wg`, the probe's byte count) is not affected; what it reads after the count is the next byte, not a skipped one.
+
+**Results** (d1b9908, run pr8: the writer as in the code, with no `clv` after the switch to write; 11 writes a drive, 5 on track 1). Start: the data sync's detection against the same sector's DOS block, bytes (negative is earlier). Old gap left: the data stretch less 326 for our block (325 and the `$55`), less 325 for the DOS's; "DOS spread" is the least and most the DOS left behind the other sectors of that track (the track's last sector and the sectors this run wrote before aside).
+
+| Drive | Track/sector | Start | Sync polls, ours / DOS | Old gap left, ours / DOS | DOS spread |
+|---|---|---|---|---|---|
+| Physical 1541 | 1/3 | −1 | 11 / 11 | 3 / 4 | 3 to 6 |
+| Physical 1541 | 1/11 | −2 | 11 / 11 | 6 / 5 | 3 to 6 |
+| Physical 1541 | 1/15 | −1 | 8 / 11 | 5 / 4 | 3 to 6 |
+| Physical 1541 | 19/0 | −2 | 12 / 12 | 6 / 5 | 1 to 6 |
+| Physical 1541 | 19/9 | −2 | 12 / 13 | 4 / 3 | 1 to 6 |
+| Physical 1541 | 31/9 | −2 | 15 / 15 | 3 / 3 | 2 to 6 |
+| Physical 1541 | 31/3 | −2 | 14 / 15 | 5 / 5 | 2 to 6 |
+| Drive A | 1/3 | −1 | 9 / 17 | 9 / 6 | 6 to 8 |
+| Drive A | 1/11 | 1 | 11 / 15 | 8 / 8 | 6 to 8 |
+| Drive A | 1/15 | 0 | 8 / 14 | 8 / 8 | 6 to 8 |
+| Drive A | 19/0 | 0 | 9 / 18 | 19 / 17 | 17 |
+| Drive A | 19/9 | 0 | 9 / 18 | 19 / 17 | 17 |
+| Drive A | 31/9 | 0 | 10 / 18 | 9 / 9 | 8 to 9 |
+| Drive A | 31/3 | 0 | 11 / 18 | 10 / 9 | 8 to 9 |
+
+- Our least left is 3 (physical 1/3 and 31/9), inside the DOS's own spread on those tracks (3 to 6, 2 to 6). Against the same sector's DOS block: physical, 1 byte less (1/3) to 1 more; drive A, the same to 3 more (1/3: 9 against 6).
+- An earlier build with a `clv` after the switch to write (e8a44ec, pr7) lost a byte on track 1: that `clv` cleared zone 3's first write-mode byte-ready (26 cycles after the last count's, the switch is 23 to 27 after it), so a sixth `$FF` went out (track 1's sync 14 to 16 polls against 11). It is gone; the table is without it. In zone 3 the switch can still land before or after the next byte-ready (23 to 27 cycles against 26): when after, a read-mode byte-ready is counted as the first `$FF` and the sync is one byte (about 3 polls) shorter, as on 1/7 and 1/15 (8 polls). The block's place does not move (the count fixes it), and 4 `$FF`s are 32 one-bits, far over the 10 a sync needs.
+- 1/20, 25/17 and 35/16 are each track's last sector, so the track's tail gap follows them and there is no old gap to count. 35/16 is not on a DOS-rewritten track: its "before" is our own earlier write. 1/7 has no comparison: the probe's map (20 of 21 sectors) missed sector 7 in its "before" on both drives and in its "after" on drive A (the physical after: 6 left). Not explained; the missed sector may be where the map starts.
+- The next sector's sync length is unchanged within 2 polls wherever it follows a written block, and the DOS reads all 11 sectors back with error 00 on both drives.
+- Our data sync is 8 to 15 polls on both drives; the physical DOS writes 10 to 15, drive A's DOS 14 to 18. With the sync starting in the same place (start 0 or ±1), drive A's DOS block starts and ends 0 to 3 bytes later than ours: our block sits up to 3 bytes earlier there, leaving more of the old gap. Drive A's longer DOS syncs are unexplained; both the DOS and `kr` read our blocks there.
+- VICE (`Srv5.test_probe` on e8a44ec, tracks 1, 19, 25, 31): start −1 to −3 bytes, old gap left 9/17/12/10 against 8/17/12/9 for the same sector before the write. Not run without the `clv`.
+
+**What it means.** On the physical 1541 our block ends within a byte of where the DOS's rewrite of the same sector ends, and its sync starts 1 to 2 bytes earlier, out of the 8-to-9-byte header gap. On drive A our sync starts where the DOS's does but is shorter, so our block ends 0 to 3 bytes earlier than the DOS's. On both, what our write leaves of the old gap is inside, or above, the range the DOS itself leaves on the same track. That the tail margin is set by the speed of the drive that formatted the disk is inference, not measured: the table holds for this disk and these drives. Open: a sweep of VICE's drive RPM and wobble (write, then read back by the DOS) for how much speed difference the margin takes.
+
+## W2 measured under VICE: the up-link (2026-11-30)
+
+**The link.** A byte is 4 ATN flips (assert, release, assert, release). One host store to `$DD02` per flip sets ATN and a 2-bit pair on CLK and DATA at once: `$DD00` bits 3 to 5 are 0, so an output bit releases its line and an input bit asserts it (the CIA pin floats high into the 7406). The drive polls ATN (PB bit 7), mirrors ATNA, then reads PB 12 + UD cycles after its poll read, so the read falls after `sil.s`'s DATA glitch (over by 13). No timing is shared: a host stall only slows the link, and ATN flipping keeps the silencers fed. Lab code: `h4.s`'s `fsend` (host tables `UT1`..`UT4`, 4 x 256 bytes, built by the test's `up_tables`), `up5.s` (drive, 256 bytes into the stack page, sent back as a block), `Srv5.test_up`.
+
+**Decode.** PB's outputs (bits 1, 3) read 0, so r1 | r2 << 1 is K | n: n is the four data bits (DATA and CLK at each flip) and K the constant rest (ATN, ATNA, the device jumpers). The byte is (K | n2) ^ hi[n1] with hi[n] = n << 4 ^ K, one `eor abs,x` and no mask; up5 builds hi and the operand at entry (about 400 cycles), holding DATA until it listens, and the host waits for DATA's release before the first flip. Without that handshake the host started while the drive was building its table, and bytes went missing at the start.
+
+**Results** (`Srv5.test_up`, 8 patterns of 256 bytes: a ramp, `$00`, `$FF`, `$55AA`, 4 random; host gaps are UP + 8, 8, 8 and 17 cycles).
+
+| UP1..UP4, UD | Cycles a byte | ms for 325 | Result |
+|---|---|---|---|
+| 40, 40, 40, 32; 4 | 203.8 | 67.2 | exact |
+| 20, 20, 20, 28; 4 | 135.9 | 44.8 | exact |
+| 18, 18, 18, 24; 2 | 125.4 | 41.4 | exact |
+| 16, 16, 16, 28; 2 | 123.4 | 40.7 | exact |
+| 18, 16, 16, 24; 2 | 121.4 | 40.0 | exact |
+| 16, 16, 16, 24; 2 | 119.4 | 39.4 | exact |
+| 16, 16, 16, 24; 4 | 119.4 | 39.4 | 40 to 51 bytes wrong a pattern (CLK at flip 2, DATA and CLK at flip 3: read after the host's next flip) |
+
+The first decode (with masks) was about 116 drive cycles a byte; the host at 104 lost it entirely. The edge is the drive: its handler per byte is about 96 cycles plus the 7-cycle poll's latency, so the host's 119 leaves about 8 %. The gate (under 40 ms) is met under VICE with no margin to spare. Not measured: hardware (the silencers' mirroring, the lines' rise after a DDR switch). If hardware wants more room, the lever is to send the 256 data bytes and encode GCR on the drive (about 31 ms at the same rate), at the cost of drive RAM.

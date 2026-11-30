@@ -834,3 +834,12 @@ Physical JiffyDOS 1541 as device 8 (stock bus, 1581 muted), `srv4` under `experi
 - **Drive A and VICE** stop exactly at track 1: the same recalibration lands right there.
 - **The rule for any code that steps the head:** the mechanical stop is not track 1 on every 1541. Only a header read away from the stop says where the head is. `srv4` now reports the last header's track in its `$FF` record, and the host aims a recalibration at track 9 or higher and learns its offset from a header there (`docs/design/fast2.md`, path step 4, "The stop is not track 1"). With that: physical `--seq 2,19,1r,1,2,19,25,31,1r,19` and `2,17,19,1r,2,17,1,35,1r,2,18`, 0 failures, every recalibration learns an offset of -2; drive A, offset 0, 0 failures.
 - **How far it can be (owner, 2026-11-30):** a physical stop can sit as far back as track -2, three tracks below track 1. Aiming at track 9 keeps every such drive in zone 1 (the head lands on 6 at worst), which is why `srv5`'s QUIT parks there: the DOS's reset sets zone 1's density and learns its track from the first header it reads.
+
+### 2026-11-30, physical 1541: the GCR byte latch must be read in the sync, and no byte skipped between reads (fast2 session)
+
+A raw track map (`experiments/gcr/probe5.s`, `hw4.py --probe`) read correctly under VICE but wrong on the physical JiffyDOS 1541.
+
+- **The first byte after a sync.** Without a read of `$1C01` while still in the sync, before `clv`, o0 came back one byte late.
+- **Skipped bytes.** With o1 left unread between the reads of o0 and o2, o2 was stale.
+
+With both fixed, 19 of 19 sectors on track 19 mapped with their headers' sector numbers, and every zone mapped. Drive A and VICE showed neither effect. Code that only counts byte-readies (`srv5`'s header-gap count) is not affected. Results: `docs/design/fast2.md`, "R4 measured".

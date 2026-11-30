@@ -232,10 +232,71 @@ lr2:    lda ldp
         lda nld
         sta sn_n
         jsr sn
-        lda nblk
+        lda fup
+        beq lr4
+        ldy #40                 ; 200: the drive past the LOAD's jump into its receive loop
+lr5:    dey
+        bne lr5                 ; up5 holds DATA by now (it runs about 50 after the last flip)
+lr6:    bit PORT
+        bpl lr6                 ; up5 lets DATA go once it listens (its setup takes about 400)
+        jsr fsend
+lr4:    lda nblk
         bne lr3
         jmp okd
 lr3:    jmp rtail
+
+; fsend (W2, fast2.md): 256 bytes from UPD on the up-link, timed into upt (CIA 1 timer A, cycles). A flip a
+; 2-bit pair: one DDRA store sets ATN and the pair on CLK and DATA (PRA bits 3-5 are 0, so an output bit
+; releases its line, an input asserts it). Flips alternate assert, release; the drive reads each pair 16
+; to 22 cycles after its edge (sil.s's DATA glitch is over by 13), so the pair stands until the next flip.
+; UT1..UT4 hold a byte's four values (test_gcr_write's up_tables); the gaps are UP1..UP4 plus 8, 8, 8 and 17.
+.ifndef UP1
+UP1 = 16
+.endif
+.ifndef UP2
+UP2 = 16
+.endif
+.ifndef UP3
+UP3 = 16
+.endif
+.ifndef UP4
+UP4 = 8
+.endif
+UPD = $4800
+UT1 = $5000
+UT2 = $5100
+UT3 = $5200
+UT4 = $5300
+fsend:  lda #$ff
+        sta $dc04
+        sta $dc05
+        lda #$11
+        sta $dc0e               ; timer A from $FFFF
+        ldy #0
+ful:    ldx UPD,y
+        lda UT1,x
+        sta DDRA                ; F1: ATN asserted
+        wait UP1
+        lda UT2,x
+        sta DDRA                ; F2: released
+        wait UP2
+        lda UT3,x
+        sta DDRA                ; F3
+        wait UP3
+        lda UT4,x
+        sta DDRA                ; F4
+        wait UP4
+        iny
+        bne ful
+        lda #0
+        sta $dc0e               ; stopped
+        lda $dc04
+        sta upt
+        lda $dc05
+        sta upt+1
+        lda #REL                ; CLK and DATA released, ATN stays released (40 on from F4)
+        sta DDRA
+        rts
 pss:    jsr setup
         jsr sst
         jmp okd
@@ -626,4 +687,6 @@ cmdb:   .res CMDN
 sn_n:   .byte 0
 nld:    .byte 0
 ldp:    .word 0
+fup:    .byte 0
+upt:    .word 0
 .assert REC >= cmdb + CMDN && REC + 5 * 22 <= DEST * 256, error, "h4: the records overlap"

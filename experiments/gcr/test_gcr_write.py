@@ -1279,7 +1279,14 @@ class Srv5(Srv4):
             kr_tabs.write(os.path.join(tmp, "kr_tabs.inc"), self.KR_PAGE)
             c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
             srv, _, sl = build_org(os.path.join(LAB, "srv5.s"), tmp)
+            c["probe"], _, _ = build_org(os.path.join(LAB, "probe5.s"), tmp,
+                                         ("SGO=%d" % sl["sgo"],))
+            c["up"], _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % sl["sgo"],))
             c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("HW",) if hw else ())
+        with open(os.path.join(LAB, "srv5.s")) as f:
+            src = f.read()
+        for eq in (r"^secp\s*=\s*\$01\b", r"^nwant\s*=\s*CMDB \+ 3\b", r"^CMDB\s*=\s*KR_PAGE\b"):
+            self.assertTrue(re.search(eq, src, re.M), "probe5.s's copy of srv5's %s" % eq)
         c["srvl"] = sl
         with open(os.path.join(LAB, "srv5.s")) as f:
             seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
@@ -1330,6 +1337,179 @@ class Srv5(Srv4):
         ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
         self.assertTrue(ok and res == 0 and not recs, "the write's first LOAD (res %d)" % res)
         return self.read(lab, c, self.load(g, op, t, [s_], 69, 0x0100, sl["wr"], hk=hk), 1, load=gb[256:])
+
+    def probe_cmds(self, c, t, b=None):
+        """probe5 on track t: [(command, nblk, load)] for the host's read: the probe to BUF, a READ of t
+        (the head and the density), the jump to it; the last one's record is the map. b: the drive's count
+        for t (the Seeker's t - off on hardware)."""
+        g, sl, code = c["gen_tabs"], c["srvl"], c["probe"]
+        assert len(code) < 255
+        return [(self.load(g, 0x02, t, [0], len(code), 0x0600, sl["idle"], b=b), 0, code),
+                (self.cmd(g, 0x1f, t, [0], b=b), 1, None),
+                (self.load(g, 0x02, t, [0], 1, 0x06ff, 0x0600, b=b), 1, bytes(1))]
+
+    @staticmethod
+    def map_raw(g, blk):
+        """A probe5 record's block -> the drive's $0100 page as the probe left it (d_i sat at $01FF - i)."""
+        return bytes(g.rd_perm(blk[255 - j]) for j in range(256))
+
+    @staticmethod
+    def map_parse(m):
+        """probe5's page -> [(kind, sector or None, sync polls, bytes to the next sync)], kind 'h' (a header),
+        'd' (a data block) or '?'."""
+        out = []
+        for k in range(42):
+            sy, o0, o2, o3, lo, hi = m[6 * k:6 * k + 6]
+            kind = {0x52: "h", 0x55: "d"}.get(o0, "?")
+            sec = None
+            if kind == "h":
+                x = (o2 & 0x0f) << 6 | o3 >> 2
+                a, b = gcr.DEC.get(x >> 5), gcr.DEC.get(x & 31)
+                sec = None if a is None or b is None else a << 4 | b
+            out.append((kind, sec, sy, hi << 8 | lo))
+        return out
+
+    @staticmethod
+    def map_sectors(ents):
+        """{sector: (header stretch, data sync polls, data stretch, the next header's sync polls)}: a header
+        stretch is its 10 bytes and the gap; a data stretch its 325 and the tail gap."""
+        out = {}
+        for k in range(len(ents) - 2):
+            (a, s_, _, nh), (b, _, sd, nd), (c_, _, sn, _) = ents[k:k + 3]
+            if a == "h" and b == "d" and c_ == "h" and s_ is not None and s_ not in out:
+                out[s_] = (nh, sd, nd, sn)
+        return out
+
+    def probe(self, lab, c, t):
+        """-> (the map's entries, the page as received)."""
+        recs = None
+        for cmd, nblk, load in self.probe_cmds(c, t):
+            ok, res, recs, _ = self.read(lab, c, cmd, nblk, load=load)
+            self.assertTrue(ok and res == 0, "probe %d: stuck (res %d)" % (t, res))
+        self.assertEqual(len(recs), 1, "probe %d: the map" % t)
+        m = self.map_raw(c["gen_tabs"], recs[0][2])
+        return self.map_parse(m), m
+
+    def test_probe(self):
+        """R4: where a write lands. probe5 maps a track raw, a sector is written, the track is mapped again:
+        the header stretch says where our sync starts, the data stretch how much of the old tail gap is left.
+        VICE re-encodes a d64's tracks, so this proves the probe and the parse; the margin is hardware's."""
+        c = self.build()
+        lab = Lab("srv5p")
+        with open(lab.img, "rb") as f:
+            img = bytearray(f.read())
+        o = d64_offset(18, 0)
+        ident = img[o + 0xa2:o + 0xa4]
+        try:
+            self.boot(lab, c)
+            for t, s_ in ((1, 5), (19, 4), (25, 7), (31, 3)):
+                ents, m = self.probe(lab, c, t)
+                lab.mon("device 8:")
+                raw = lab.peek(0x0100, 0x01ff)
+                lab.mon("device c:")
+                self.assertEqual(m[3:6 * 42], raw[3:6 * 42], "probe %d: the page as received" % t)
+                before = self.map_sectors(ents)
+                print("track %d: %s" % (t, ents[:6]), file=sys.stderr)
+                print("track %d: before %s" % (t, sorted(before.items())), file=sys.stderr)
+                self.assertGreaterEqual(len(before), gcr.sectors(t) - 1, "track %d: the sectors mapped" % t)
+                ok, res, recs, _ = self.write(lab, c, t, s_, bytes(range(256)), ident)
+                self.assertTrue(ok and res == 0 and len(recs) == 1, "write %d/%d" % (t, s_))
+                after = self.map_sectors(self.probe(lab, c, t)[0])
+                print("track %d: sector %d before %s after %s" % (t, s_, before.get(s_), after.get(s_)),
+                      file=sys.stderr)
+                self.assertIn(s_, after)
+        finally:
+            lab.close()
+
+    @staticmethod
+    def up_tables():
+        """h4's UT1..UT4: per byte, the DDRA value of each flip (assert, release, assert, release), the
+        pair (DATA, CLK) as up5 decodes it: bits (4, 6), (5, 7), (0, 2), (1, 3). A 1 asserts its line."""
+        def v(a, ck, d):
+            return 0x07 | (0 if a else 0x08) | (0 if ck else 0x10) | (0 if d else 0x20)
+        return b"".join(bytes(v(a, b >> ck & 1, b >> dk & 1) for b in range(256))
+                        for a, dk, ck in ((1, 4, 6), (0, 5, 7), (1, 0, 2), (0, 1, 3)))
+
+    def up(self, lab, c, data):
+        """up5 (at BUF already) takes 256 bytes by h4's fsend and sends its page back: (ok, res, the page,
+        fsend's cycles)."""
+        g, sl, hl = c["gen_tabs"], c["srvl"], c["hl"]
+        lab.mon("device c:")
+        lab.poke(0x4800, data, "c")
+        lab.poke(hl["fup"], b"\1", "c")
+        try:
+            ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, 18, [0], 1, 0x06ff, 0x0600), 1, load=bytes(1))
+        finally:
+            lab.poke(hl["fup"], b"\0", "c")
+        t = lab.peek(hl["upt"], hl["upt"] + 1, "c")
+        page = self.map_raw(g, recs[0][2]) if ok and res == 0 and len(recs) == 1 else None
+        return ok, res, page, 0xffff - (t[0] | t[1] << 8)
+
+    # W2's sweep: (UP1, UP2, UP3, UP4, UD); the host's gaps are UP + 8, 8, 8, 17, the drive reads 12 + UD
+    # after the edge's poll read
+    UP_SETS = ((20, 20, 20, 28, 4), (20, 20, 20, 28, 2), (18, 18, 18, 24, 2), (16, 16, 16, 28, 2),
+               (16, 18, 18, 24, 2), (16, 16, 16, 24, 2), (18, 16, 16, 24, 2), (16, 16, 18, 24, 2))
+
+    def up_build(self, c, ds):
+        sys.path.insert(0, LAB)
+        from test_gcr_drive import build_org
+        ud = tuple("%s=%d" % (k, v) for k, v in zip(("UP1", "UP2", "UP3", "UP4", "UD"), ds))
+        with tempfile.TemporaryDirectory() as tmp:
+            import gen_tabs
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
+            up, _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % c["srvl"]["sgo"],) + ud[4:])
+            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud[:4])
+        return dict(c, up=up, h4=h4, horg=horg, hl=hl)
+
+    def test_up(self):
+        """W2: the up-link (h4's fsend, up5) carries 256 bytes exactly, several patterns, over UP_SETS from
+        slow to fast; prints cycles a byte and ms for a 325-byte block. Passes when the slowest set is
+        exact; the sweep's edge is in the log."""
+        c0 = self.build()
+        g, sl = c0["gen_tabs"], c0["srvl"]
+        lab = Lab("srv5u")
+        rnd = __import__("random").Random(25)
+        pats = [bytes(range(256)), bytes(256), b"\xff" * 256, bytes([0x55, 0xaa]) * 128]
+        pats += [bytes(rnd.randrange(256) for _ in range(256)) for _ in range(4)]
+        first = None
+        try:
+            self.boot(lab, c0)
+            lab.mon("device c:")
+            lab.poke(0x5000, self.up_tables(), "c")
+            for ds in self.UP_SETS:
+                c = self.up_build(c0, ds)
+                lab.mon("device c:")
+                lab.poke(c["horg"], c["h4"], "c")
+                bad, cycs = 0, []
+                for k, d in enumerate(pats):
+                    ok, res, _, _ = self.read(lab, c, self.load(g, 0x02, 18, [0], len(c["up"]), 0x0600, sl["idle"]),
+                                              0, load=c["up"])
+                    if not (ok and res == 0):
+                        print("up %s: up5's LOAD stuck (res %d)" % (ds, res), file=sys.stderr)
+                        bad = -1
+                        break
+                    ok, res, page, cyc = self.up(lab, c, d)
+                    diff = None if page is None else sum(a != b for a, b in zip(page, d))
+                    cycs.append(cyc)
+                    if diff != 0:
+                        print("up %s pattern %d: %s res %d, %s bytes wrong" % (ds, k, "ok" if ok else "STUCK", res,
+                              diff), file=sys.stderr)
+                        if page is not None:
+                            print(" got %s\nwant %s" % (page.hex(), d.hex()), file=sys.stderr)
+                            print("drive $0100: %s" % lab.peek(0x100, 0x1ff).hex(), file=sys.stderr)
+                        bad += 1
+                        if page is None:
+                            break
+                cyc = max(cycs) if cycs else 0
+                print("up %s: %s; %d cycles, %.1f a byte, %.1f ms for 325" % (ds, "EXACT" if bad == 0 else "BAD",
+                      cyc, cyc / 256, cyc / 256 * 325 / 985.248), file=sys.stderr)
+                if first is None:
+                    first = bad
+                if bad < 0:     # stuck: the drive is lost, the later sets would be too
+                    break
+        finally:
+            lab.close()
+        self.assertEqual(first, 0, "up: the slowest set received wrong")
 
     @staticmethod
     def dos_job(lab, job, t, s_):

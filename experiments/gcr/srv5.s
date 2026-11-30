@@ -387,8 +387,8 @@ wg:     bvc wg
         sta DDRA
         sta DATA
         lda #$ce
-        sta PCR                 ; write
-        ldx #5
+        sta PCR                 ; write, 23 to 27 after the byte-ready: zone 3's next (26) is the first
+        ldx #5                  ; $FF's or a read-mode one counted as it; no clv here (one cost a byte, R4)
 ws:     bvc ws
         clv
         dex
