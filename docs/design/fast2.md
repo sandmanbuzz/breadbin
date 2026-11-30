@@ -492,3 +492,29 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 - **Silencing: yes.** The only other device expected on an average bus is a printer, which Breadbin has not accounted for so far. Re-evaluate when explicit printer support comes in.
 - **VICE first, hardware as the answer and the gate.** VICE for iteration. Targeted hardware runs are cheap enough to answer questions, and are the usual gate.
 - **New questions.** Take the most obvious reasonable path, by the usual priorities: what the user would expect, least surprise, no lost function, unblocking, progress. Batch the major calls that would block hard; the owner passes over them occasionally.
+
+## Reset (2026-11-30): the drive is a pump
+
+A new session took the branch over. What stands: the read server (`srv4`, 863 bytes) is green on VICE, the physical JiffyDOS 1541 and drive A, at 3 to 4 revolutions a track with the screen on (about 35 to 45 ms a block; v1 is 113). Both silencers pass on hardware. What has not moved since 2026-11-27: write, the 1581, the module, the head-to-head. The harness hardening was needed (the stop offset is real), but from here on harness work happens only when it blocks a gate.
+
+**Division of labour, the rule.** The wire costs about two sector times a block, the disk one. So:
+1. Put as few bytes on the wire as the format allows.
+2. Give any other work to whichever CPU is idle at that point in the pipeline.
+3. Have the drive do only what must be cycle-locked to the head.
+
+For a read, that is the drive: it decodes during the read, when it would be waiting on the disk anyway, and the host is idle then. For a write, it is the host: it GCR-encodes sector n+1 while the drive waits for sector n's header and writes it. The DOS's split (the drive encodes in a pass of its own, `$F78F`) puts the encode on the critical path. Krill's save borrows exactly that ROM routine.
+
+**Write, decided:**
+- **The host sends GCR** (325 bytes a data block, the tail included). The drive needs no encoder tables, so there is no write mode to switch into: the writer is a few dozen bytes beside `srv4`. The buffer goes over the decode tables (`$0300` up). After a write batch the host re-sends `gen_rd` (211 bytes) by LOAD, and the drive rebuilds them (about 20 ms). Writes come in batches, as planned.
+- **Verify is a raw compare.** The buffer is the GCR, so the drive reads the written sector back and compares it byte for byte (`cmp buf,x`). That needs no tables, and every sector of a batch verifies in the revolution after it.
+- **Placement is the host's.** The drive reports the next header it sees, and the host sends the wanted sector that comes round soonest. For a new file, c64fs may allocate the sector under the head. Later, not in W1.
+- **The up-link is the bottleneck, and nobody has a fast one.** Krill's host-to-drive link is one bit a DATA toggle, used for file names. `srv4`'s LOAD is 2 bits a flip, with flips 90 or more cycles apart: about 360 cycles a byte, so 325 bytes take 117 ms. Bit pairs on ATN with DATA read late would be about 160 (a silenced 1541 glitches DATA for up to 13 cycles after each flip). The up-link's goal is to get as close to the down-link's 75 cycles a byte as the bus allows.
+
+**Order, each step gated by a number:**
+1. **W1, write end to end on the existing LOAD link.** The writer, the raw verify and the table rebuild; the lab host encodes with `tools/gcr.py`. Gate: byte-exact in every zone on VICE, and the DOS reads every written sector back. Then the physical 1541. Report ms a block.
+2. **W2, the up-link.** Measure the candidates in VICE, then the best one on hardware. Gate: 325 bytes in under 40 ms with the screen on.
+3. **R, the host's receive loop at 70 cycles a byte or less** (wire-order bytes, fixed flip registers). Gate: 3 revolutions a track in zones 1 and 2, screen on.
+4. **1581.** The controller does the MFM and the drive has 8 KB, so the drive reads a track a revolution into its RAM and sends it on the same link. Gate: faster than JiffyDOS on the FNX-1591.
+5. **The module**, then the head-to-head (above).
+
+Each step ends with one hardware run as its gate, not a series of probes. A hardware-only failure gets a plan by class first (VICE, drive A, the physical drive), not an open-ended series of probes.
