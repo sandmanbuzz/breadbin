@@ -43,77 +43,7 @@ PCR  = $1c0c
 .include "kr_tabs.inc"
 
         .org $0080
-zstart:
-todataread:
-        bne readcontd           ; bit rates %10..%00 come here every group (densty11sw is BVS): +4 cycles
-        jmp dataread            ; Z: the last group (SP was 0)
-readloop00:
-        .byte $0c, $00, >KR_PAGE        ; nop abs: 4
-readloop01:
-        php                     ; 3
-        plp                     ; 4
-readloop10:
-readloop11:
-decode6:
-        adc KR_PAGE,y           ; T6[o3&$0F] (+K6 in Y) + T7[o4] (in A), carry 0: byte3 of the last group
-        pha
-        lax DATA                ; o0 = 00000111
-        eor #%11111000
-        sax z:decode1 + 1         ; -----111: q1hi
-        ora #%00000111
-        tay                     ; (~q0)<<3 | 7
-        ldx #%00111110
-        php                     ; 7 of Krill's checksum cycles moved before o1's read: at %11 it came 3
-        plp                     ; cycles after o1's byte-ready, and a disk 3% slow read o0 twice (VICE, 291 rpm)
-        lda DATA                ; o1 = 11222223
-        sax z:decode2 + 1         ; --22222-
-        alr #%11000001          ; -11----- , C = q3hi
-        tax
-        lda KR_PAGE + KR_B0 - 7,y
-decode1:
-        eor KR_PAGE,x           ; T1[-11--111]
-        tsx
-        pha                     ; byte0
-densty11sw:
-        beq todataread          ; %11: BEQ; %10..%00: BVS (always taken: o1's byte-ready set V)
-readcontd:
-readdata:
-        lda $00                 ; entry (3 cycles before the read, as his STA checksum)
-        lda DATA                ; o2 = 33334444
-        php                     ; the other 7 of his checksum's cycles, after o2's read: at %11 it came 2
-        plp                     ; before the next byte-ready
-        ldx #%00001111
-        sax z:decode4 + 1         ; ----4444
-        arr #%11110000          ; 33333--- (C in is q3hi)
-        tay
-decode2:
-        lda $00                 ; T2[q2<<1]
-        eor KR_PAGE + KR_B3,y   ; T3[q3<<3]
-        pha                     ; byte1
-        lda DATA                ; o3 = 45555566
-        sax z:decode6 + 1         ; ----5566
-        alr #%11111100          ; -455555-, C = 0
-        tax
-decode4:
-        lda $00                 ; T4[q4hi]
-        eor KR_B5,x             ; T5[-455555-]
-        pha                     ; byte2
-        ldy #KR_K6              ; before o4's read: o0's to o4's is then 104 cycles, four bytes at %11
-        lax DATA                ; o4 = 66677777
-        clv                     ; here, not last: o4's read proves its byte-ready is past, and o0's is 10+
-        lda KR_PAGE + KR_B7,x   ; cycles off (Krill's ADC clears V last: at %11 3% fast, o0's edge lands on
-                                ; it and the group runs 10 cycles late)
-densityswt:
-        bvs readloop11          ; %10..%00: BVC * (wait for o0's byte-ready)
-bitrateswt:
-        bvs readloop11          ; operand: the entry for the bit rate
-        bvs readloop11
-        bvs readloop11
-        bvs readloop11
-        bvs readloop11          ; two more than Krill's: at %11 the o0 edge sits at slot 3 at 300 rpm, so
-        bvs readloop11          ; his chain had 4 cycles for a slow disk (3%) and 10 for a fast one
-        jmp readloop11
-zend:
+        .include "krloop.inc"
 .assert zend <= $0100, error, "kr: loop past zero page"
 
         .org $0300
