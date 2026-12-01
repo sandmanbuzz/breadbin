@@ -7,7 +7,7 @@ block of tracks 1, 19, 25 and 31 by the DOS (U2) first, the ground truth every r
     BREADBIN_ULTIMATE=host tools/with-lock -r ultimate -- python3 experiments/gcr/hw4.py [--boot-track 18|17]
 
 The Ultimate's own drives go off the bus (Serial Bus Mode "C64U <-> External", put back afterwards, also on
-an error); the 1581 at --mute stays quiet by mute81.s (COUNT2: about 170 s, then it resets itself). No DMA
+an error); the 1581 at --mute stays quiet by mute81.s (COUNT2: default 15, about 10 min, then it resets itself; hw4 stops before). No DMA
 while IEC traffic may run: the debug stream (6510 w/IEC) gates every memory access on a cold bus and
 shows each step's end (its write to done); the machine is rebooted (machine:reboot) before and after.
 Prints one JSON object.
@@ -178,7 +178,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--boot-track", type=int, default=18, help="the track the DOS reads last before boot (U1): ph1's branch, and where srv4 starts")
     ap.add_argument("--mute", type=int, default=10, help="device number of the 1581 to keep quiet (0: none)")
-    ap.add_argument("--count2", type=int, default=5, help="mute81's COUNT2: about (COUNT2 - 1) x 41 s + 6.5 s")
+    ap.add_argument("--count2", type=int, default=15, help="mute81's COUNT2: the 1581's silence, about (COUNT2 - 1) x 41 s + 6.5 s; a run that outlasts it fails on the next ATN (the 1581 answers it)")
     ap.add_argument("--bus", default="C64U <-> External")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--seq", default="", help="whole-track reads in this order instead of 19,25,31,1r,19 (r: recalibrate first; T@H: seek T, accept H's headers)")
@@ -353,6 +353,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             ops += op_open(14, a.mute, 15) + mw(14, 0x0300, mute) + me(14, 0x0300)
         ops += mw(15, 0x0500, c["boot"]) + me(15, 0x0500)
         tm = time.time()
+        if a.mute and not cy:
+            a.mute_end = tm + (a.count2 - 1) * 41 + 6.5
         r = gt.script(ops)
         gt.note(step="script B", **r)
         if not (r["ok"] and r["res"] == 0):
@@ -537,6 +539,9 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     gt.note(step="dos back", **r)
     fails += not (r["ok"] and r["res"] == 0 and r["err"] and r["err"][0] in ("73", "00"))
     out["mute_s"] = round(time.time() - tm, 1)
+    if a.mute and time.time() > a.mute_end:
+        out["mute_expired"] = True      # the 1581 may have answered ATN: the run's results are suspect
+        fails += 1
     out["fails"] = fails
 
 
@@ -574,6 +579,8 @@ def up_sweep(a, u, c, g, gt):
             cur = cu["h4"]
         bad, cycs, wrong, stuck = 0, [], [], None
         for k, d in enumerate(pats):
+            if a.mute and time.time() > a.mute_end - 10:
+                raise RuntimeError("the 1581's silence ends (--count2 %d): raise it" % a.count2)
             mprev, mk = mk or gt.w.mark(), gt.w.mark()
             if first is None and k == 1:
                 first = gt.w.edges_since(mprev)
