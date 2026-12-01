@@ -22,7 +22,7 @@ In "6510 & 1541" the two CPUs' cycles interleave: flag bit 7 is 1 on a 6510 word
 the drive words carry the IEC levels (bits 4-6). There `watch` is matched on 6510 words, the line levels and
 `dwatch` (reads counted) on drive words; drive A is the emulated drive.
 """
-import socket, threading, time, urllib.parse
+import collections, socket, threading, time, urllib.parse
 
 import numpy as np
 
@@ -38,7 +38,8 @@ class StreamError(RuntimeError):
 
 
 class Watch:
-    def __init__(self, u, watch=(), mode="6510 w/IEC", dwatch=()):
+    def __init__(self, u, watch=(), mode="6510 w/IEC", dwatch=(), ring=0):
+        self.ring = collections.deque(maxlen=ring) if ring else None    # the last `ring` edges: (index, lines, pc)
         self.u, self.mode, self.addrs = u, mode, np.array(sorted(set(watch)), dtype=np.uint32)
         self.mixed = "6510 &" in mode and "1541" in mode
         self.daddrs = np.array(sorted(set(dwatch)), dtype=np.uint32)
@@ -139,6 +140,8 @@ class Watch:
                 self.lines = int(ln[-1])
                 if len(ed):
                     self.edges += len(ed)
+                    if self.ring is not None and not self.mixed:
+                        self.ring.extend((base + int(i), int(ln[i]), int(x[i] & 0xFFFF)) for i in ed)
                     self.quiet_from = base + int(ed[-1]) + 1
                 for a in dh:
                     self.dr[int(a & 0xFFFF)] += 1
@@ -173,6 +176,11 @@ class Watch:
             with self.lock:
                 raise StreamError("bus not cold in %.0f s (quiet %d words, stream %.2f s old)" % (
                     tmo, self.n - self.quiet_from, time.time() - self.pkt_t))
+
+    def edges_since(self, after=0):
+        """The ring's edges at or after word index `after`: [(index, lines, the 6510's address)]."""
+        with self.lock:
+            return [e for e in self.ring if e[0] >= after] if self.ring is not None else []
 
     def mark(self):
         with self.lock:

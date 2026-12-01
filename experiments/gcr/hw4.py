@@ -198,6 +198,8 @@ def main():
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     ap.add_argument("--up", default="", help="--srv 5: W2's up-link (h4's fsend, up5) after the session instead of reads: sets UP1,UP2,UP3,UP4,UD separated by ';' (all: Srv5.UP_SETS), slow to fast, --up-n random pages each besides 4 fixed")
     ap.add_argument("--up-n", type=int, default=4)
+    ap.add_argument("--ring", type=int, default=0, help="--up: keep the last N IEC edges; a stuck page writes the edges of the page before it and of the stuck step to --ring-out")
+    ap.add_argument("--ring-out", default="", help="--ring: the JSON file: {first, last}, each [(word index, lines, 6510 address)]")
     ap.add_argument("--system", default="", help="Ultimate System Mode for the run (NTSC: the NTSC clock; NTSC-50 runs the PAL clock), put back after")
     a = ap.parse_args()
     if a.cycles > 1 and not (a.seq or a.map):
@@ -237,8 +239,8 @@ def main():
     assert len(pats) * 256 <= 0x8b00 - PAT
 
     changed, out = {}, {"boot_track": a.boot_track, "steps": []}
-    u = Retry(ultimate.Ultimate.from_env(timeout=20), out)
-    w = debugstream.Watch(u, (hl["hgo"], hl["done"]), mode=a.smode, dwatch=(0xFFFC,))
+    u = Retry(ultimate.Ultimate.from_env(timeout=60), out)     # run_prg can take over 20 s (a slow reset)
+    w = debugstream.Watch(u, (hl["hgo"], hl["done"]), mode=a.smode, dwatch=(0xFFFC,), ring=a.ring)
     gt = Gate(u, c, w)
     gt.log = out["steps"]
     try:
@@ -557,7 +559,7 @@ def up_sweep(a, u, c, g, gt):
     pats += [bytes(rnd.randrange(256) for _ in range(256)) for _ in range(a.up_n)]
     gt.cold()
     u.writemem(0x5000, t0.up_tables())
-    cur, fails = c["h4"], 0
+    cur, fails, first, mk = c["h4"], 0, None, 0
     for ds in sets:
         cu = t0.up_build(c, ds, hw=True)
         # fsend's waits move the code after it (and jt's entries); disp's loop, where the CPU spins, and the
@@ -572,6 +574,9 @@ def up_sweep(a, u, c, g, gt):
             cur = cu["h4"]
         bad, cycs, wrong, stuck = 0, [], [], None
         for k, d in enumerate(pats):
+            mprev, mk = mk or gt.w.mark(), gt.w.mark()
+            if first is None and k == 1:
+                first = gt.w.edges_since(mprev)
             ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], len(cu["up"]), 0x0600, sl["idle"]), 0, load=cu["up"])
             if not (ok and res == 0):
                 stuck = "up5's LOAD, page %d: ok %s res %s" % (k, ok, res)
@@ -603,6 +608,9 @@ def up_sweep(a, u, c, g, gt):
         gt.note(step="up %s" % ",".join(map(str, ds)), good=good, pages=len(pats), bad=bad, wrong=wrong[:4],
                 stuck=stuck, cycles=cycs, per_byte=round(cy / 256, 1), ms_325=round(cy / 256 * 325 / (1022.727 if a.system in ("NTSC", "PAL-60", "PAL-60/L") else 985.248), 1))
         if stuck:       # the drive is lost: the later sets would be too
+            if a.ring_out:
+                with open(a.ring_out, "w") as f:
+                    json.dump({"first": first, "last": gt.w.edges_since(mprev), "stuck": stuck, "set": ds}, f)
             break
     return fails
 
