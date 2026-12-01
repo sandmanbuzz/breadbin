@@ -17,6 +17,22 @@
 ; pscr, a KERNAL script interpreter for the DOS side (patterns, mute81, the boot's M-W and M-E).
 .include "rxtab.inc"
 .include "wait.inc"
+.ifndef UP1
+UP1 = 16
+.endif
+.ifndef UP2
+UP2 = 18
+.endif
+.ifndef UP3
+UP3 = 18
+.endif
+.ifndef UP4
+UP4 = 24
+.endif
+UT1 = $c400                     ; sn's tables (W2): not under the patterns (hw4.py) or REC
+UT2 = $c500
+UT3 = $c600
+UT4 = $c700
 PORT = $dd00
 DDRA = $dd02
 REL  = $3f
@@ -171,6 +187,33 @@ pb:     dey
         sta ip+1
         lda #CMDN
         sta sn_n
+.ifdef W2
+; sn (W2, fast2.md): a byte is 4 ATN flips (assert, release, assert, release); one DDRA store sets ATN and
+; the pair on CLK and DATA (PRA bits 3-5 are 0: an output bit releases its line, an input asserts it). UT1..UT4
+; hold each byte's four values (test_gcr_write's up_tables); the gaps are UP1..UP4 plus 8, 8, 8 and 17. The
+; drive reads a pair 14 or more after its edge and is clocked by the edges: a stretched gap only slows it.
+sn:     ldy #0
+cb:     lda (ip),y
+        tax
+        lda UT1,x
+        sta DDRA                ; F1: ATN asserted
+        wait UP1
+        lda UT2,x
+        sta DDRA                ; F2: released
+        wait UP2
+        lda UT3,x
+        sta DDRA                ; F3
+        wait UP3
+        lda UT4,x
+        sta DDRA                ; F4
+        wait UP4 - 7            ; iny, cpy, bne, lda (ip),y, tax: 7 more than fsend's tail
+        iny
+        cpy sn_n
+        bne cb
+        lda #REL                ; CLK and DATA released, ATN stays released
+        sta DDRA
+        rts
+.else
 sn:     ldy #0
 cb:     lda (ip),y
         sta cur
@@ -200,6 +243,7 @@ fd:     dex
         lda base
         sta PORT                ; lines released
         rts
+.endif
 ; pld: a LOAD (op even, not 0, in cmdb: trk/trkp the drive address, nwant the count, want the jump):
 ; the command, the drive's ready (CLK released, DATA held; DATA released is the $FF record of a bad
 ; frame: res 2), nld bytes (0: 256) from ldp; then, nblk not 0, nblk records as prd (a write's verify).
@@ -231,72 +275,23 @@ lr2:    lda ldp
         sta ip+1
         lda nld
         sta sn_n
-        jsr sn
-        lda fup
-        beq lr4
-        ldy #40                 ; 200: the drive past the LOAD's jump into its receive loop
-lr5:    dey
-        bne lr5                 ; up5 holds DATA by now (it runs about 50 after the last flip)
-lr6:    bit PORT
-        bpl lr6                 ; up5 lets DATA go once it listens (its setup takes about 400)
-        jsr fsend
-lr4:    lda nblk
-        bne lr3
-        jmp okd
-lr3:    jmp rtail
-
-; fsend (W2, fast2.md): 256 bytes from UPD on the up-link, timed into upt (CIA 1 timer A, cycles). A flip a
-; 2-bit pair: one DDRA store sets ATN and the pair on CLK and DATA (PRA bits 3-5 are 0, so an output bit
-; releases its line, an input asserts it). Flips alternate assert, release; the drive reads each pair 16
-; to 22 cycles after its edge (sil.s's DATA glitch is over by 13), so the pair stands until the next flip.
-; UT1..UT4 hold a byte's four values (test_gcr_write's up_tables); the gaps are UP1..UP4 plus 8, 8, 8 and 17.
-.ifndef UP1
-UP1 = 16
-.endif
-.ifndef UP2
-UP2 = 16
-.endif
-.ifndef UP3
-UP3 = 16
-.endif
-.ifndef UP4
-UP4 = 8
-.endif
-UPD = $4800
-UT1 = $5000
-UT2 = $5100
-UT3 = $5200
-UT4 = $5300
-fsend:  lda #$ff
+        lda #$ff
         sta $dc04
         sta $dc05
         lda #$11
-        sta $dc0e               ; timer A from $FFFF
-        ldy #0
-ful:    ldx UPD,y
-        lda UT1,x
-        sta DDRA                ; F1: ATN asserted
-        wait UP1
-        lda UT2,x
-        sta DDRA                ; F2: released
-        wait UP2
-        lda UT3,x
-        sta DDRA                ; F3
-        wait UP3
-        lda UT4,x
-        sta DDRA                ; F4
-        wait UP4
-        iny
-        bne ful
+        sta $dc0e               ; timer A from $FFFF: sn's cycles into upt
+        jsr sn
         lda #0
-        sta $dc0e               ; stopped
+        sta $dc0e
         lda $dc04
         sta upt
         lda $dc05
         sta upt+1
-        lda #REL                ; CLK and DATA released, ATN stays released (40 on from F4)
-        sta DDRA
-        rts
+        lda nblk
+        bne lr3
+        jmp okd
+lr3:    jmp rtail
+
 pss:    jsr setup
         jsr sst
         jmp okd
@@ -687,6 +682,5 @@ cmdb:   .res CMDN
 sn_n:   .byte 0
 nld:    .byte 0
 ldp:    .word 0
-fup:    .byte 0
 upt:    .word 0
 .assert REC >= cmdb + CMDN && REC + 5 * 22 <= DEST * 256, error, "h4: the records overlap"

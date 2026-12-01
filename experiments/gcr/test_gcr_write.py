@@ -1266,9 +1266,17 @@ class Srv4Odd(Srv4):
 
 class Srv5(Srv4):
     """srv5.s (srv4 with kr as its reader) through Srv4's sequence. The image: kr's tables (zero page and
-    KR_PAGE) and srv5's chunks in the first stream, which JSRs an RTS (rb's `dl`), and the second only
-    JSRs init. The wire is srv4's, so is h4."""
+    KR_PAGE) and srv5's chunks in the first stream, which JSRs an RTS (seek's `dr`), and the second only
+    JSRs init. The wire is srv4's but for the command and LOAD bytes, which go by W2's up-link (h4 -D W2,
+    its tables at UT)."""
     KR_PAGE = 0x0700
+    UT = 0xc400
+    JUMP = 0x071a   # a LOAD of one byte here (past the command) only jumps
+
+    def boot(self, lab, c):
+        lab.mon("device c:")
+        lab.poke(self.UT, self.up_tables(), "c")
+        super().boot(lab, c)
 
     def build(self, hw=False):
         sys.path.insert(0, LAB)
@@ -1282,9 +1290,9 @@ class Srv5(Srv4):
             c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
             srv, _, sl = build_org(os.path.join(LAB, "srv5.s"), tmp)
             c["probe"], _, _ = build_org(os.path.join(LAB, "probe5.s"), tmp,
-                                         ("SGO=%d" % sl["sgo"],))
-            c["up"], _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % sl["sgo"],))
-            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("HW",) if hw else ())
+                                         ("SGO=%d" % sl["sgo"], "RCV=%d" % sl["pg6"]))
+            c["up"], _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % sl["sgo"], "RCV=%d" % sl["pg6"]))
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("W2",) + (("HW",) if hw else ()))
         with open(os.path.join(LAB, "srv5.s")) as f:
             src = f.read()
         for eq in (r"^secp\s*=\s*\$01\b", r"^nwant\s*=\s*CMDB \+ 3\b", r"^CMDB\s*=\s*KR_PAGE\b"):
@@ -1293,7 +1301,8 @@ class Srv5(Srv4):
         with open(os.path.join(LAB, "srv5.s")) as f:
             seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
         self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
-        names = [("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"), ("ini", "iniend")]
+        names = [("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"), ("pg6", "pg6e"),
+                 ("ini", "iniend")]
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -1308,7 +1317,7 @@ class Srv5(Srv4):
                    (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
         print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
               len(tabs)), file=sys.stderr)
-        c["imga"] = self.records(tchunks + chunks, sl["dl"])
+        c["imga"] = self.records(tchunks + chunks, sl["dr"])
         c["imgb"] = self.records([], sl["start"])
         return c
 
@@ -1318,29 +1327,30 @@ class Srv5(Srv4):
     WOBBLE = None   # (VICE's Drive8WobbleFrequency, Drive8WobbleAmplitude) for the whole of test_write
 
     def load(self, g, op, t, want, n, addr, jump, b=None, hk=None):
-        """A LOAD's command: op (even), t and want as a READ's (the write's), then want[16] the count
-        (0: 256), want[17..18] where, want[19..20] the jump; hk (a write's): want[1], the header checksum
+        """A LOAD's command: op (even), t and want as a READ's (the write's), then want[16] -count
+        (0: 256), want[17..18] where less that, want[19..20] the jump; hk (a write's): want[1], the header checksum
         the wanted header must carry."""
         f = bytearray(self.cmd(g, op, t, want, b=b)[:25])
         if hk is not None:
             f[5] = g.rd_perm(hk)
-        f[20:25] = bytes([n & 255, addr & 255, addr >> 8, jump & 255, jump >> 8])
+        y = -n & 255                            # rcv's Y, up to 0; its sta's operand is addr less it
+        f[20:25] = bytes([y, (addr - y) & 255, (addr - y) >> 8 & 255, jump & 255, jump >> 8])
         x = self.SEED
         for v in f:
             x ^= v
         return bytes(f + bytes([x]))
 
     def write(self, lab, c, t, s_, data, ident, hk=None, op=0x1e):
-        """Two LOADs: the block's first 256 GCR bytes to BUF (then idle), the last 69 to BUF2 with the
+        """Two LOADs: the block's first 240 GCR bytes to BUF2 (then idle), the last 85 to BUF with the
         jump to wr; the drive writes s_ on t and reads it back. ident: the disk's two ID bytes, for the
         header checksum the drive matches (hk overrides it). Returns read()'s tuple."""
         g, sl = c["gen_tabs"], c["srvl"]
         if hk is None:
             hk = s_ ^ t ^ ident[0] ^ ident[1]
         gb = gcr.datablock(data)
-        ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
+        ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, t, [s_], 240, 0x0100, sl["idle"]), 0, load=gb[:240])
         self.assertTrue(ok and res == 0 and not recs, "the write's first LOAD (res %d)" % res)
-        return self.read(lab, c, self.load(g, op, t, [s_], 69, 0x0100, sl["wr"], hk=hk), 1, load=gb[256:])
+        return self.read(lab, c, self.load(g, op, t, [s_], 85, 0x0600, sl["wr"], hk=hk), 1, load=gb[240:])
 
     def probe_cmds(self, c, t, b=None):
         """probe5 on track t: [(command, nblk, load)] for the host's read: the probe to BUF, a READ of t
@@ -1350,7 +1360,7 @@ class Srv5(Srv4):
         assert len(code) < 255
         return [(self.load(g, 0x02, t, [0], len(code), 0x0600, sl["idle"], b=b), 0, code),
                 (self.cmd(g, 0x1f, t, [0], b=b), 1, None),
-                (self.load(g, 0x02, t, [0], 1, 0x06ff, 0x0600, b=b), 1, bytes(1))]
+                (self.load(g, 0x02, t, [0], 1, self.JUMP, 0x0600, b=b), 1, bytes(1))]
 
     @staticmethod
     def map_raw(g, blk):
@@ -1428,47 +1438,40 @@ class Srv5(Srv4):
     @staticmethod
     def up_tables():
         """h4's UT1..UT4: per byte, the DDRA value of each flip (assert, release, assert, release), the
-        pair (DATA, CLK) as up5 decodes it: bits (4, 6), (5, 7), (0, 2), (1, 3). A 1 asserts its line."""
+        pair (DATA, CLK) as srv5's rcv decodes it: bits (4, 6), (5, 7), (0, 2), (1, 3). A 1 asserts its line."""
         def v(a, ck, d):
             return 0x07 | (0 if a else 0x08) | (0 if ck else 0x10) | (0 if d else 0x20)
         return b"".join(bytes(v(a, b >> ck & 1, b >> dk & 1) for b in range(256))
                         for a, dk, ck in ((1, 4, 6), (0, 5, 7), (1, 0, 2), (0, 1, 3)))
 
     def up(self, lab, c, data):
-        """up5 (at BUF already) takes 256 bytes by h4's fsend and sends its page back: (ok, res, the page,
-        fsend's cycles)."""
-        g, sl, hl = c["gen_tabs"], c["srvl"], c["hl"]
-        lab.mon("device c:")
-        lab.poke(0x4800, data, "c")
-        lab.poke(hl["fup"], b"\1", "c")
-        try:
-            ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, 18, [0], 1, 0x06ff, 0x0600), 1, load=bytes(1))
-        finally:
-            lab.poke(hl["fup"], b"\0", "c")
+        """The up-link as a LOAD: up5 (the echo, at BUF already) gets 256 bytes at $0100 and sends the page
+        back: (ok, res, the page, sn's cycles)."""
+        g, hl = c["gen_tabs"], c["hl"]
+        ok, res, recs, _ = self.read(lab, c, self.load(g, 0x02, 18, [0], 0, 0x0100, 0x0600), 1, load=data)
         t = lab.peek(hl["upt"], hl["upt"] + 1, "c")
         page = self.map_raw(g, recs[0][2]) if ok and res == 0 and len(recs) == 1 else None
         return ok, res, page, 0xffff - (t[0] | t[1] << 8)
 
-    # W2's sweep: (UP1, UP2, UP3, UP4, UD); the host's gaps are UP + 8, 8, 8, 17, the drive reads 12 + UD
-    # after the edge's poll read
-    UP_SETS = ((20, 20, 20, 28, 4), (20, 20, 20, 28, 2), (18, 18, 18, 24, 2), (16, 16, 16, 28, 2),
-               (16, 18, 18, 24, 2), (16, 16, 16, 24, 2), (18, 16, 16, 24, 2), (16, 16, 18, 24, 2))
+    # W2's sweep: h4's UP1..UP4; the host's gaps are UP + 8, 8, 8, 17 (srv5's rcv reads 12 + UD after the
+    # edge's poll read; UD is srv5's build)
+    UP_SETS = ((20, 20, 20, 28), (18, 18, 18, 24), (16, 16, 16, 28), (16, 18, 18, 24), (16, 16, 16, 24),
+               (18, 16, 16, 24), (16, 16, 18, 24), (16, 16, 16, 20), (14, 14, 14, 24))
 
     def up_build(self, c, ds, hw=False):
         sys.path.insert(0, LAB)
         from test_gcr_drive import build_org
-        ud = tuple("%s=%d" % (k, v) for k, v in zip(("UP1", "UP2", "UP3", "UP4", "UD"), ds))
+        ud = tuple("%s=%d" % (k, v) for k, v in zip(("UP1", "UP2", "UP3", "UP4"), ds))
         with tempfile.TemporaryDirectory() as tmp:
             import gen_tabs
             gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
-            up, _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % c["srvl"]["sgo"],) + ud[4:])
-            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud[:4] + (("HW",) if hw else ()))
-        return dict(c, up=up, h4=h4, horg=horg, hl=hl)
+            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud + ("W2",) + (("HW",) if hw else ()))
+        return dict(c, h4=h4, horg=horg, hl=hl)
 
     def test_up(self):
-        """W2: the up-link (h4's fsend, up5) carries 256 bytes exactly, several patterns, over UP_SETS from
-        slow to fast; prints cycles a byte and ms for a 325-byte block. Passes when the slowest set is
-        exact; the sweep's edge is in the log."""
+        """W2 in srv5: LOADs by the up-link carry 256 bytes exactly (up5 echoes them back), several
+        patterns, over UP_SETS from slow to fast; prints cycles a byte and ms for a 325-byte block. Passes
+        when the slowest set is exact; the sweep's edge is in the log."""
         c0 = self.build()
         g, sl = c0["gen_tabs"], c0["srvl"]
         lab = Lab("srv5u")
@@ -1478,20 +1481,15 @@ class Srv5(Srv4):
         first = None
         try:
             self.boot(lab, c0)
-            lab.mon("device c:")
-            lab.poke(0x5000, self.up_tables(), "c")
+            ok, res, _, _ = self.read(lab, c0, self.load(g, 0x02, 18, [0], len(c0["up"]), 0x0600, sl["idle"]),
+                                      0, load=c0["up"])
+            self.assertTrue(ok and res == 0, "up5's LOAD (res %d)" % res)
             for ds in self.UP_SETS:
                 c = self.up_build(c0, ds)
                 lab.mon("device c:")
                 lab.poke(c["horg"], c["h4"], "c")
                 bad, cycs = 0, []
                 for k, d in enumerate(pats):
-                    ok, res, _, _ = self.read(lab, c, self.load(g, 0x02, 18, [0], len(c["up"]), 0x0600, sl["idle"]),
-                                              0, load=c["up"])
-                    if not (ok and res == 0):
-                        print("up %s: up5's LOAD stuck (res %d)" % (ds, res), file=sys.stderr)
-                        bad = -1
-                        break
                     ok, res, page, cyc = self.up(lab, c, d)
                     diff = None if page is None else sum(a != b for a, b in zip(page, d))
                     cycs.append(cyc)
@@ -1500,9 +1498,9 @@ class Srv5(Srv4):
                               diff), file=sys.stderr)
                         if page is not None:
                             print(" got %s\nwant %s" % (page.hex(), d.hex()), file=sys.stderr)
-                            print("drive $0100: %s" % lab.peek(0x100, 0x1ff).hex(), file=sys.stderr)
                         bad += 1
                         if page is None:
+                            bad = -1
                             break
                 cyc = max(cycs) if cycs else 0
                 print("up %s: %s; %d cycles, %.1f a byte, %.1f ms for 325" % (ds, "EXACT" if bad == 0 else "BAD",

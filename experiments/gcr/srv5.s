@@ -17,6 +17,10 @@
 ;   krloop.inc and kr.s.
 .setcpu "6502X"
 .include "kr_tabs.inc"
+.include "wait.inc"
+.ifndef UD
+UD = 2
+.endif
 VIA2 = $1c00
 DATA = $1c01
 DDRA = $1c03
@@ -24,7 +28,6 @@ PCR  = $1c0c
 PB   = $1800
 BTRK = $fd                      ; boot.s keeps the DOS's track there
 
-v     = $00                     ; variables in the zero-page tables' gaps (kr_tabs.zp_entries)
 secp  = $01
 cur   = $02
 hcnt  = $03
@@ -37,15 +40,21 @@ o2    = $20
 o3    = $21
 hk    = $22                     ; the 259th byte: the matched header's checksum (rd_perm)
 hix   = $23                     ; the wanted sector's index in want
-lpt   = $3e                     ; LOAD's pointer ($3E, $3F)
+t     = $3e                     ; rcv's first and third reads
+u     = $3f
 wfl   = $28                     ; bit 7: the hunt writes the wanted sector (then reads it back)
 wk    = $29                     ; byte-readies from the header's o4 to the write's sync (per bit rate)
 SEED  = $a5
 RDP0  = $21                     ; rd_perm(0): 'no header', the host unperms it to 0
 CMDB  = KR_PAGE                 ; the table page's first 34 bytes are free (kr_tabs.pack)
-BUF   = $0600                   ; a write's GCR: 325 bytes, the first 256 here
-BUF2  = $0100                   ; and the last 69 at the stack page's bottom (idle keeps SP at $FF; the
-                                ; LOAD's and the seek's JSRs stay above $01F0)
+BUF2  = $0100                   ; a write's GCR: the first 240 of 325 bytes at the stack page's bottom (idle
+                                ; keeps SP at $FF; the seek's JSRs stay above $01F0), the last 85 at BUF
+BUF   = $0600
+NB2   = 240
+                                ; the contract: a write is both LOADs back to back, and a $FF record on
+                                ; either means resend both (a READ, or tmo's ck/hk stores, overwrite BUF2)
+RCV   = $06f0 - 111             ; page 6's top: the LOAD, the receive, hi; below it the write's tail, then a
+                                ; lab stub's room (probe5, up5: LOADed at BUF)
 op    = CMDB                    ; the command: op, trk, trkp, nwant, want[21], check
 trk   = CMDB + 1
 trkp  = CMDB + 2
@@ -243,50 +252,24 @@ e1:     bit PB                  ; ATN released: ATNA clear
         sta PB
         jmp ck0                 ; every send ends there: ck is RDP0 until a header sets it
 
-; rb: one command byte into A; two bits a flip, read 24 to 31 cycles after it (jsr+rts the wait).
-; Y counts byte pairs of flips; X kept.
-rb:     ldy #2
-r1:     bit PB
-        bpl r1
-        lda #$10
-        sta PB                  ; ATNA
-        jsr dl
-        lda PB
-        lsr                     ; DATA
-        rol v
-        lsr
-        lsr                     ; CLK
-        rol v
-r2:     bit PB
-        bmi r2
-        lda #0
-        sta PB
-        jsr dl
-        lda PB
-        lsr
-        rol v
-        lsr
-        lsr
-        rol v
-        dey
-        bne r1
-        lda v
-dl:     rts
-
-; a command: the preamble, 26 bytes, busy, the check. A bad one gets the $FF record.
+; a command: the preamble, 26 bytes by rcv, busy, the check. A bad one gets the $FF record.
 cmd:    lda #$10
         sta PB                  ; the preamble: ATNA
 c0:     bit PB
         bmi c0
         lda #0
         sta PB
-        tax
-c1:     jsr rb
-        sta op,x
-        inx
-        cpx #CMDN
-        bne c1
-        lda #$08
+        lda #<(CMDB + CMDN - 256)
+        sta rs + 1
+        lda #>(CMDB + CMDN - 256)
+        sta rs + 2
+        lda #<cmc
+        sta rj + 1
+        lda #>cmc
+        sta rj + 2
+        ldy #<-CMDN
+        jmp rcv                 ; the host's first flip is 90 or more after the release
+cmc:    lda #$08
         sta PB                  ; busy, before the host polls
         ldx #CMDN-1
         lda #SEED
@@ -393,18 +376,19 @@ ws:     bvc ws
         clv
         dex
         bne ws
-wb:     lda BUF,x               ; X 0: the 325 GCR bytes
+        ldx #256 - NB2
+wb:     lda a:BUF2 - (256 - NB2),x ; the 325 GCR bytes: 240 from BUF2 (abs: $00F0 would be zp,x; a page crossed each, 5 cycles)
 wb1:    bvc wb1
         clv
         sta DATA
         inx
         bne wb
-wc:     lda BUF2,x
+wc:     lda BUF,x               ; X 0: 85 from BUF
 wc1:    bvc wc1
         clv
         sta DATA
         inx
-        cpx #69
+        cpx #325 - NB2
         bne wc
         lda #$55                ; a gap byte, so the last one is clocked out whole
 we:     bvc we
@@ -417,27 +401,11 @@ we1:    bvc we1
         sta DDRA
         lsr wfl
         jmp find
-; LOAD (op even, not 0): DATA held, CLK released: ready for the data; want[16] bytes (0: 256) by rb to
-; want[17..18] (low, high), then jmp (want[19..20]); trk, trkp, nwant, want[0..15] are left for the code
-; jumped to (wr: a READ's). A bad frame got the $FF record before this (DATA released).
+; LOAD (ld0, page 6) jumps to want[19..20]: wr is a write's (trk, trkp, nwant, want[0..15] a READ's).
 wr:     bit op                  ; LOAD 2's jump: a write never recalibrates (below the stop of some 1541s
         bmi wx                  ; lie stale headers that say track 1, hardware-notes.md 2026-11-28); the host
         jmp w3                  ; recalibrates by a READ
 wx:     jmp tmo
-ld0:    lda want + 17
-        sta lpt
-        lda want + 18
-        sta lpt + 1
-        lda #$02
-        sta PB                  ; ready for the data
-ld1:    jsr rb                  ; Y 0 after it
-        sta (lpt),y
-        inc lpt
-        bne ld3
-        inc lpt + 1
-ld3:    dec want + 16
-        bne ld1
-        jmp (want + 19)         ; idle, wr, or code just loaded
 seek:   tya                     ; to track Y from cur: two half-steps (10 ms each) a track, then 41 ms
         sec                     ; to settle. Clobbers all.
         sbc cur
@@ -562,6 +530,69 @@ i2:     dex
 pg4e:
 .assert pg4e <= BUF, error, "srv5: the code runs into the write buffer"
 
+; LOAD (op even, not 0): DATA held, CLK released: ready for the data; -want[16] bytes (0: 256) by rcv to
+; want[17..18] + want[16] (the host subtracts), then jmp (want[19..20]). A bad frame got the $FF record before this.
+        .org RCV
+pg6:
+ld0:    ldy want + 16           ; -n (0: 256), the host's
+        lda want + 17
+        sta rs + 1              ; the address less Y's start, the host's
+        lda want + 18
+        sta rs + 2
+        lda want + 19
+        sta rj + 1
+        lda want + 20
+        sta rj + 2
+        lda #$02
+        sta PB                  ; ready for the data
+; rcv (W2, fast2.md): bytes by the up-link to rs's operand + Y, Y up to 0, then rj. A byte is 4 ATN flips
+; (assert, release, assert, release), each a pair on DATA and CLK set by the host's same store; ATNA
+; follows each edge (until then the drive's XOR, and the silencers', pull DATA), the pair is read UD after
+; the mirror. Unmasked: r1 | r2 << 1 is K | n (K constant: ATN, ATNA, the jumpers), the byte
+; (K | n2) ^ hi[n1] (hi and ex's operand from init). hi sits at $xxF0, at or above K: ex never crosses a page.
+rcv:
+f1:     bit PB
+        bpl f1                  ; ATN asserted
+        ldx #$10
+        stx PB                  ; ATNA
+        wait UD
+        lda PB
+        sta t
+f2:     bit PB
+        bmi f2                  ; released
+        ldx #0
+        stx PB
+        wait UD
+        lda PB
+        asl
+        ora t
+        tax                     ; K | n1
+f3:     bit PB
+        bpl f3
+        lda #$10
+        sta PB
+        wait UD
+        lda PB
+        sta u
+f4:     bit PB
+        bmi f4
+        lda #0
+        sta PB
+        wait UD
+        lda PB
+        asl
+        ora u                   ; K | n2
+ex:     eor $ffff,x
+rs:     sta $ffff,y
+        iny
+        bne f1
+rj:     jmp $ffff
+pg6e:
+        .res $06f0 - *
+hi:
+.assert pg6e = hi, error, "srv5: page 6 is not flush with hi (RCV)"
+.assert RCV >= BUF + 325 - NB2, error, "srv5: page 6 runs into the write's tail"
+
         .org $0100              ; the stack page: init runs once, below boot's body, before any block
 ini:
 start:  cld
@@ -589,6 +620,30 @@ ia:     sta ph1
         iny
         jsr seek
         jsr al
-i0:     jmp out
+i0:     lda PB                  ; K: the bits a pair's read carries besides the data (ATN, ATNA, the
+        and #$60                ; jumpers, from r1 and r2 << 1); hi[n] = n << 4 ^ K cancels them
+        sta t
+        asl
+        ora t
+        ora #$90
+        sta t
+        ldx #15
+ih:     txa
+        asl
+        asl
+        asl
+        asl
+        eor t
+        sta hi,x
+        dex
+        bpl ih
+        lda #<hi                ; ex indexes by K | n1
+        sec
+        sbc t
+        sta ex + 1
+        lda #>hi
+        sbc #0
+        sta ex + 2
+        jmp out
 iniend:
 .assert iniend <= $0180, error, "srv5: init runs into boot's body"

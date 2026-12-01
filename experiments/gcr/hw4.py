@@ -196,7 +196,7 @@ def main():
     ap.add_argument("--probe", action="store_true", help="--write: map each written track raw (probe5) before and after its write: where our block lands, the tail gap left")
     ap.add_argument("--write", default="", help="--srv 5: write these sectors (T/S,...: a pattern of seed + 500) after a read of their track, each read back by the drive; the DOS reads them after QUIT")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
-    ap.add_argument("--up", default="", help="--srv 5: W2's up-link (h4's fsend, up5) after the session instead of reads: sets UP1,UP2,UP3,UP4,UD separated by ';' (all: Srv5.UP_SETS), slow to fast, --up-n random pages each besides 4 fixed")
+    ap.add_argument("--up", default="", help="--srv 5: W2's up-link (h4's sn, up5) after the session instead of reads: sets UP1,UP2,UP3,UP4 separated by ';' (all: Srv5.UP_SETS), slow to fast, --up-n random pages each besides 4 fixed")
     ap.add_argument("--up-n", type=int, default=4)
     ap.add_argument("--ring", type=int, default=0, help="--up: keep the last N IEC edges; a stuck page writes the edges of the page before it and of the stuck step to --ring-out")
     ap.add_argument("--ring-out", default="", help="--ring: the JSON file: {first, last}, each [(word index, lines, 6510 address)]")
@@ -284,6 +284,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     gt.cold()                           # h4 spinning in disp
     if u.readmem(hl["hgo"], 1)[0] != 0 or bytes(u.readmem(hl["start"], 3)) != c["h4"][hl["start"] - 0x801:hl["start"] - 0x801 + 3]:
         raise RuntimeError("h4 not resident")
+    if a.srv == 5:
+        u.writemem(c["t0"].UT, c["t0"].up_tables())   # W2's sn: every command and LOAD goes by the up-link
     if a.hcap:
         return hcap(a, u, c, g, gt, out)
     if a.dos:
@@ -454,9 +456,9 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
                 fails += not probe("before")
             data = pattern(a.seed + 500, t, s_)
             gb = gcr.datablock(data)
-            ok1, res1, p1, recs1, _ = gt.read(c["t0"].load(g, 0x02, t, [s_], 0, 0x0600, sl["idle"]), 0, load=gb[:256])
-            ok, res, polls, recs, _ = gt.read(c["t0"].load(g, 0x1e, t, [s_], 69, 0x0100, sl["wr"], b=t - sk.off,
-                                                           hk=s_ ^ t ^ idx), 1, load=gb[256:])
+            ok1, res1, p1, recs1, _ = gt.read(c["t0"].load(g, 0x02, t, [s_], 240, 0x0100, sl["idle"]), 0, load=gb[:240])
+            ok, res, polls, recs, _ = gt.read(c["t0"].load(g, 0x1e, t, [s_], 85, 0x0600, sl["wr"], b=t - sk.off,
+                                                           hk=s_ ^ t ^ idx), 1, load=gb[240:])
             bad = bad_blocks(t, recs, {(t, s_): data}, [s_], idx)
             good = ok1 and res1 == 0 and not recs1 and ok and res == 0 and len(recs) == 1 and not bad
             fails += not good
@@ -545,7 +547,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     out["fails"] = fails
 
 
-HOST_LABELS = ("hgo", "done", "res", "cmdb", "nblk", "n", "nld", "fup", "upt", "ek", "sts", "kerr", "cnt", "start", "disp")
+HOST_LABELS = ("hgo", "done", "res", "cmdb", "nblk", "n", "nld", "upt", "ek", "sts", "kerr", "cnt", "start", "disp")
 
 
 def up_sets(t0, spec):
@@ -553,21 +555,22 @@ def up_sets(t0, spec):
 
 
 def up_sweep(a, u, c, g, gt):
-    """W2 on the machine: per set, fsend's waits poked into the resident h4 (the layout is the same; only
-    fsend's bytes differ), up5 LOADed, then per page a 1-byte LOAD jumping to it and fsend's 256 bytes; the
-    page comes back as a block. A step per set: exact pages, cycles a byte, ms for a 325-byte block."""
+    """W2 on the machine: up5 LOADed once; per set, sn's waits poked into the resident h4 (the layout is the
+    same; only sn's bytes differ), then per page a 256-byte LOAD to $0100 jumping to up5, which sends the
+    page back as a block. A step per set: exact pages, cycles a byte, ms for a 325-byte block."""
     t0, sl, hl, horg = c["t0"], c["srvl"], c["hl"], c["horg"]
     base = 0x801                        # the PRG's load address (horg is its start, past the BASIC stub)
     sets = up_sets(t0, a.up)
     rnd = random.Random(a.seed + 25)
     pats = [bytes(range(256)), bytes(256), b"\xff" * 256, bytes([0x55, 0xaa]) * 128]
     pats += [bytes(rnd.randrange(256) for _ in range(256)) for _ in range(a.up_n)]
-    gt.cold()
-    u.writemem(0x5000, t0.up_tables())
     cur, fails, first, mk = c["h4"], 0, None, 0
+    ok, res, _, _, _ = gt.read(t0.load(g, 0x02, 18, [0], len(c["up"]), 0x0600, sl["idle"]), 0, load=c["up"])
+    if not (ok and res == 0):
+        raise RuntimeError("up5's LOAD: ok %s res %s" % (ok, res))
     for ds in sets:
         cu = t0.up_build(c, ds, hw=True)
-        # fsend's waits move the code after it (and jt's entries); disp's loop, where the CPU spins, and the
+        # sn's waits move the code after it (and jt's entries); disp's loop, where the CPU spins, and the
         # host's labels must not move: then the whole image goes in while it spins (hgo 0 in it, as it is)
         dp, je = hl["disp"] - base, hl["jt"] - base
         if cu["horg"] != horg or len(cu["h4"]) != len(cur) or cu["h4"][dp:je] != cur[dp:je] \
@@ -584,18 +587,7 @@ def up_sweep(a, u, c, g, gt):
             mprev, mk = mk or gt.w.mark(), gt.w.mark()
             if first is None and k == 1:
                 first = gt.w.edges_since(mprev)
-            ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], len(cu["up"]), 0x0600, sl["idle"]), 0, load=cu["up"])
-            if not (ok and res == 0):
-                stuck = "up5's LOAD, page %d: ok %s res %s" % (k, ok, res)
-                break
-            gt.cold()
-            u.writemem(0x4800, d)
-            u.writemem(hl["fup"], b"\1")
-            try:
-                ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], 1, 0x06ff, 0x0600), 1, load=bytes(1))
-            finally:            # a later pld (--write's) must not send after its LOAD
-                gt.cold()
-                u.writemem(hl["fup"], b"\0")
+            ok, res, _, recs, _ = gt.read(t0.load(g, 0x02, 18, [0], 0, 0x0100, 0x0600), 1, load=d)
             if not ok:
                 stuck = "page %d: no done" % k
                 break

@@ -17,19 +17,9 @@ N    = 42
         .org $0600
 start:  lda #$08
         sta PB                  ; busy (CLK held), as w3: a LOAD leaves CLK released, the host's "ready"
-        lda VIA2                ; motor and LED on: idle's 1.5 s quiet turns them off, and a host
-        ora #$0c                ; slower than that (VICE's monitor) finds the disk stopped
-        cmp VIA2
+        lda VIA2                ; motor and LED on: the READ before the jump spun it up, but idle's 1.5 s
+        ora #$0c                ; quiet turns them off and a slow host (VICE's monitor) can be slower
         sta VIA2
-        beq on
-        lda #3                  ; they were off: about 1 s to spin up
-w:      dey
-        bne w
-        dex
-        bne w
-        sec
-        sbc #1
-        bne w
 on:     ldx #0
 p0:     lda VIA2                ; out of the sync we may be in, into the next one
         bpl p0
@@ -84,4 +74,4 @@ cs:     txa
         lda #$21                ; RDP0: sector 0 to the host
         sta SECP
         jmp SGO
-.assert * <= $0700, error, "probe5: past BUF"
+.assert * <= RCV, error, "probe5: past the write's tail (srv5's RCV)"
