@@ -55,6 +55,8 @@ class Lab:
         self.v.run("ls /bin")             # touch the disk: head on a real track, drive initialised
         self.s = self.v.sock
         self.v._cmd("m 0 1")                    # enter the monitor
+        vs = self.mon('resourceget "MachineVideoStandard"')    # 1 PAL, 2 NTSC (BREADBIN_VICE_ARGS=-ntsc)
+        print("lab %s: %s" % (tag, " ".join(vs.split()[:1])), file=sys.stderr)
         self.mon("device 8:")
 
     def _read(self, timeout=30):

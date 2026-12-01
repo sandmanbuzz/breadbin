@@ -198,6 +198,7 @@ def main():
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
     ap.add_argument("--up", default="", help="--srv 5: W2's up-link (h4's fsend, up5) after the session instead of reads: sets UP1,UP2,UP3,UP4,UD separated by ';' (all: Srv5.UP_SETS), slow to fast, --up-n random pages each besides 4 fixed")
     ap.add_argument("--up-n", type=int, default=4)
+    ap.add_argument("--system", default="", help="Ultimate System Mode for the run (NTSC: the NTSC clock; NTSC-50 runs the PAL clock), put back after")
     a = ap.parse_args()
     if a.cycles > 1 and not (a.seq or a.map):
         ap.error("--cycles needs --seq or --map")
@@ -263,6 +264,11 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     if cur != a.bus:
         changed["Serial Bus Mode"] = cur
         set_cfg(u, "Serial Bus Mode", a.bus)
+    if a.system:
+        cur = get_cfg(u, "System Mode")
+        if cur != a.system:
+            changed["System Mode"] = cur
+            set_cfg(u, "System Mode", a.system)
     out["config"] = {"System Mode": get_cfg(u, "System Mode"), "Serial Bus Mode": get_cfg(u, "Serial Bus Mode")}
     if img is not None:
         u.mount("a", img, mode="unlinked", name="hw4.d64")
@@ -595,7 +601,7 @@ def up_sweep(a, u, c, g, gt):
         good = bad == 0 and stuck is None
         fails += not good
         gt.note(step="up %s" % ",".join(map(str, ds)), good=good, pages=len(pats), bad=bad, wrong=wrong[:4],
-                stuck=stuck, cycles=cycs, per_byte=round(cy / 256, 1), ms_325=round(cy / 256 * 325 / 985.248, 1))
+                stuck=stuck, cycles=cycs, per_byte=round(cy / 256, 1), ms_325=round(cy / 256 * 325 / (1022.727 if a.system in ("NTSC", "PAL-60", "PAL-60/L") else 985.248), 1))
         if stuck:       # the drive is lost: the later sets would be too
             break
     return fails
