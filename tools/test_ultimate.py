@@ -36,6 +36,13 @@ class Client(Base):
         self.assertEqual(self.u.readmem(0x2000, 512), big)
         self.assertEqual(self.u.readmem(0xFFFF, 1), b"\x00")
 
+    def test_writemem_falls_back_to_puts(self):
+        self.fake.lost_bodies = True                           # POST bodies lost: PUTs, and PUTs from then on
+        big = bytes(range(256)) + b"x"
+        self.u.writemem(0x3000, big)
+        self.assertEqual(self.u.readmem(0x3000, len(big)), big)
+        self.assertFalse(self.u.post_ok)
+
     def test_memory_ranges_are_checked(self):
         with self.assertRaises(ValueError):
             self.u.readmem(0xFFFF, 2)

@@ -153,11 +153,30 @@ b2:     dec cnt
         jmp okd
 
 ; urel: U2 = U relocated by iob (rxs3), for the receive
-urel:   lda base
+urel:
+.ifndef KRS
+        lda base
         ora #$08                ; the reads after an assert see ATN's pin as 1
         lsr
         lsr
         eor base
+.else
+        lda base                ; reads after F1, F2, F3, F4: released, asserted (ATN's pin 1), ...
+        and #$3f
+        sta iob
+        ora #$08
+        sta ja
+        lda iob
+        lsr
+        lsr
+        eor ja
+        lsr
+        lsr
+        eor iob
+        lsr
+        lsr
+        eor ja
+.endif
         sta iob
         ldx #0
 ur:     txa
@@ -368,6 +387,7 @@ pw:     dey
         bne blk0
         jmp okd
 blk0:   jmp blk
+.ifndef KRS
         .res (256 - (* & 255)) & 255     ; page-align by address (see U)
 blk:    lda pg
         sta sa+2
@@ -495,6 +515,178 @@ fin:    lda #0
         jmp okd
 .assert >lp = >lpe, error, "h4: the loop branch crosses a page"
 .assert >go = >dly, error, "h4: the wake's branch crosses a page"
+.else
+; srv5's Krill-shaped send (KRS): F0 an assert that only wakes, then per byte F1 released, F2 asserted, F3
+; released, F4 asserted; each read RG after its flip. The loop stores the assembled byte
+; raw (k at the page's 255 - k: the sector at 255, d254 .. d0 at 254 .. 0) and the U2 pass runs after
+; the ack, while the drive reads the next sector. 4 RG + 16 cycles a byte.
+.ifndef RG
+RG = 14
+.endif
+.assert RG = 14 .or RG = 15, error, "h4: RG is 14 (PAL) or 15 (NTSC)"
+.ifndef WSW
+WSW = 4                         ; pass 1 end: F1 to F2 is 58 + WSW (the drive switch needs about 53)
+.endif
+blk:
+        lda pg
+        sta pp + 2
+        sta pps + 2
+        sta x0 + 2
+        sta x1 + 2
+        sta d5 + 2
+        sta lp + 2
+        lda #0
+        sta lp + 1
+        sta ps
+        lda #12
+        sta wn
+        ldx #0
+        ldy #0
+wr:     bit PORT                ; ready: CLK released (about 7 s at most)
+        bvs tg
+        dex
+        bne wr
+        dey
+        bne wr
+        dec wn
+        bne wr
+        jmp e1
+tg:
+.ifdef TGO                      ; lab: the time the drive was seen ready, 2 bytes a block at TGR (F0 ~40 later)
+TGR = $1700
+        lda $dc06
+        ldy $dc05
+        cmp $dc06
+        bne tg
+        pha
+        lda n
+        asl
+        tax
+        pla
+        sta TGR,x
+        tya
+        sta TGR+1,x
+.endif
+.ifdef SLOW                     ; lab: a late host, about 5 * SLOW cycles before the wake (srv5's rescue)
+        ldx #>SLOW + 1
+        ldy #<SLOW
+sl1:    dey
+        bne sl1
+        dex
+        bne sl1
+.endif
+go:     ldx #ASR
+        stx DDRA                ; F0: wakes the drive (it answers ATNA)
+        ldy #17
+dly:    dey
+        bne dly                 ; the wake: F1 88 or more after F0 (sil.s)
+        ldx #REL                ; Y 0: 256 bytes
+        sec                     ; (C: more to come)
+        jmp en
+        .res (256 - (* & 255)) & 255
+; four gaps of RG + 4 cycles: 72 a byte at RG 14 (PAL), 76 at 15 (NTSC, where each read is an abs,x that
+; crosses a page: 5 cycles, its dummy read at $DC00, CIA 1's port A). The count rides in C: dey, cpy #1
+; sit in r4's gap, and eor, stx keep C.
+.macro  rdp op, xv
+.if RG = 14
+        op PORT
+.else
+        .assert <(PORT - xv) + xv > $ff, error, "h4: rdp must cross a page"
+        op PORT - xv,x
+.endif
+.endmacro
+lp:     sta a:$0000,y           ; the previous byte, raw
+        ldx #ASR
+        rdp lda, ASR            ; r1: b1, b3
+        stx DDRA                ; F2
+        lsr
+        lsr
+        ldx #REL
+        wait 4
+        rdp eor, REL            ; r2: b0, b2
+        stx DDRA                ; F3
+        lsr
+        lsr
+        ldx #ASR
+        wait 4
+        rdp eor, ASR            ; r3: b5, b4
+        stx DDRA                ; F4
+        lsr
+        lsr
+        ldx #REL
+        dey
+        cpy #1                  ; C: Y not 0
+        rdp eor, REL            ; r4: b7, b6
+en:     stx DDRA                ; F1
+        bcs lp
+        ldx ps                  ; pass 1 or 2?
+        bne x2
+x0:     sta a:$0000             ; d0
+x1:     ldy a:$00ff
+        sty secw                ; the sector, raw
+        ldy #<hr
+        sty lp + 1
+        ldy #>hr
+        sty lp + 2
+        inc ps
+        ldy #3                  ; pass 2: d255, ck, hk at hr + 2 .. 0 (the first store, d0 again, at hr + 3)
+        wait WSW
+        jmp lp
+x2:     sta hr                  ; hk; F1 was the ack: the drive goes busy
+t1:     lda $dc06
+        ldy $dc05
+        cmp $dc06
+        bne t1
+        sta tah
+        sty tbl
+        ldy #0
+pp:     ldx a:$0000,y
+        lda U2,x
+pps:    sta a:$0000,y
+        iny
+        bne pp
+        ldx hr + 2
+        lda U2,x
+d5:     sta a:$00ff             ; d255
+        ldx hr + 1
+        lda U2,x
+        sta ckw
+        ldx hr
+        lda U2,x
+        sta hkw
+        ldx secw
+        lda U2,x
+        sta secw
+        lda n
+        asl
+        asl
+        adc n                   ; (carry clear: n < 64)
+        tax
+        lda tah
+        sta REC+3,x
+        lda hkw
+        sta REC+4,x
+        lda tbl
+        sta REC+2,x
+        lda ckw
+        sta REC+1,x
+        lda secw
+        sta REC,x
+        inc pg
+        inc n
+        cmp #FFSEC
+        beq fin
+        lda n
+        cmp nblk
+        beq fin
+        jmp blk
+fin:    lda #0
+        sta $dc0e
+        sta $dc0f
+        jmp okd
+.assert >lp = >en, error, "h4: the loop branch crosses a page"
+.assert >go = >dly, error, "h4: the wake's branch crosses a page"
+.endif
 
         .include "hstart.inc"
 .ifdef HW
@@ -664,6 +856,11 @@ U:      rx_u
 U2:     .res 256
 base:   .byte 0
 iob:    .byte 0
+ja:     .byte 0
+tah:    .byte 0
+tbl:    .byte 0
+hr:     .res 4
+ps:     .byte 0
 secw:   .byte 0
 ckw:    .byte 0
 hkw:    .byte 0

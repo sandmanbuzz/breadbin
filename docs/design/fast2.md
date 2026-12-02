@@ -613,3 +613,62 @@ The first decode (with masks) was about 116 drive cycles a byte; the host at 104
 **On hardware** (`hw4.py --srv 5`, PAL clock). Physical 1541 (1581 muted): the five writes (1/3, 19/0, 25/17, 31/9, 35/16) good with probe5's maps before and after, every written track read whole afterwards with its neighbours intact, `fails` 0. Drive A: the same five writes, `fails` 0. Up sweep (`--up all`, 8 pages a set): on both drives every set exact down to 16, 16, 16, 20 at 117.8 cycles a byte (38.9 ms for 325 at the PAL clock); 14, 14, 14, 24 got a bad frame on its first page on both, as under VICE, and the session is lost after it (the reads behind it fail: the sweep is built to cross the edge). Control: `--up 16,16,16,20 --up-n 28` on the physical drive, 32 of 32 pages exact, then every read, the recalibration, QUIT and the DOS back good, `fails` 0. h4's default stays 16, 18, 18, 24 (about 124 cycles a byte). The margin past 16, 16, 16, 20 is not measured: 14, 14, 14, 24 changes three gaps at once and nothing between was run; a count of the drive's path puts the binding gap at F2 to F3 (UP2: `tax` and the re-poll, 11 cycles) with about 3 cycles to spare at 16. 16, 16, 16, 20 was not run at the NTSC clock (about half a cycle less a gap).
 
 **Contracts and open items (acceptance review, 2026-12-01).** A write is its two LOADs back to back: a $FF record on either means resend both, since a READ (its block lands in the stack page) or `tmo`'s ck/hk stores overwrite the first 240 GCR bytes; resending only the second would write a wrong sector silently. probe5 no longer waits for spin-up (it turns the motor on and maps at once); every map recorded on hardware here was nominal (21 headers and 21 data blocks a map, header gaps 18 to 20 bytes, blocks 326 to 329 plus the track's last gap), so none was taken spinning up. Open for the product: the frame check is a XOR over 26 bytes, and W2's edge failure is systematic (a pair read late, the same bits), so two errors in one frame can cancel and a corrupted LOAD address or jump would pass; the module wants an additive or CRC check, or the margin kept wide enough that errors do not occur.
+
+## R measured: host receive and the rescue (2026-12-01)
+
+**The receive.** srv5 sends with Krill's bit order (`SND_KR`: b1,b3 / b0,b2 / b5 by ATNA,b4 / b7 by ATNA,b6), and h4's `KRS` stores the raw bits and fixes them up in one pass after the ack. The loop costs 4·RG + 16 cycles a byte: 72 at RG 14 (the PAL clock), 76 at RG 15 (the NTSC clock), with the byte count kept in C (`dey`, `cpy #1` in a gap of the loop). RG 13 and 12 corrupt data under VICE. RG 14 at the NTSC clock fails every block, on hardware and under VICE `-ntsc`, so the clock picks the build (`hw4 --system NTSC/PAL-60` builds RG 15; `Srv5Ntsc`). A block's send is about 19.7k to 20k host cycles, including bad lines with the screen on.
+
+**Why a track still took 4 revolutions.** With the interleave at 3, the send must finish within the gap to sector s+3's header. On track 19 VICE's slack is under 0.5 ms, and the physical drive alternated between 3 and 4 revolutions. A send that finishes late misses s+3's header and waits a revolution.
+
+**The rescue.** If the late send still catches s+3's *data* sync, the drive reads that block anyway:
+- After every block, `drt` arms `lflag` ($80) and restarts VIA1 T2.
+- In `find`, a data sync ($55) seen before any header goes to the reader. At the end, `rsc` accepts the block only if all of these hold:
+  - T2 has not run out;
+  - the elapsed time is inside a window for the zone (TL to TH, in units of 256 cycles: 2.5 to 3.5 slots of 200 ms/(NS+1) to 200 ms/NS);
+  - the last sector was 17 or lower;
+  - s+3 is still wanted.
+- The lower bound is insurance. By arithmetic, s+2's data sync comes about a slot and a header after `drt`, which a send of about two slots cannot reach. The bound costs nothing.
+- An accepted block goes out with the sector field marked (`| $40`) and a stale header checksum: the previous header's.
+- The host takes a mark only as the drive makes it: the previous record is sector s−3 with the same header checksum. The checksum then becomes None. Anything else stays sector ≥ $40 and every check rejects it, so a bit error on the wire cannot turn a normal block into an unchecked one.
+- A rejected rescue resets `ck` (`rx` goes by `ck0`). Otherwise a later timeout's $FF record would report the dropped block's checksum as the head's track.
+- `lflag` is only ever 0, 1 or $80. Every disarm stores 0. `nh`'s `asl` is a test, and only $80 can reach it. An earlier shifted disarm walked a stray 1 up to $80 after seven failed header matches. The wrong-hk write then looped forever, and a read could have armed a false rescue.
+- Cost: 19 bytes of zero page at $40 (N3, `rd_perm(s)` to `rd_perm(s+3)`), three vars at $e9 to $eb, and the density tables moved into gaps in `KR_PAGE`.
+
+**Evidence.**
+- *VICE* (container):
+  - Srv5 read, write and probe, Odd write, Wob write and `-ntsc` Srv5Ntsc are OK.
+  - With h4 waking late before each block (`SLOW`, lab): at 200 and 250, track 19 takes 31.6 ms a block with 14 to 16 of 19 sectors rescued, every block's data checked. At 300 the send is past the data sync, so the plain path runs at 43 ms.
+  - At 2000 to 2200, s+4's data block arrives and the window drops it (steps of 4 and 5 slots).
+  - Each zone's accept path is exercised, and each class asserts that its track rescued, with every block's data checked:
+    - Srv5Late, SLOW 200: track 19 (zone 2), 14 to 16 rescued.
+    - Srv5Late25, SLOW 450: track 25 (zone 1), 12 of 18.
+    - Srv5Late31, SLOW 650: track 31 (zone 0), 12 of 17.
+  - Zone 3 (tracks 1 to 17) never rescues at any SLOW: it runs at a step of 4 (about 38 ms a block under VICE), because the send exceeds 3 slots there. Its window entries are untested and unreachable today.
+  - The window shifted a slot later (`RWIN=41`, Srv5LateMut, and earlier Srv5M2150 and Srv5M2200) takes s+4 as s+3. The lab's pattern compare catches it: "first bad: sector 5", track 19 bad blocks. Srv5LateMut passes only if that failure happens.
+  - No mutation covers T2 expiry, the want check or the `cpy #$33` bound.
+  - The build asserts each zone's window against 2, 3 and 4 slots.
+- *Physical PAL 1541*, the `--put-only` rig, 10 track passes (19, 25, 31, 19, 19, 25, 19, 19, 31, 19), 0 failures, the DOS back afterwards:
+
+  | Track | ms a block | Revolutions | Rescued per pass |
+  |---|---|---|---|
+  | 19 | 31.2 to 31.7 | 3 | 8 to 14 of 19 |
+  | 25 | 34.7 | 3.1 | none |
+  | 31 | 35.1 to 35.3 | 3 | none |
+
+- `make test-host`: 1061 OK.
+
+**Gate.** On hardware with the screen on:
+- Track 19 (zone 2) holds 3 revolutions by the rescue.
+- Track 25 (zone 1) holds 3.1 revolutions without it: its send fits.
+- Track 31 (zone 0) holds 3.
+
+Only these three tracks were measured.
+
+**The identity contract (for the module).** A rescued block carries no sector id. 1541 data has none, and its header checksum is stale. Its identity rests on the drive's timing window and the host's chain check. On a real disk the product's check is only the data XOR, so a wrong window would deliver a wrong sector silently. The window must stay asserted against the slot bounds, and the module keeps the chain check. The host must want only real sectors of the track: the drive does not check the want set, and wanting a sector past the track's end can now return a mislabeled block where it used to time out.
+
+**Not covered:**
+- Tracks 1 to 17 (21 sectors) were not run on hardware with the rescue. Under VICE, track 1 is still about 4 revolutions (40.5 ms a block).
+- NTSC hardware with the rescue.
+- Drive A: its image upload is a POST, and after a System Mode toggle the firmware drops request bodies until a power cycle.
+
+**Firmware note (rig).** After a System Mode toggle, the Ultimate (firmware 1.1.0) lost request bodies: `run_prg` answered ok and loaded nothing, and a POST `writemem` wrote nothing or answered 404. hw4 now loads h4 itself (writemem, a read-back, RUN typed into the keyboard buffer). `writemem` falls back to 128-byte PUTs, and `--put-only` sends PUTs only.

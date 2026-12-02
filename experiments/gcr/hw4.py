@@ -21,7 +21,7 @@ import ultimate  # noqa: E402
 import debugstream  # noqa: E402
 import gcr  # noqa: E402
 from margin import get_cfg, set_cfg  # noqa: E402
-from test_gcr_write import Srv4, Srv5, FFSEC, Seeker  # noqa: E402
+from test_gcr_write import Srv4, Srv5, FFSEC, TGR, Seeker  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
@@ -57,6 +57,18 @@ class Retry:
                     self.out.setdefault("rest_retries", []).append("%s %s" % (name, hex(a[0])))
                     print("retry %s %s" % (name, hex(a[0])), file=sys.stderr, flush=True)
         return g
+
+
+def load_run(u, prg):
+    """The program in by DMA at READY (cold bus), read back, then RUN typed into the keyboard buffer. The
+    firmware's run_prg once answered ok and loaded nothing (2026-12-01), and the old h4 left in memory ran."""
+    body, end = prg[2:], 0x801 + len(prg) - 2
+    u.writemem(0x801, body)
+    if bytes(u.readmem(0x801, len(body))) != body:
+        raise RuntimeError("h4 load: read back differs")
+    u.writemem(0x2d, bytes([end & 255, end >> 8] * 3))  # VARTAB, ARYTAB, STREND
+    u.writemem(0x277, b"RUN\r")
+    u.writemem(0xc6, b"\x04")
 
 
 class Gate:
@@ -122,7 +134,10 @@ class Gate:
         n = u.readmem(hl["n"], 1)[0] if ok else 0
         recs, per = [], 0
         if n:
-            recs, per = Srv4.parse(u.readmem(REC, 5 * n), u.readmem(DEST, 256 * n), n)
+            rec = u.readmem(REC, 5 * n)
+            recs, per = Srv4.parse(rec, u.readmem(DEST, 256 * n), n)
+            if n > 1 and "TGO" in self.c["t0"].H4X:
+                self.tg = Srv4.tgo(u.readmem(TGR, 2 * n), rec, n)
         return ok, res, polls, recs, per
 
 
@@ -166,7 +181,7 @@ def bad_blocks(t, recs, pats, want, idx):
         x = 0
         for b in blk:
             x ^= b
-        if s_ not in want or blk != pats.get((t, s_)) or ck != x or hk != s_ ^ t ^ idx:
+        if s_ not in want or blk != pats.get((t, s_)) or ck != x or hk not in (None, s_ ^ t ^ idx):
             p = pats.get((t, s_), bytes(256))
             bad.append({"s": s_, "data": blk == p, "ck": ck == x, "hk": hk == s_ ^ t ^ idx,
                         "ndiff": sum(u != v for u, v in zip(blk, p)),
@@ -201,6 +216,8 @@ def main():
     ap.add_argument("--ring", type=int, default=0, help="--up: keep the last N IEC edges; a stuck page writes the edges of the page before it and of the stuck step to --ring-out")
     ap.add_argument("--ring-out", default="", help="--ring: the JSON file: {first, last}, each [(word index, lines, 6510 address)]")
     ap.add_argument("--system", default="", help="Ultimate System Mode for the run (NTSC: the NTSC clock; NTSC-50 runs the PAL clock), put back after")
+    ap.add_argument("--tgo", action="store_true", help="h4 TGO: each track step gets tgo, the send's cycles and send end to the next ready ([min, max])")
+    ap.add_argument("--put-only", action="store_true", help="writemem by PUTs only (a firmware whose POST bodies went missing, or were written as nothing)")
     a = ap.parse_args()
     if a.cycles > 1 and not (a.seq or a.map):
         ap.error("--cycles needs --seq or --map")
@@ -210,6 +227,10 @@ def main():
     if (a.write or a.up) and a.srv != 5:
         ap.error("--write and --up need --srv 5")
     t0 = Srv5("test_write") if a.srv == 5 else Srv4("test_boot_and_read")
+    if a.srv == 5 and a.system in ("NTSC", "PAL-60", "PAL-60/L"):
+        t0.H4X = ("RG=15",)
+    if a.tgo:
+        t0.H4X += ("TGO",)     # h4's reads 15 after a flip at the NTSC clock: 14 is 13.7 us, under the drive's reaction
     c = t0.build(hw=True)
     if a.up:                    # the resident h4 has the first set's waits
         c = t0.up_build(c, up_sets(t0, a.up)[0], hw=True)
@@ -240,6 +261,7 @@ def main():
 
     changed, out = {}, {"boot_track": a.boot_track, "steps": []}
     u = Retry(ultimate.Ultimate.from_env(timeout=60), out)     # run_prg can take over 20 s (a slow reset)
+    u.u.post_ok = not a.put_only
     w = debugstream.Watch(u, (hl["hgo"], hl["done"]), mode=a.smode, dwatch=(0xFFFC,), ring=a.ring)
     gt = Gate(u, c, w)
     gt.log = out["steps"]
@@ -280,7 +302,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     time.sleep(3.0)
     gt.w.start()
     gt.w.cold(COLD)
-    u.run_prg(prg)
+    load_run(u, prg)
     gt.cold()                           # h4 spinning in disp
     if u.readmem(hl["hgo"], 1)[0] != 0 or bytes(u.readmem(hl["start"], 3)) != c["h4"][hl["start"] - 0x801:hl["start"] - 0x801 + 3]:
         raise RuntimeError("h4 not resident")
@@ -327,6 +349,10 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     ops += op_cmd(15, "U1 2 0 %d 0" % a.boot_track) + [3, SCRATCH] + [4]
     gt.cold()
     r = gt.script(ops)
+    if r["err"] == ["73"]:      # the power-up message (a System Mode change resets the drive): the script stopped there
+        gt.note(step="script A", err=r["err"], again=True)
+        gt.cold()
+        r = gt.script(ops)
     gt.note(step="script A", **{k: v for k, v in r.items() if k != "err"},
             err_not_00=[(i, e) for i, e in enumerate(r["err"]) if e != "00"], nerr=len(r["err"]))
     if not (r["ok"] and r["res"] == 0) or any(e != "00" for e in r["err"]):
@@ -391,11 +417,12 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             tracks = ()
         else:
             tracks = () if a.write else (a.seq or "19,25,31,1r,19").split(",")
-        pl = [0.0]
+        pl = [0.0, 0.0, None]
 
         def rd(cm, n):
+            gt.tg = None
             ok, res, polls, recs, per = gt.read(cm, n)
-            pl[0] = polls
+            pl[0], pl[1], pl[2] = polls, per, gt.tg
             return ok, res, recs, per
         sk = Seeker(g, rd, ident)
         learnt = set()
@@ -413,7 +440,7 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             else:
                 h, n0 = t, len(sk.log)
                 ok, res, recs, ncmd = sk.get(t, range(ns), recal=rc)
-                polls, per = pl[0], 0
+                polls, per = pl[0], pl[1] if ncmd == 1 else 0   # ms a block: a one-command read only
                 out.setdefault("seeker", []).append(sk.log[n0:])
             for s_, ck, blk, hk in recs:         # a track nobody patterned: its first clean read is the reference
                 x = 0                           # (checked by the DOS after QUIT)
@@ -426,7 +453,8 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             good = ok and res == 0 and not bad and sorted(r[0] for r in recs) == list(range(ns))
             fails += not good
             gt.note(step="track %d%s%s" % (t, " recal" if op & 0x80 else "", "@%d" % h if h != t else ""), ok=ok, res=res, polls=polls, cmds=ncmd, sk=sk.log[-ncmd:] if not a.raw else None, n=len(recs),
-                    ms=round(per, 2), order=[r[0] for r in recs], bad=bad[:4], nbad=len(bad), good=good)
+                    ms=round(per, 2), order=[r[0] for r in recs], rescued=[r[0] for r in recs if r[3] is None], bad=bad[:4], nbad=len(bad), good=good,
+                    **({"tgo": pl[2]} if a.tgo and ncmd == 1 else {}))
         sl = c["srvl"]
         for ts in (a.write.split(",") if a.write else ()):
             rc = ts.endswith("r")

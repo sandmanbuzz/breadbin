@@ -276,7 +276,14 @@ SND_K2 = (0, 4, 3, -1)          # sndwin2.inc: the byte shifted in the window, b
 SND_KA = (0, 4, -1, 3)          # srv.s ATNL: b|ATNA, b>>4, b<<1|ATNA, (b<<1)>>4, one pair a flip
 
 
+SND_KR = "kr"                   # srv5's Krill-shaped send: (b1,b3) (b0,b2) (b5 by ATNA,b4) (b7 by ATNA,b6)
+
+
 def snd_wire(b, ks=SND_K):
+    if ks == SND_KR:            # host reads, DATA then CLK, 1 released: ATNA pulls DATA when it differs from ATN
+        bit = lambda i: b >> i & 1
+        pairs = ((bit(1) ^ 1, bit(3) ^ 1), (bit(0) ^ 1, bit(2) ^ 1), (bit(5) ^ 1, bit(4) ^ 1), (bit(7), bit(6) ^ 1))
+        return sum(d << (2 * i + 1) | c << (2 * i) for i, (d, c) in enumerate(pairs))
     r = 0
     for i, k in enumerate(ks):
         v = (b >> k if k >= 0 else b << -k) & 0x0A

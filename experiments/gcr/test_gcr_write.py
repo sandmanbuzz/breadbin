@@ -726,6 +726,7 @@ class Srv4(unittest.TestCase):
     record), a bad command checksum (the $FF record at once), the exit signal and a new session, QUIT
     (the drive back in its ROM). Screen on, every block compared with the image."""
     TRACKS = (19, 25, 31, 1, 19)
+    RESCUE_T = 0                        # a track that must show a rescue (the Late classes)
     BOOT_T = 18                         # the DOS reads here first: $22 even, ph1's even branch
 
     @staticmethod
@@ -831,12 +832,29 @@ class Srv4(unittest.TestCase):
         return Srv4.cmd(g, 0, 0, [])
 
     @staticmethod
+    def tgo(tg, rec, n):
+        """h4 TGO's times (TGR: the drive seen ready, 2 bytes a block) and the records' (the send's end) ->
+        {send, after: [min, max] cycles over the blocks}; 256-cycle grain. after: send end to the next ready."""
+        t = lambda ta_hi, tb_lo: (65536 * (255 - tb_lo) + 256 * (255 - ta_hi))
+        rdy = [t(tg[2 * k + 1], tg[2 * k]) for k in range(n)]
+        end = [t(rec[5 * k + 2], rec[5 * k + 3]) for k in range(n)]
+        send = [end[k] - rdy[k] for k in range(n)]
+        after = [rdy[k + 1] - end[k] for k in range(n - 1)]
+        return {"send": [min(send), max(send)], "after": [min(after), max(after)]}
+
+    @staticmethod
     def parse(rec, got, n):
         """h4's records (5 bytes each at REC) and blocks -> ([(sector, checksum, block, header checksum)],
-        ms a block)."""
-        recs, ends = [], []
+        ms a block). A late block srv5 took without its header (rescue, sent as sector | $40) has header
+        checksum None: its hk is the last header's. The mark counts only as the drive's chain makes it (the
+        previous record sector - 3 with the same hk); else the sector stays >= $40 and every check rejects it."""
+        recs, ends, ps, ph = [], [], None, None
         for k in range(n):
             s_, ck, ahi, blo, hk = rec[5 * k:5 * k + 5]
+            h = hk
+            if 0x40 <= s_ < 0x40 + 21 and (ps, ph) == ((s_ & 0x3f) - 3, hk):
+                s_, hk = s_ & 0x3f, None
+            ps, ph = s_, h
             recs.append((s_, ck, bytes(got[256 * k:256 * k + 256]), hk))
             ends.append(65536 * (255 - blo) + 256 * (255 - ahi))
         return recs, (ends[-1] - ends[0]) / (n - 1) / 985.248 if n > 1 else 0
@@ -857,6 +875,8 @@ class Srv4(unittest.TestCase):
         recs, per = [], 0
         if n:
             recs, per = self.parse(lab.peek(0x1800, 0x1800 + 5 * n - 1, "c"), lab.peek(0x2000, 0x2000 + 256 * n - 1, "c"), n)
+        if n > 1 and "TGO" in getattr(self, "H4X", ()):   # h4 TGO: per block, ready seen -> send end -> next ready
+            print("tgo", self.tgo(lab.peek(TGR, TGR + 2 * n - 1, "c"), lab.peek(0x1800, 0x1800 + 5 * n - 1, "c"), n), file=sys.stderr)
         if os.environ.get("SRV4DBG") or any(r[0] == FFSEC for r in recs):
             lab.mon("device 8:")
             print("drive zp %s cmd %s via2 %s" % (lab.peek(0, 8).hex(), lab.peek(0xe0, 0xf9).hex(),
@@ -879,7 +899,7 @@ class Srv4(unittest.TestCase):
             x = 0
             for b in blk:
                 x ^= b
-            if s_ not in want or blk != orig[off:off + 256] or ck != x or hk != s_ ^ t ^ idx:
+            if s_ not in want or blk != orig[off:off + 256] or ck != x or hk not in (None, s_ ^ t ^ idx):
                 bad.append((s_, blk == orig[off:off + 256], ck == x, hk == s_ ^ t ^ idx))
                 if len(bad) == 1:
                     print("first bad: sector %d ck %02x (xor %02x)\n got %s\nwant %s" % (
@@ -919,10 +939,12 @@ class Srv4(unittest.TestCase):
                 op = 0x9f if t == 1 else 0x1f
                 ok, res, recs, per = self.read(lab, c, self.cmd(g, op, t, range(ns)), ns)
                 print("track %2d%s: %d blocks, %.1f ms a block, order %s" % (
-                    t, " (recal)" if op & 0x80 else "", len(recs), per, [r[0] for r in recs]), file=sys.stderr)
+                    t, " (recal)" if op & 0x80 else "", len(recs), per, [r[0] if r[3] is not None else "r%d" % r[0] for r in recs]), file=sys.stderr)
                 self.assertTrue(ok and res == 0, "track %d: stuck (res %d)" % (t, res))
                 self.assertEqual(self.blocks_ok(t, recs, orig, range(ns)), [], "track %d: bad blocks" % t)
                 self.assertEqual(sorted(r[0] for r in recs), list(range(ns)))
+                if t == self.RESCUE_T:
+                    self.assertTrue(any(r[3] is None for r in recs), "track %d: no rescue" % t)
             t = 31
             ns = gcr.sectors(t)
             ok, res, recs, _ = self.read(lab, c, self.cmd(g, 0x1f, t, [3, 20, 5]), 3)
@@ -1030,6 +1052,7 @@ class Srv4(unittest.TestCase):
             lab.close()
 
 
+TGR = 0x1700    # h4 TGO's times (h4.s)
 FFSEC = 103     # rd_unperm($FF): the $FF record's sector as the host decodes it
 
 
@@ -1064,7 +1087,7 @@ class Seeker:
         x = 0
         for b in r[2]:
             x ^= b
-        return r[0] < gcr.sectors(t) and r[1] == x and r[3] == r[0] ^ t ^ self.idx
+        return r[0] < gcr.sectors(t) and r[1] == x and r[3] in (None, r[0] ^ t ^ self.idx)    # None: a rescue, its track the chain's first header's
 
     def one(self, op, t, want):
         """One command for physical t -> (ok, the good blocks of want, rejects, a: the head's track)."""
@@ -1265,6 +1288,8 @@ class Srv4Odd(Srv4):
 
 
 class Srv5(Srv4):
+    H4X = ()                # extra h4 defines (hw4: RG=15 at the NTSC clock)
+    SRVX = ()               # extra srv5 defines (lab)
     """srv5.s (srv4 with kr as its reader) through Srv4's sequence. The image: kr's tables (zero page and
     KR_PAGE) and srv5's chunks in the first stream, which JSRs an RTS (seek's `dr`), and the second only
     JSRs init. The wire is srv4's but for the command and LOAD bytes, which go by W2's up-link (h4 -D W2,
@@ -1285,14 +1310,14 @@ class Srv5(Srv4):
         from test_gcr_drive import build_org
         c = {"gen_tabs": gen_tabs}
         with tempfile.TemporaryDirectory() as tmp:
-            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KR)
             kr_tabs.write(os.path.join(tmp, "kr_tabs.inc"), self.KR_PAGE)
             c["boot"], _, _ = build_org(os.path.join(LAB, "boot.s"), tmp)
-            srv, _, sl = build_org(os.path.join(LAB, "srv5.s"), tmp)
+            srv, _, sl = build_org(os.path.join(LAB, "srv5.s"), tmp, self.SRVX)
             c["probe"], _, _ = build_org(os.path.join(LAB, "probe5.s"), tmp,
                                          ("SGO=%d" % sl["sgo"], "RCV=%d" % sl["pg6"]))
             c["up"], _, _ = build_org(os.path.join(LAB, "up5.s"), tmp, ("SGO=%d" % sl["sgo"], "RCV=%d" % sl["pg6"]))
-            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("W2",) + (("HW",) if hw else ()))
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("W2", "KRS") + self.H4X + (("HW",) if hw else ()))
         with open(os.path.join(LAB, "srv5.s")) as f:
             src = f.read()
         for eq in (r"^secp\s*=\s*\$01\b", r"^nwant\s*=\s*CMDB \+ 3\b", r"^CMDB\s*=\s*KR_PAGE\b"):
@@ -1301,8 +1326,8 @@ class Srv5(Srv4):
         with open(os.path.join(LAB, "srv5.s")) as f:
             seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
         self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
-        names = [("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"), ("pg6", "pg6e"),
-                 ("ini", "iniend")]
+        names = [("n3", "n3e"), ("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"),
+                 ("kg1", "kg1e"), ("kg2", "kg2e"), ("kg3", "kg3e"), ("pg6", "pg6e"), ("ini", "iniend")]
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -1313,6 +1338,18 @@ class Srv5(Srv4):
         zp = sorted(a for a in tabs if a < 0x100)
         pg = sorted(a for a in tabs if a >= 0x100)
         self.assertLess(zp[-1], sl["zstart"], "srv5: the zero-page tables run into the loop")
+        p = gen_tabs.rd_perm
+        self.assertEqual(srv[:19], bytes(p(s + 3) if s < 18 else 0 for s in
+                                         [next((s for s in range(21) if p(s) == 0x20 + i), 99) for i in range(19)]),
+                         "srv5's N3: rd_perm(s) -> rd_perm(s + 3)")
+        kg3 = dict(chunks)[sl["kg3"]]
+        for x, ns in enumerate((17, 18, 19, 21)):   # rsc's window (256-cycle units) against 2, 3 and 4 slots
+            th, tl, lo, hi = 256 - kg3[x], 256 - kg3[x] - kg3[4 + x], 200000 / 256 / (ns + 1), 200000 / 256 / ns
+            if not self.SRVX:
+                self.assertTrue(2 * hi < tl < 3 * lo and 3 * hi < th < 4 * lo, "srv5: zone %d's window %d-%d" % (x, tl, th))
+        for a, d in chunks:
+            if a >= 0x100 and a >> 8 == self.KR_PAGE >> 8 or a < 0x80:
+                self.assertFalse(set(range(a, a + len(d))) & set(tabs), "srv5: a chunk at $%04x on kr's tables" % a)
         tchunks = [(zp[0], bytes(tabs.get(a, 0) for a in range(zp[0], zp[-1] + 1))),
                    (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
         print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
@@ -1421,7 +1458,8 @@ class Srv5(Srv4):
                 lab.mon("device 8:")
                 raw = lab.peek(0x0100, 0x01ff)
                 lab.mon("device c:")
-                self.assertEqual(m[3:6 * 42], raw[3:6 * 42], "probe %d: the page as received" % t)
+                # (the send leaves ck, hk and its busy $08 at $0101-$0103 after they went out)
+                self.assertEqual(m[4:6 * 42], raw[4:6 * 42], "probe %d: the page as received" % t)
                 before = self.map_sectors(ents)
                 print("track %d: %s" % (t, ents[:6]), file=sys.stderr)
                 print("track %d: before %s" % (t, sorted(before.items())), file=sys.stderr)
@@ -1464,8 +1502,8 @@ class Srv5(Srv4):
         ud = tuple("%s=%d" % (k, v) for k, v in zip(("UP1", "UP2", "UP3", "UP4"), ds))
         with tempfile.TemporaryDirectory() as tmp:
             import gen_tabs
-            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KA)
-            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud + ("W2",) + (("HW",) if hw else ()))
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KR)
+            h4, horg, hl = build_org(os.path.join(LAB, "h4.s"), tmp, ud + ("W2", "KRS") + self.H4X + (("HW",) if hw else ()))
         return dict(c, h4=h4, horg=horg, hl=hl)
 
     def test_up(self):
@@ -1619,6 +1657,39 @@ class Srv5(Srv4):
         self.assertEqual(back[:len(img)], bytes(img), "VICE's d64 after the writes")
         self.assertFalse(bad, "the DOS's reads")
         self.assertFalse(bumped, "the DOS needed a bump after QUIT: its $22 is not where the head is")
+
+
+class Srv5Tgo(Srv5):
+    H4X = ("TGO",)          # times the send: ready seen, send end (lab only)
+
+
+class Srv5Late(Srv5):    # a late host (h4 SLOW): the drive finds blocks whose header passed in the send (zone 2)
+    H4X, RESCUE_T = ("SLOW=200", "TGO"), 19
+
+
+class Srv5Late4(Srv5):   # later by a slot: the first sync is s + 4's data block, which rescue must drop
+    H4X = ("SLOW=2100", "TGO")
+
+
+class Srv5Late25(Srv5):  # zone 1's window: SLOW 450 rescues on track 25 under VICE
+    H4X, RESCUE_T = ("SLOW=450", "TGO"), 25
+
+
+class Srv5Late31(Srv5):  # zone 0's: SLOW 650 on track 31
+    H4X, RESCUE_T = ("SLOW=650", "TGO"), 31
+
+
+class Srv5LateMut(Srv5Late4):   # mutation: the window a slot later takes s + 4 as s + 3: the data check must catch it
+    SRVX = ("RWIN=41",)
+    test_probe = test_up = test_write = None
+
+    def test_boot_and_read(self):
+        with self.assertRaisesRegex(AssertionError, "bad blocks"):
+            super().test_boot_and_read()
+
+
+class Srv5Ntsc(Srv5):  # h4 at RG 15 (the NTSC build; run it with BREADBIN_VICE_ARGS=-ntsc)
+    H4X = ("RG=15",)
 
 
 class Srv5Odd(Srv5):

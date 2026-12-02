@@ -46,6 +46,7 @@ class FakeUltimate:
         self.password = password
         self.product = product
         self.key_injection = key_injection   # False: answers 404 like the C64 Ultimate
+        self.lost_bodies = False             # True: a POST writemem answers 404 "Could not read data from attachment"
         self.events = []        # every input event received, in order
         self.requests = []      # (method, path) of every request
         self.resets = 0
@@ -166,6 +167,8 @@ class FakeUltimate:
                 if len(data) > 128:
                     return self._json(h, 400, ["too many bytes for PUT"])
             else:
+                if self.lost_bodies:    # the firmware state seen 2026-12-01: request bodies not read
+                    return self._json(h, 404, ["Could not read data from attachment"])
                 data = body
             if a + len(data) > 0x10000:
                 return self._json(h, 400, ["wraps past $FFFF"])
