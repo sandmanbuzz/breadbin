@@ -668,7 +668,21 @@ Only these three tracks were measured.
 
 **Not covered:**
 - Tracks 1 to 17 (21 sectors) were not run on hardware with the rescue. Under VICE, track 1 is still about 4 revolutions (40.5 ms a block).
-- NTSC hardware with the rescue.
 - Drive A: its image upload is a POST, and after a System Mode toggle the firmware drops request bodies until a power cycle.
+
+**NTSC on hardware (2026-12-02).** Physical 1541, `hw4 --system NTSC --put-only` (RG 15; System Mode put back), 11 track passes, 0 failures, the DOS back afterwards.
+- Send: 21.0k to 21.5k cycles at the NTSC clock, about 20.5 to 21.0 ms. PAL's is 20.0 to 20.3 ms.
+
+| Track | ms a block | Revolutions | Rescued |
+|---|---|---|---|
+| 19 (four passes) | 38.1 to 45.6 | 3.6 to 4.3 | 8 to 10 of 19 |
+| 25 | 36.0 | 3.2 | none |
+| 31 | 36.4 to 36.7 | 3.1 | none |
+| 12, 5 (zone 3, first hardware figure) | 40.1, 40.6 | 4.2 | none |
+
+- The extra half-millisecond puts track 19's send at the edge of the rescue's reach, so it rescues some blocks and loses a revolution on others.
+- **NTSC cannot be trimmed to 75 cycles a byte.** Making any one of the four reads a plain `abs` (an 18-cycle gap, 17.6 µs) corrupts under VICE `-ntsc` at every position. With PAL's RG 13 (17.25 µs) failing and RG 14 (18.27 µs) working, the drive needs 17.6 to 18.27 µs a bit pair. At the NTSC clock that is 19 cycles a gap, so 76 cycles a byte is the floor.
+- So NTSC pays about 2.5% a byte, plus its extra bad lines. Its zone 2 stays between 3 and 4 revolutions unless the send gets shorter some other way.
+- The owner's machine runs the PAL clock (NTSC-50).
 
 **Firmware note (rig).** After a System Mode toggle, the Ultimate (firmware 1.1.0) lost request bodies: `run_prg` answered ok and loaded nothing, and a POST `writemem` wrote nothing or answered 404. hw4 now loads h4 itself (writemem, a read-back, RUN typed into the keyboard buffer). `writemem` falls back to 128-byte PUTs, and `--put-only` sends PUTs only.
