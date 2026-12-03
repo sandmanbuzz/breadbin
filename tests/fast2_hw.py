@@ -17,6 +17,8 @@ import re
 import sys
 import time
 
+import numpy as np
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from vicetest import make_target, command_end_row  # noqa: E402
@@ -34,6 +36,48 @@ def bsd_sum(b):
     return s
 
 
+def lbl_list(path, base=0, pre=""):
+    """[(address, name)] of the global labels in an ld65 -Ln file."""
+    with open(path, encoding="utf-8") as fh:
+        return [(int(m.group(1), 16) + base, pre + m.group(2)) for m in (re.match(r"al ([0-9A-Fa-f]+) \.(\S+)", ln) for ln in fh)
+                if m and not m.group(2).startswith(("@", "__"))]
+
+
+def hwprof(h, mods, nz, top=40):
+    """Cycles by label: kernel labels, module labels in their pages, else a page bucket. ms are per block of /z."""
+    if h is None:
+        return None
+    import bisect
+    lb = sorted(lbl_list(os.path.join(ROOT, "build", "kernel.lbl")))
+    rng = []
+    for n, b, k in mods:
+        f = os.path.join(ROOT, "build", "mod", n + ".lbl")
+        if os.path.exists(f):
+            rng.append((b, b + 256 * k, sorted(lbl_list(f, b, n + ":"))))
+    keys = [x[0] for x in lb]
+    acc = {}
+    for ad in [int(i) for i in np.flatnonzero(h)]:
+        c = int(h[ad])
+        if 0xD000 <= ad < 0xE000:
+            name = "io $%03Xx" % (ad >> 4)
+        elif ad < 0x0800:
+            name = "zp" if ad < 0x100 else "stack" if ad < 0x200 else "low $%02Xxx" % (ad >> 8)
+        else:
+            name = None
+            for b, e, ml in rng:
+                if b <= ad < e:
+                    j = bisect.bisect_right([x[0] for x in ml], ad) - 1
+                    name = ml[j][1] if j >= 0 else "%s?" % ml[0][1]
+                    break
+            if name is None:
+                j = bisect.bisect_right(keys, ad) - 1
+                name = lb[j][1] if j >= 0 and ad >= 0xA300 else "pool $%02Xxx" % (ad >> 8)
+        acc[name] = acc.get(name, 0) + c
+    tot = sum(acc.values())
+    ms = lambda c: round(c / 985.248 / nz, 2)
+    return {"cycles": tot, "ms_block": ms(tot), "top": [[k, ms(c)] for k, c in sorted(acc.items(), key=lambda x: -x[1])[:top]]}
+
+
 def main(argv=None, target=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bus", type=int, default=int(os.environ.get("BREADBIN_D81_BUS", "10")))
@@ -43,6 +87,7 @@ def main(argv=None, target=None):
     ap.add_argument("--sparse", type=float, default=15.0, help="s between screen reads around fast2 (0: poll as v.run)")
     ap.add_argument("--stream", action="store_true", help="IEC lines from the debug stream around the cp of /s x3")
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
+    ap.add_argument("--hist", action="store_true", help="with --stream: cycles by label in fast2's read of /z (the bus, every cycle)")
     a = ap.parse_args(argv)
     NZ = a.blocks
     steps, ok, out = [], True, {}
@@ -57,7 +102,7 @@ def main(argv=None, target=None):
 
         W, wire = [None], {}
 
-        def timed(cmd, quiet=None, label="", k=1):
+        def timed(cmd, quiet=None, label="", k=1, arm=False):
             """Seconds by the machine's clock for cmd (k > 1: cmd k times in one line, a list of k), nothing read
             while it runs (if the quiet covers it). The label goes on screen first and to stderr with the wall
             time, for whoever watches the drive."""
@@ -69,6 +114,8 @@ def main(argv=None, target=None):
                 print(f"{time.strftime('%H:%M:%S')} {label}: {cmd}", file=sys.stderr, flush=True)
                 v.type(f"echo {label}\n")
                 v._pause(1.0)
+            if arm:
+                W[0].hist_arm(0xD020)
             v.type(line + "\n")
             v._pause(quiet or a.quiet)
 
@@ -177,9 +224,15 @@ def main(argv=None, target=None):
             f = lambda c: round(c / 985.248, 1)
             return {"gaps": gaps, "n": len(r), "atn": [[f(i - t0), f((e or i) - i), k, f(g), f(t)] for i, e, k, g, _, t in r]}
 
+        def mods():  # [(name, base, pages)] of the loaded modules (an idle read of the screen)
+            return [(n, int(p) << 8, int(k)) for n, p, k in re.findall(r"\((\w+)\): page (\d+), pages (\d+)", qrun("mod ls"))]
+
         def bench(tag):
             for i in range(a.reps):
-                out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
+                hz = bool(a.hist and W[0] and i == 0)
+                out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}", arm=hz)
+                if hz:
+                    out[f"{tag}_hist_z"] = hwprof(W[0].hist_counts(), mods(), NZ)
                 if W[0] and i == 0 and f"{tag} read z 1/{a.reps}" in wire:
                     m = wire[f"{tag} read z 1/{a.reps}"][1]
                     out[f"{tag}_atn_z"] = atn([e for e in list(W[0].ring) if m[0] <= e[0] <= m[-1]], W[0].gaps)

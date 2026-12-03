@@ -56,6 +56,26 @@ class Watch:
         self.w = {int(a): [] for a in self.addrs}      # writes: (index, data)
         self.r = {int(a): 0 for a in self.addrs}       # last read: index
         self.old_mode, self.started, self.run, self.th, self.rx = None, False, False, None, None
+        self.hist = None        # hist_arm(): the bus addresses of every cycle between the next two writes of `gate`
+        self.hgate, self.hon = None, False
+
+    def hist_arm(self, gate):
+        """Records the address of every cycle from the next write of `gate` (a watched address) to the one after;
+        hist_counts() then counts them. Not in the mixed modes."""
+        with self.lock:
+            self.hist, self.hgate, self.hon = [], gate, False
+
+    def hist_done(self):
+        with self.lock:
+            return self.hist is not None and self.hgate is None
+
+    def hist_counts(self):
+        """-> cycles per address (65536 counts) of the armed window, or None."""
+        with self.lock:
+            h = self.hist
+        if not h:
+            return None
+        return np.bincount(np.concatenate(h), minlength=65536)
 
     def start(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -145,12 +165,20 @@ class Watch:
                     self.quiet_from = base + int(ed[-1]) + 1
                 for a in dh:
                     self.dr[int(a & 0xFFFF)] += 1
+                cut = 0
                 for i in hit:
                     a, f = int(x[i] & 0xFFFF), int(fl[i])
                     if f & 1:
                         self.r[a] = base + int(i)
                     else:
                         self.w[a].append((base + int(i), int(x[i] >> 16 & 0xFF)))
+                        if a == self.hgate and not self.mixed:
+                            if self.hon:
+                                self.hist.append((x[cut:i] & 0xFFFF).astype(np.uint16))
+                                self.hgate = None
+                            cut, self.hon = int(i), self.hgate is not None
+                if self.hon:
+                    self.hist.append((x[cut:] & 0xFFFF).astype(np.uint16))
                 self.n = base + len(x)
                 self.pkts += 1
                 self.pkt_t = time.time()
