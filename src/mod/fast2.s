@@ -54,6 +54,7 @@ state:  .res 4              ; per drive (number & 3): 0 untried, 1-3 active (fai
 f2_i:   .res 1
 f2_ng:  .res 2              ; blocks carried (tests/test_fast2_vice.py reads both)
 f2_nf:  .res 2              ; blocks that fell back
+f2_why: .res 4              ; why, 8-bit counts: M-E refused, timeout, job status, checksum (qualification; tests/fast2_hw.py)
 sv_p4:  .res 2
 mrb:    .res 1
 up:     .res 2
@@ -459,8 +460,10 @@ one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         lda #<DGO
         ldx #>DGO
         jsr me
-        bcs @r
-        php
+        ldx #0
+        bcc :+
+        jmp @nf
+:       php
         sei
         lda #0
         jsr io_set
@@ -510,15 +513,20 @@ one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         iny
         bne @s1
         adc #0
+        ldx #3
         cmp trl
-        bne @bad
+        bne @nf
         clc
         rts
 @fail:  lda #0              ; a drive still sending sees go on every pair and goes home
         jsr io_set
         plp
-@bad:   sec
-@r:     rts
+        ldx #1
+        .byte $2c
+@bad:   ldx #2
+@nf:    inc f2_why,x
+        sec
+        rts
 
 .segment "DATA"
 rname:  .byte "#0"

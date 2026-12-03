@@ -19,7 +19,7 @@ import time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from vicetest import make_target  # noqa: E402
+from vicetest import make_target, command_end_row  # noqa: E402
 from vprof import load_labels  # noqa: E402
 
 IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
@@ -31,6 +31,7 @@ def main(argv=None, target=None):
     ap.add_argument("--quiet", type=float, default=30.0, help="seconds left alone after a timed command")
     ap.add_argument("--wquiet", type=float, default=200.0, help="the same for the 136-block write (about 130 s on the FNX)")
     ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--sparse", type=float, default=15.0, help="s between screen reads around fast2 (0: poll as v.run)")
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
     a = ap.parse_args(argv)
     NZ = a.blocks
@@ -44,10 +45,11 @@ def main(argv=None, target=None):
     with target or make_target(IMAGE) as v:
         v.wait_shell()
 
-        def timed(cmd, quiet=None, label=""):
-            """Seconds by the machine's clock for cmd, nothing read while it runs (if the quiet covers it).
-            The label goes on screen first and to stderr with the wall time, for whoever watches the drive."""
-            line = "zeros;" + cmd + ";zeros"
+        def timed(cmd, quiet=None, label="", k=1):
+            """Seconds by the machine's clock for cmd (k > 1: cmd k times in one line, a list of k), nothing read
+            while it runs (if the quiet covers it). The label goes on screen first and to stderr with the wall
+            time, for whoever watches the drive."""
+            line = "zeros;" + ";zeros;".join([cmd] * k) + ";zeros"
             v.type("clear\n")
             v._pause(1.0)
             if label:
@@ -58,18 +60,40 @@ def main(argv=None, target=None):
             v._pause(quiet or a.quiet)
 
             def nums(ls):
-                at = next((i for i, x in enumerate(ls) if x.endswith(line)), None)
-                return [] if at is None else [int(x) for x in ls[at + 1:] if re.fullmatch(r"\d+", x)]
+                at = next((i for i in range(len(ls) - 1, -1, -1) if "$ zeros;" in ls[i]), None)  # the line may wrap
+                return [] if at is None else [int(x) for x in ls[at + 1:] if re.fullmatch(r"\d+", x)][:k + 1]
             lines = v.screen_lines()
-            if len(nums(lines)) < 2:          # not done in the quiet: poll (noted)
-                v._wait(lambda ls: len(nums(ls)) >= 2, 900, what=cmd)
+            if len(nums(lines)) < k + 1:          # not done in the quiet: poll (noted)
+                v._wait(lambda ls: len(nums(ls)) >= k + 1, 900, what=cmd)
                 lines = v.screen_lines()
                 step(f"{cmd}: outran the quiet, polled", "\n".join(lines), True)
             n = nums(lines)
-            if len(n) < 2:
+            if len(n) < k + 1:
                 step(f"{cmd}: no clock", "\n".join(lines), False)
                 return None
-            return ((n[-1] - n[0]) & 0xFFFF) / 60.0
+            d = [round(((n[i + 1] - n[i]) & 0xFFFF) / 60.0, 3) for i in range(k)]
+            return d[0] if k == 1 else d
+
+        def qrun(cmd, timeout=300, first=None, gap=None):
+            """v.run with sparse screen reads: type, leave the machine alone first s, then read every gap s.
+            A REST read halts the CPU (DMA); spacing them keeps the harness out of the fallback count."""
+            if not a.sparse:
+                return v.run(cmd, timeout=timeout)
+            v.type("clear\n")
+            v._pause(1.0)
+            v.type(cmd + "\n")
+            v._pause(first or a.sparse)
+            want, t0 = "$ " + cmd.strip(), time.monotonic()
+            while True:
+                ls = v.screen_lines()
+                i = command_end_row(ls, want)
+                if i is not None:
+                    for j in range(i + 1, len(ls)):
+                        if v.PROMPT.match(ls[j]):
+                            return "\n".join(ls[i + 1:j])
+                if time.monotonic() - t0 > timeout:
+                    raise TimeoutError(f"{cmd}: {ls}")
+                v._pause(gap or a.sparse)
 
         r = v.run("mod load /lib/km/d81")
         step("mod load d81", r, r == "")
@@ -98,8 +122,8 @@ def main(argv=None, target=None):
             r = v.run("cp /bin/as /mnt/as", timeout=1800)
             step("cp /bin/as /mnt/as", r, r == "")
         def readback():  # wc plus ten 3-line windows of the hexdump (471 lines), each a full read of /mnt/as
-            return [v.run("wc /mnt/as", timeout=300)] + [
-                v.run(f"hexdump /mnt/as | head -n {n} | tail -n 3", timeout=300) for n in range(48, 520, 48)]
+            return [qrun("wc /mnt/as")] + [
+                qrun(f"hexdump /mnt/as | head -n {n} | tail -n 3", timeout=300) for n in range(48, 520, 48)]
 
         ref = readback()
         step("ls", v.run("ls -l /mnt"), True)
@@ -108,32 +132,43 @@ def main(argv=None, target=None):
             for i in range(a.reps):
                 out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
                 out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null", label=f"{tag} read s {i + 1}/{a.reps}")
+            out[f"{tag}_s_x3"] = timed("cp /mnt/s /dev/null", k=3, label=f"{tag} read s x3")   # first use vs warm
+            out[f"{tag}_echo_x3"] = timed("echo", k=3, label=f"{tag} echo x3")                   # the load of a command
             zs = [out[f"{tag}_z_s_{i}"] for i in range(a.reps)]
             ss = [out[f"{tag}_s_s_{i}"] for i in range(a.reps)]
             if None not in zs + ss:
                 out[f"{tag}_ms_block"] = round((min(zs) - min(ss)) * 1000 / (NZ - 1), 1)
                 out[f"{tag}_B_s"] = round(254 * (NZ - 1) / (min(zs) - min(ss)))
 
-        bench("std")
-        r = v.run("mod load /lib/km/fast2")
-        step("mod load fast2", r, r == "")
-        bench("fast2")
-        got = readback()
-        bad = [(i, ref[i], got[i]) for i in range(len(ref)) if ref[i] != got[i]]
-        step("as read back through fast2", bad or got[0], not bad)
-        ls = v.run("mod ls")
-        m = re.search(r"fast2\S*[^\n]*?page (\d+)", ls)
-        if m:
+        try:  # whatever fails, the results so far are printed
+            bench("std")
+            r = v.run("mod load /lib/km/fast2")
+            step("mod load fast2", r, r == "")
+            ls = qrun("mod ls")
+            m = re.search(r"fast2\S*[^\n]*?page (\d+)", ls)
+            step("mod ls", ls, m is not None)
             lb = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))
-            base = int(m.group(1)) << 8
-            st = list(v.mem(base + lb["state"], base + lb["state"] + 3))
-            ng = v.mem(base + lb["f2_ng"], base + lb["f2_ng"] + 1)
-            nf = v.mem(base + lb["f2_nf"], base + lb["f2_nf"] + 1)
-            out["fast2"] = {"state": st, "carried": ng[0] | ng[1] << 8, "fell_back": nf[0] | nf[1] << 8}
-            step("fast2 carried, none fell back", out["fast2"], out["fast2"]["carried"] > 0 and out["fast2"]["fell_back"] == 0)
-        else:
-            step("mod ls", ls, False)
-        v.run("umount /mnt")
+
+            def ctr():  # state, carried, fell back, why (M-E refused, timeout, job status, checksum); read idle only
+                if not m:
+                    return None
+                b = (int(m.group(1)) << 8) + lb["state"]
+                x = list(v.mem(b, lb["f2_why"] - lb["state"] + b + 3))
+                o = lb["f2_ng"] - lb["state"]
+                return {"state": x[:4], "carried": x[o] | x[o + 1] << 8, "fell_back": x[o + 2] | x[o + 3] << 8,
+                        "why": x[lb["f2_why"] - lb["state"]:]}
+            bench("fast2")
+            ctr_bench = ctr()
+            got = readback()
+            bad = [(i, ref[i], got[i]) for i in range(len(ref)) if ref[i] != got[i]]
+            step("as read back through fast2", bad or got[0], not bad)
+            out["fast2_ctr_bench"] = ctr_bench
+            out["fast2_ctr_end"] = ctr()
+            ok_ctr = out["fast2_ctr_end"] and out["fast2_ctr_end"]["carried"] > 0 and out["fast2_ctr_end"]["fell_back"] == 0
+            step("fast2 carried, none fell back", out["fast2_ctr_end"], bool(ok_ctr))
+            v.run("umount /mnt")
+        except Exception as e:
+            step("exception", f"{type(e).__name__}: {str(e)[-1500:]}", False)
     print(json.dumps({"ok": ok, "results": out, "steps": steps}))
     return 0 if ok else 1
 

@@ -100,15 +100,18 @@ class Fast2D81(unittest.TestCase):
         self.assertGreaterEqual(ng, 2 * (len(want) // 254))
 
 
-@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "2", "BREADBIN_FAST_BENCH=2: the profile")
+@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") in ("2", "2s"), "BREADBIN_FAST_BENCH=2 (2s: a one-block file): the profile")
 class Fast2Prof(unittest.TestCase):
     def test_profile(self):
         import json
         from vprof import profile, load_labels
         st = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))["state"]   # state[4], f2_i, f2_ng, f2_nf
         img9, _ = make_d81()
-        r = profile(IMAGE, "cp /mnt/as /dev/null", ["bread", "iec_read", "fast2:f2_read", "fast2:ready", "fast2:one", "fast2:rx"], "bread",
-                    setup=["mod load /lib/km/d81", "mount 9 /mnt", "mod load /lib/km/fast2", "cp /mnt/as /dev/null"],
+        f = "s" if os.environ["BREADBIN_FAST_BENCH"] == "2s" else "as"    # s: one block, written in the setup
+        r = profile(IMAGE, f"cp /mnt/{f} /dev/null",
+                    ["bread", "iec_read", "fast2:f2_read", "fast2:ready", "fast2:install", "fast2:one", "fast2:rx"], "bread",
+                    setup=["mod load /lib/km/d81", "mount 9 /mnt", "zeros 1 >/mnt/s", "mod load /lib/km/fast2",
+                           f"cp /mnt/{f} /dev/null"],
                     extra=["-drive9type", "1581", "-9", img9],
                     peek=lambda v, b: list(v.mem(b("fast2") + st, b("fast2") + st + 8)))
         print("\n" + json.dumps(r, indent=1), file=sys.stderr)
