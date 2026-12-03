@@ -686,3 +686,38 @@ Only these three tracks were measured.
 - The owner's machine runs the PAL clock (NTSC-50).
 
 **Firmware note (rig).** After a System Mode toggle, the Ultimate (firmware 1.1.0) lost request bodies: `run_prg` answered ok and loaded nothing, and a POST `writemem` wrote nothing or answered 404. hw4 now loads h4 itself (writemem, a read-back, RUN typed into the keyboard buffer). `writemem` falls back to 128-byte PUTs, and `--put-only` sends PUTs only.
+
+## srv81 measured: the 1581 (2026-12-02)
+
+**Design.** `experiments/gcr/srv81.s` puts srv5's wire on a 1581: the same W2 ATN up-link for commands, the same KRS byte send, h4 on the host. There is no GCR on a 1581 (MFM, a 1770 controller), so the drive does not decode anything itself. It uses the ROM's READ job:
+- One READ job per side per command, into buffer 8 (`$0B00`). The ROM's controller reads the whole side (20 sectors of 256 bytes) into its track cache; every other sector of that side is sent straight from the cache page the ROM's hit path copies from: `($8C) + (s mod 20)`. The side is forgotten at each command, so a new command always issues a fresh job.
+- The DOS's buffer table lives at `$01F1-$01F9` (the top of the stack page): srv81 keeps the DOS's S.
+- After `MOTOFFI` the DOS's drive state (`$26`) is cleared, as Krill does; otherwise the next READ waits on the 1770 forever.
+- The ROM's READ takes any sector number: srv81 refuses 40 and up with an `$FF` record (hk 2), so the only-real-sectors contract below holds on the 1581 by the drive, not just the host.
+- The ATN acknowledge on a 1581 is an enable, so the up-link watches line states only. The send is padded for the 2 MHz CPU.
+- A cache hit carries no per-sector status: the job's status covers the side.
+- The block checksum `ck` is folded into the send loop (no separate pass).
+- A dirty track cache (`$87` bit 7: writes the disk lacks) is written back by the controller before it changes track (`$C11D`), but not by a reset, and srv81 ends by one (QUIT is `jmp ($FFFC)`; the C64's reset line does the same). So srv81 starts with the ROM's `TRKWRT` job (`$A2`) on the cached track (`$1F`, 0-based) when the cache is dirty: 14 bytes; a clean cache costs a `bpl`. A session start can then wait a track write: the host retries it.
+- Only a fully read side is served from the cache. The ROM's fill loop (`$C95B-$C9DB`) checks the 1770 after every sector and leaves at the first error with it; only the all-good exit marks the cache valid (`$95` the track, `$97` the side), every job error marks it invalid (`$CDCC`: `$95 = $80`), and a hit needs both to match (`$CF51`). A bad sector therefore fails its side's job: srv81 sends the `$FF` record with the job's status and ends the command (the side's sectors before it in the command were already sent). These routines are byte-identical in the stock ROM and the FNX-1591's.
+
+**The 5 ms that was the host's.** The first version ran at 25.4 ms a block. A lab build with `TGO` (h4 timing every block) showed the send itself at 19.7k to 20k cycles and 4.6k to 5.4k cycles after it: h4's U2 pass, 18 cycles a byte after the ack, made so the 1541 could start reading its next sector. The 1581 has its whole side in RAM, so the pass is pure loss. Now the drive's port tables are U-encoded (`tabs81`: `LO/HI[x]` from `rd_perm(U[x])`), so the wire word is the byte itself apart from the host's port constant `iob`, and h4 `-D RAW` removes `iob` inside the loop (`eor #iob << 2` in the r2→r3 wait slot, the same 4 cycles). A byte lands clean: no pass, no U2 lookups for the data, ck, hk or the sector. Srv81Tgo: send 19.7k to 20.0k cycles, after 0 to 256. The rest is the wire (72 cycles a byte at RG 14).
+
+**Evidence.**
+- *VICE* (container): Srv81, Srv81Tgo (lab), Srv81Ntsc under `-ntsc` (RG 15; 21.7 ms a block by the PAL clock, 20.9 ms real), and Srv5.test_write (h4 without RAW, the 1541 path unchanged) OK. Srv81 also reads sides mixed in one command (`19, 20, 0, 39, 21, 1` on track 79: a job at each change of side, the cache between). `Srv81.test_dirty_cache`: a WRITE job, then the cached page changed and `$87` set by hand (a WRITE job itself writes through and leaves `$87` 0), srv81 started and QUIT; the image then holds the changed page (4 of 4 in parallel), and without the `TRKWRT` it holds the WRITE's (the control fails). VICE puts a 1581's writes into the image file only at its next track change, so the image is read after QUIT. VICE cannot test a bad sector: its 1581 builds every MFM track with good CRCs and ignores a D81's error bytes (`src/drive/iec/fdd.c`).
+- *Hardware*, `hw4 --srv 81 --put-only`, System Mode NTSC-50 (PAL clock), screen on, tracks 1, 39, 40, 41 and 80, both sides, all 0 failures, 20.4 ms a block on each side; sector 40 refused; the DOS answers after QUIT:
+
+  | Drive | Bus | Image | ms a block |
+  |---|---|---|---|
+  | Ultimate drive B, stock 1581 ROM (`--mount-b --b-blank`) | Internal | blank D81 created on the SD | 20.36 to 20.40 |
+  | Ultimate drive B (`--mount-b`) | Internal | random D81 | 20.4 |
+  | FNX-1591, JiffyDOS 6.0 ROM, bus 10, the physical 1541 attached but off | External | its own disk | 20.36 to 20.40 |
+
+- A side of 20 blocks takes 0.41 s, a track (40 blocks, 10 KB) 0.82 s: about 12.5 KB/s with the screen on.
+- For scale only: the rig's JiffyDOS `U1` reference reads on the FNX took 5.2 to 5.4 s a track (one sector per command from a BASIC-level script, so not a LOAD comparison).
+- **JiffyDOS baseline, the same FNX (2026-12-02, `hw4 --jload '$' --jtest 78`, NTSC-50):** the KERNAL's LOAD (JiffyDOS in the C64 and the drive) of a 79-block file of random bytes the DOS wrote (19,966 bytes, compared whole each time), timed by CIA2's timers as a 32-bit cycle counter (JiffyDOS holds IRQs off, so the jiffy clock stands still): 3.06, 3.08, 3.36 and 3.38 s, **38.8 to 42.8 ms a block, 5.8 to 6.4 KB/s**. That includes opening the file (a directory `LOAD "$"` alone is 0.55 s, so the search is a part of it) and following the chain. srv81 moves sectors at 20.4 ms a block, about twice as fast, but it reads sectors it is told, not a file: the like-for-like comparison is the kernel module's file read in the head-to-head. The gate (faster than JiffyDOS on the FNX) holds for the wire; the module must keep it.
+- **Varied data on the FNX (2026-12-02):** srv81 read track 39, where the DOS had written the test file (40 sectors of random bytes, the file then scratched), and track 40 (directory and BAM): every block equal to the DOS's `U1` read, 20.36 to 20.40 ms a block.
+- **The dirty cache on hardware (2026-12-02, `hw4 --srv 81 --seq 1,80 --jtest 78`):** the DOS wrote the test file with no flush after it, srv81's session read tracks 1 and 80, QUIT reset the drive; the directory then held the file and its LOAD compared whole. A positive run only: the control is VICE's (above) and the FNX's own `N0` (hardware-notes, 2026-12-02), whose header and BAM a reset dropped from the track cache.
+
+**Not covered.** NTSC on hardware for the 1581; a bad sector on a real disk (the ROM reading above is the evidence); a hardware control for the dirty-cache flush (srv81 without it); the kernel module path. On drive B the DOS write of the test file did not finish in 600 s (cause not found; the firmware's drive B write path is suspect, see hardware-notes).
+
+**Further speed (deferred).** The 2 MHz drive could feed a shorter host gap than RG 14, but its heaviest gap (after q4: `dex`/`bne`, `ldy`, the ck `eor` and the `LO` fetch) leaves about 7 µs at RG 14, so a faster send needs the drive loop rebuilt. Not needed for the goal: about twice JiffyDOS's LOAD on the same drive (above).

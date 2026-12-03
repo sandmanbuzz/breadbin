@@ -434,9 +434,10 @@ class Srv(unittest.TestCase):
                 break
         if not ok:
             c64 = lab.mon("r"), lab.peek(xlbl.get("prev", xlbl.get("base")), xlbl["done"], "c").hex()
-            lab.mon("device 8:")
-            print("STUCK c64", c64, "drive", lab.mon("r"), lab.peek(0, 0x0f).hex(),
-                  lab.peek(SRV_WANT, SRV_WANT + 20).hex(), file=sys.stderr)
+            d = str(getattr(self, "DEV", 8))
+            lab.mon("device %s:" % d)
+            print("STUCK c64", c64, "drive", d, lab.mon("r"), lab.peek(0, 0x0f, d).hex(),
+                  lab.peek(SRV_WANT, SRV_WANT + 20, d).hex(), file=sys.stderr)
         lab.mon("device c:")
         rec = lab.peek(REC, REC + 4 * ns - 1, "c")
         got = lab.peek(DEST, DEST + 256 * ns - 1, "c")
@@ -883,8 +884,9 @@ class Srv4(unittest.TestCase):
                   lab.peek(0x1c00, 0x1c00).hex()), "sent", cmd.hex(), file=sys.stderr)
             lab.mon("device c:")
         if not (ok and res == 0):
-            lab.mon("device 8:")
-            print("STUCK: n %d res %d; drive" % (n, res), lab.mon("r"), lab.peek(0, 0x0f).hex(), file=sys.stderr)
+            d = str(getattr(self, "DEV", 8))
+            lab.mon("device %s:" % d)
+            print("STUCK: n %d res %d; drive %s" % (n, res, d), lab.mon("r"), lab.peek(0, 0x0f, d).hex(), file=sys.stderr)
             lab.mon("device c:")
         return ok, res, recs, per
 
@@ -1715,6 +1717,220 @@ class Srv5W291(Srv5):   # 3% slow
 
 class Srv5Wob(Srv5):    # VICE's wobble on the whole run
     WOBBLE = (2000, 300)
+
+
+def tabs81():
+    """srv81's send tables: LO[x], HI[x] the port values of the four flips of rd_perm(U[x]), two a table
+    (the first in bits 1/3, the second in bits 0/2: asl, and #$0F), the pulled lines as srv5's code puts
+    them. U-encoded (U = h4's decode, snd_u): the line word h4 -D RAW assembles is x itself, no decode pass."""
+    sys.path.insert(0, LAB)
+    import gen_tabs as g
+    u = g.snd_u(g.SND_KR)
+    lo, hi = bytearray(256), bytearray(256)
+    for x in range(256):
+        b = g.rd_perm(u[x])
+        bit = lambda i: b >> i & 1  # noqa: E731
+        lo[x] = bit(1) << 1 | bit(3) << 3 | bit(0) | bit(2) << 2
+        hi[x] = bit(5) << 1 | bit(4) << 3 | (bit(7) ^ 1) | bit(6) << 2
+    return bytes(lo), bytes(hi)
+
+
+class Srv81(Srv5):
+    """srv81.s, srv5's wire on a 1581 (drive 9; drive 8 taken off the bus after the boot, its DOS would
+    answer ATN): poked into the drive and started there, then h4 (W2, KRS, unchanged) reads whole tracks as
+    two commands of 20 sectors (the second from the controller's track cache), a sector the track lacks
+    (blocks, then the $FF record naming the track), a bad command (the $FF record, ck 0), the exit signal
+    and a new session, QUIT (the drive back in its DOS). Every block compared with the D81."""
+    test_probe = test_up = test_write = None
+    TRACKS81 = (1, 39, 41, 80, 40)
+    DEV = 9
+
+    def build(self, hw=False):
+        sys.path.insert(0, LAB)
+        import gen_tabs
+        from test_gcr_drive import build_org
+        c = {"gen_tabs": gen_tabs}
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_tabs.write_rx(os.path.join(tmp, "rxtab.inc"), gen_tabs.SND_KR)
+            srv, org, sl = build_org(os.path.join(LAB, "srv81.s"), tmp, self.SRVX)
+            c["h4"], c["horg"], c["hl"] = build_org(os.path.join(LAB, "h4.s"), tmp, ("W2", "KRS", "RAW") + self.H4X + (("HW",) if hw else ()))
+        lo, hi = tabs81()
+        with open(os.path.join(LAB, "srv81.s")) as f:
+            src = f.read()
+        for eq in (r"^LO\s*=\s*\$0900\b", r"^HI\s*=\s*\$0a00\b"):
+            self.assertTrue(re.search(eq, src, re.M), "srv81.s's tables: %s" % eq)
+        c["srv"], c["srvl"] = [(org, srv), (0x0900, lo), (0x0a00, hi)], sl
+        print("srv81: %d bytes code at $%04x, tables at $0900" % (len(srv), org), file=sys.stderr)
+        return c
+
+    @staticmethod
+    def cmd81(op, t, want, bad=False, n=None):
+        c = [op, t, 0, len(want) if n is None else n] + list(want)
+        c += [0] * (25 - len(c))
+        x = Srv4.SEED
+        for v in c:
+            x ^= v
+        return bytes(c + [x ^ (0x55 if bad else 0)])
+
+    def blocks81(self, t, recs, img, want):
+        bad = []
+        for s_, ck, blk, hk in recs:
+            x = 0
+            for b in blk:
+                x ^= b
+            o = d81_offset(t, s_) if s_ < 40 else 0
+            if s_ not in want or blk != img[o:o + 256] or ck != x or hk != 0:
+                bad.append((s_, blk == img[o:o + 256], ck == x, hk))
+                if len(bad) == 1:
+                    at = img.find(blk[:32])
+                    print("first bad: t %d s %d got %s\n want %s\n found at %s, reversed: %s" % (
+                        t, s_, blk[:32].hex(), img[o:o + 32].hex(),
+                        (at // 256 // 40 + 1, at // 256 % 40, at % 256) if at >= 0 else None,
+                        blk[::-1] == img[o:o + 256]), file=sys.stderr)
+        return bad
+
+    def lab81(self, tag):
+        img = rand_d81(81)
+        path = os.path.join(ROOT, "build", "lab_%s%d.d81" % (tag, self.DEV))
+        with open(path, "wb") as f:
+            f.write(img)
+        lab = Lab(tag, extra=("-drive%dtype" % self.DEV, "1581", "-%d" % self.DEV, path))
+        return lab, bytes(img)
+
+    def boot81(self, lab, c, tries=1):
+        d = str(self.DEV)
+        print("drive 8 off the bus:", lab.mon('resourceset "Drive8Type" "0"').strip()[-60:], file=sys.stderr)
+        lab.mon("device %s:" % d)
+        for a, data in c["srv"]:
+            lab.poke(a, data, d)
+        lab.mon("r pc=%04x" % c["srvl"]["start"])
+        lab.mon("device c:")
+        lab.poke(self.UT, self.up_tables(), "c")
+        lab.poke(c["horg"], c["h4"], "c")
+        for _ in range(2):                  # out: the motor-off job, the quiet count
+            lab.s.sendall(b"x\n")
+            time.sleep(1.0)
+            lab.enter()
+        self.session(lab, c, tries)
+
+    def read81(self, lab, c, t, want, **kw):
+        ok, res, recs, per = self.read(lab, c, self.cmd81(1, t, want, **kw), len(want))
+        return ok, res, recs, per
+
+    def test_boot_and_read(self):
+        c = self.build()
+        lab, img = self.lab81("srv81")
+        try:
+            self.boot81(lab, c)
+            for t in self.TRACKS81:
+                got = []
+                for half in (range(20), range(20, 40)):
+                    t0 = time.time()
+                    ok, res, recs, per = self.read81(lab, c, t, half)
+                    print("track %2d sectors %d-%d: %d blocks, %.1f ms a block (%.1f s)" % (
+                        t, half[0], half[-1], len(recs), per, time.time() - t0), file=sys.stderr)
+                    self.assertTrue(ok and res == 0, "track %d: stuck (res %d)" % (t, res))
+                    self.assertEqual(self.blocks81(t, recs, img, half), [], "track %d: bad blocks" % t)
+                    got += [r[0] for r in recs]
+                self.assertEqual(got, list(range(40)))
+            ok, res, recs, _ = self.read81(lab, c, 41, [3, 40, 5])
+            print("track 41, sectors 3, 40, 5: %s" % [r[:2] for r in recs], file=sys.stderr)
+            self.assertTrue(ok and res == 0)
+            self.assertEqual(self.blocks81(41, recs[:1], img, (3,)), [])
+            self.assertEqual([r[:2] for r in recs[1:]], [(FFSEC, 41)], "the $FF record: the track")
+            want = [19, 20, 0, 39, 21, 1]       # sides mixed: a job at each change, the cache between
+            ok, res, recs, _ = self.read81(lab, c, 79, want)
+            self.assertTrue(ok and res == 0 and [r[0] for r in recs] == want, "sides mixed: %s" % [r[:2] for r in recs])
+            self.assertEqual(self.blocks81(79, recs, img, want), [], "sides mixed: bad blocks")
+            for kw in (dict(bad=True), dict(n=0), dict(n=22)):
+                ok, res, recs, _ = self.read81(lab, c, 19, [0, 7], **kw)
+                self.assertTrue(ok and res == 0)
+                self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "bad command %s" % kw)
+            for t in (0, 81):
+                ok, res, recs, _ = self.read81(lab, c, t, [0, 7])
+                self.assertTrue(ok and res == 0)
+                self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "track %d" % t)
+            ok, res, recs, _ = self.read81(lab, c, 19, [0, 7])
+            self.assertTrue(ok and res == 0 and self.blocks81(19, recs, img, (0, 7)) == [] and len(recs) == 2)
+            ok, res = self.h4(lab, c, "pex")
+            self.assertTrue(ok and res == 0, "exit signal")
+            self.session(lab, c)
+            ok, res, recs, _ = self.read81(lab, c, 80, [39])
+            self.assertTrue(ok and res == 0 and self.blocks81(80, recs, img, (39,)) == [] and len(recs) == 1,
+                            "a read in a new session")
+            ok, res, _, _ = self.read(lab, c, self.cmd81(0, 0, []), 0)
+            self.assertTrue(ok and res == 0, "QUIT")
+            for _ in range(3):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+            pc = Sil.pc_of(self, lab, self.DEV)
+            print("drive %d after QUIT: pc $%04x" % (self.DEV, pc), file=sys.stderr)
+            self.assertGreaterEqual(pc, 0x8000, "QUIT: the drive back in its ROM")
+        finally:
+            lab.close()
+
+    def test_dirty_cache(self):
+        """A dirty track cache when srv81 starts reaches the disk, though QUIT resets the drive (hater #3).
+        A WRITE job writes through (its handler writes the track; $87 stays 0), so the dirty state is made by
+        hand: other bytes in the cached sector's page, $87 b7 set. VICE puts a 1581's writes in the image file
+        at its next track change, so the image is read only after QUIT (the ROM's reset steps the head)."""
+        c = self.build()
+        lab, img = self.lab81("srv81d")
+        d, t, s = str(self.DEV), 5, 3
+        path = os.path.join(ROOT, "build", "lab_srv81d%d.d81" % self.DEV)
+        o = d81_offset(t, s)
+        new, dirt = bytes(range(256))[::-1], bytes(range(256))
+
+        def run(n):
+            for _ in range(n):
+                lab.s.sendall(b"x\n")
+                time.sleep(1.0)
+                lab.enter()
+        try:
+            run(2)                          # the drive's ROM up
+            lab.poke(0x0b00, new, d)
+            lab.poke(0x1b, bytes([t, s]), d)
+            lab.poke(0x0a, b"\x90", d)      # WRITE, buffer 8: the track into the cache, and to the disk
+            run(1)
+            st, ct, dt, pg = lab.peek(0x0a, 0x0a, d), lab.peek(0x1f, 0x1f, d), lab.peek(0x87, 0x87, d), \
+                lab.peek(0x8c, 0x8c, d)
+            print("WRITE: status %s, cached track %d, $87 %s, cache page $%02x" % (st.hex(), ct[0] + 1, dt.hex(),
+                  pg[0]), file=sys.stderr)
+            self.assertTrue(st[0] == 0 and ct[0] == t - 1 and dt[0] == 0)
+            lab.poke((pg[0] + s % 20) << 8, dirt, d)
+            lab.poke(0x87, b"\x80", d)
+            self.boot81(lab, c, 3)      # srv81 writes the track before it answers
+            ok, res, _, _ = self.read(lab, c, self.cmd81(0, 0, []), 0)
+            self.assertTrue(ok and res == 0, "QUIT")
+            run(3)
+            with open(path, "rb") as f:
+                got = f.read()[o:o + 256]
+            print("on disk after QUIT: %s" % {new: "the WRITE's", dirt: "the dirty cache's"}.get(got, "neither"),
+                  file=sys.stderr)
+            self.assertEqual(got, dirt, "the dirty cache lost by srv81's QUIT")
+        finally:
+            lab.close()
+
+
+class Srv81Tgo(Srv81):
+    H4X = ("TGO",)          # times the send: ready seen, send end (lab only)
+
+
+class Srv81Ntsc(Srv81):  # h4 at RG 15 (the NTSC build; run it with BREADBIN_VICE_ARGS=-ntsc)
+    H4X = ("RG=15",)
+
+
+def rand_d81(seed):
+    """blank_d81 with random bytes on every track but 40."""
+    import random
+    rnd = random.Random(seed)
+    img = bytearray(blank_d81())
+    for t in range(1, 81):
+        if t != 40:
+            o = d81_offset(t, 0)
+            img[o:o + 40 * 256] = bytes(rnd.getrandbits(8) for _ in range(40 * 256))
+    return img
 
 
 def blank_d81(name=b"LAB9", ident=b"L9"):

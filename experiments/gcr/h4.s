@@ -73,6 +73,7 @@ CHKOUT = $ffc9
 CLRCHN = $ffcc
 CHRIN  = $ffcf
 CHROUT = $ffd2
+LOAD   = $ffd5
 STATUS = $90
 ERR    = $c000                  ; pscr's error digits, two a step 4
         .org $0801              ; hw4.py: run_prg, RUN, SYS 2061 (hwst); from $0900 on as the lab build
@@ -178,6 +179,14 @@ urel:
         eor ja
 .endif
         sta iob
+.ifdef RAW
+.ifndef KRS
+.error "RAW needs KRS: kx sits in KRS's receive loop"
+.endif
+        asl
+        asl
+        sta kx + 1
+.endif
         ldx #0
 ur:     txa
         eor iob
@@ -529,8 +538,10 @@ WSW = 4                         ; pass 1 end: F1 to F2 is 58 + WSW (the drive sw
 .endif
 blk:
         lda pg
+.ifndef RAW
         sta pp + 2
         sta pps + 2
+.endif
         sta x0 + 2
         sta x1 + 2
         sta d5 + 2
@@ -608,7 +619,12 @@ lp:     sta a:$0000,y           ; the previous byte, raw
         lsr
         lsr
         ldx #ASR
+.ifdef RAW
+kx:     eor #0                  ; iob << 2 (urel): the two lsr below put it in bits 0-5, the byte comes out clean
+        wait 2
+.else
         wait 4
+.endif
         rdp eor, ASR            ; r3: b5, b4
         stx DDRA                ; F4
         lsr
@@ -639,6 +655,14 @@ t1:     lda $dc06
         bne t1
         sta tah
         sty tbl
+.ifdef RAW                      ; the drive sent the bytes U-encoded (srv81's tables) and kx took iob out
+        lda hr + 2
+d5:     sta a:$00ff             ; d255
+        lda hr + 1
+        sta ckw
+        lda hr
+        sta hkw
+.else
         ldy #0
 pp:     ldx a:$0000,y
         lda U2,x
@@ -657,6 +681,7 @@ d5:     sta a:$00ff             ; d255
         ldx secw
         lda U2,x
         sta secw
+.endif
         lda n
         asl
         asl
@@ -709,7 +734,8 @@ hgo:    .byte 0
 ; pscr: a KERNAL script at (ip), ops: 0 end; 1 lfn n bytes: a command on lfn (n 1-255); 2 page: 256
 ; bytes from page to lfn 2; 3 page: 256 bytes from lfn 2 into page; 4: lfn 15's error channel, its
 ; first two characters into ERR + 2k (k counts in ek); 5 lfn dev sa n name: OPEN; 6 lfn: CLOSE;
-; 7 lfn n page: n bytes (1-255) from lfn into page.
+; 7 lfn n page: n bytes (1-255) from lfn into page; 8 dev page n name: LOAD (lfn 1, sa 0) to page,
+; the cycles it took into tl ($FFFFFFFF less, big-endian), the end address into le.
 ; STATUS after each op ORed into sts; res 3 (and kerr the KERNAL's code) on a failed OPEN/CHKIN/CHKOUT.
 pscr:   cli
         lda #0
@@ -727,7 +753,7 @@ sc:     lda STATUS
         lda ot + 1, x
         sta oj + 2
 oj:     jmp $ffff
-ot:     .word sce, op1, op2, op3, op4, op5, op6, op7
+ot:     .word sce, op1, op2, op3, op4, op5, op6, op7, op8
 op7:    jsr gb                  ; lfn n page: n bytes from lfn into page (an M-R's answer)
         tax
         jsr CHKIN
@@ -821,7 +847,49 @@ op5:    jsr gb
         tay
         pla
         jsr SETLFS
+        jsr nm
+        jsr OPEN
+        jsr ck
+        jmp sc
+op8:    jsr gb                  ; dev page n name: a timed LOAD
+        tax
+        lda #1
+        ldy #0
+        jsr SETLFS
         jsr gb
+        sta c4
+        jsr nm
+        lda #$7f                ; the clock: CIA2's timers as one 32-bit down counter of cycles (JiffyDOS's
+        sta $dd0d               ; LOAD holds IRQs off, so no jiffies), no NMIs; nothing on the bus uses them
+        lda #$ff
+        ldx #3
+o8t:    sta $dd04, x
+        dex
+        bpl o8t
+        lda #$51                ; B: A's underflows, loaded, started; then A: cycles
+        sta $dd0f
+        lda #$11
+        sta $dd0e
+        lda #0
+        ldx #0
+        ldy c4
+        jsr LOAD
+        stx le
+        sty le + 1
+        php
+        ldx #0                  ; stopped (A first: no underflow between), into tl high byte first
+        stx $dd0e
+        stx $dd0f
+        ldy #3
+o8r:    lda $dd04, y
+        sta tl, x
+        inx
+        dey
+        bpl o8r
+        plp
+        jsr ck
+        jmp sc
+nm:     jsr gb                  ; n name: SETNAM, ip past the name
         ldx ip
         ldy ip + 1
         pha
@@ -830,11 +898,9 @@ op5:    jsr gb
         clc
         adc ip
         sta ip
-        bcc o5
+        bcc nm1
         inc ip + 1
-o5:     jsr OPEN
-        jsr ck
-        jmp sc
+nm1:    rts
 ck:     bcc ck1                 ; a KERNAL call failed: out of the op
         pla
         pla
@@ -850,6 +916,8 @@ gb1:    cmp #0
 sts:    .byte 0
 ek:     .byte 0
 kerr:   .byte 0
+tl:     .res 4
+le:     .res 2
 .endif
         .res (256 - (* & 255)) & 255     ; page-align by address: .align counts from the segment, not the .org
 U:      rx_u

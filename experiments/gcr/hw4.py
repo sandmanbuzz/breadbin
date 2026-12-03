@@ -12,7 +12,7 @@ while IEC traffic may run: the debug stream (6510 w/IEC) gates every memory acce
 shows each step's end (its write to done); the machine is rebooted (machine:reboot) before and after.
 Prints one JSON object.
 """
-import argparse, json, os, random, signal, subprocess, sys, tempfile, time
+import argparse, ftplib, json, os, random, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
@@ -21,13 +21,15 @@ import ultimate  # noqa: E402
 import debugstream  # noqa: E402
 import gcr  # noqa: E402
 from margin import get_cfg, set_cfg  # noqa: E402
-from test_gcr_write import Srv4, Srv5, FFSEC, TGR, Seeker  # noqa: E402
+from test_gcr_write import Srv4, Srv5, Srv81, FFSEC, TGR, Seeker, rand_d81, d81_offset  # noqa: E402
 
 TRACKS = (1, 19, 25, 31)
 PAT, SCR, ERR, REC, DEST, IMG, SCRATCH = 0x4000, 0x9000, 0xc000, 0x1800, 0x2000, 0x4000, 0x3f
 DEV = [8]                # the drive under test (--dev)
 COLD = 100              # ms of a released bus before any memory access
 JT = {"pboot": 1, "pstr": 2, "pss": 3, "prd": 4, "pex": 5, "pscr": 6, "pld": 7}
+B_BLANK = "/SD/hw81-tmp.d81"
+RESTORE_B = {}         # (category, item): the drive settings --mount-b changed (A off, B a 1581), put back after
 LDB = 0x8c00             # a LOAD's bytes (--write: a block's GCR, 325), between the patterns and SCR
 
 
@@ -151,6 +153,13 @@ def op_open(lfn, dev, sa, name=b""):
     return [5, lfn, dev, sa, len(name)] + list(name)
 
 
+def op_flush(dev):
+    """Script ops (lfn 15 open): U1 reads of tracks 1 and 2, so a 1581 writes back its dirty track cache, which a
+    reset (every run starts with one) would lose: a DOS write (N, a file, S) stays in that cache until the head
+    leaves the track. Harmless on a 1541. Two error-channel reads into ERR."""
+    return op_open(2, dev, 2, b"#") + sum((op_cmd(15, "U1 2 0 %d 0" % t) + [4] for t in (1, 2)), []) + [6, 2]
+
+
 def mw(lfn, addr, data):
     out = []
     for i in range(0, len(data), 32):
@@ -194,7 +203,7 @@ def main():
     ap.add_argument("--boot-track", type=int, default=18, help="the track the DOS reads last before boot (U1): ph1's branch, and where srv4 starts")
     ap.add_argument("--mute", type=int, default=10, help="device number of the 1581 to keep quiet (0: none)")
     ap.add_argument("--count2", type=int, default=15, help="mute81's COUNT2: the 1581's silence, about (COUNT2 - 1) x 41 s + 6.5 s; a run that outlasts it fails on the next ATN (the 1581 answers it)")
-    ap.add_argument("--bus", default="C64U <-> External")
+    ap.add_argument("--bus", default="", help="Serial Bus Mode (default: 'C64U <-> Internal' with --mount-b, else 'C64U <-> External')")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--seq", default="", help="whole-track reads in this order instead of 19,25,31,1r,19 (r: recalibrate first; T@H: seek T, accept H's headers)")
     ap.add_argument("--map", default="", help="tracks (1,19,...) to read one sector a command instead of the sequence: which sectors srv4 finds")
@@ -202,12 +211,12 @@ def main():
     ap.add_argument("--fill", type=lambda x: int(x, 0), default=0, help="--map: this byte in the unused want slots")
     ap.add_argument("--dev", type=int, default=8, help="the drive's bus number (Ultimate drive A: 9)")
     ap.add_argument("--mount-a", action="store_true", help="mount a fresh image on the Ultimate's drive A first (random data on every track, unlinked; removed after): the reference run; with --bus 'C64U <-> Internal' --dev 9")
-    ap.add_argument("--dos", default="", help="only these DOS commands (comma separated), the error channel read before the first and after each: the drive's state")
+    ap.add_argument("--dos", default="", help="only these DOS commands (separated by ';': a command may hold commas, N0:NAME,ID), the error channel read before the first and after each: the drive's state")
     ap.add_argument("--raw", action="store_true", help="--seq: the drive's own count, no Seeker (T@H probes need it)")
     ap.add_argument("--dosread", action="store_true", help="only the slow path: the DOS reads sectors 0 and n-1 of every track (errors), then 1/0 against the pattern")
     ap.add_argument("--smode", default="6510 w/IEC", help="debug stream mode; '6510 & 1541' also traces drive A (its reset-vector reads noted per step)")
     ap.add_argument("--cycles", type=int, default=1, help="--seq/--map: this many boots, each ended by QUIT and the DOS's checks (the fallback's path: srv4 -> DOS -> srv4)")
-    ap.add_argument("--srv", type=int, default=4, choices=(4, 5), help="the server: srv4, or srv5 (kr's reader, the writer)")
+    ap.add_argument("--srv", type=int, default=4, choices=(4, 5, 81), help="the server: srv4, srv5 (kr's reader, the writer), or srv81 (the 1581: --dev, --seq tracks, --mount-b)")
     ap.add_argument("--probe", action="store_true", help="--write: map each written track raw (probe5) before and after its write: where our block lands, the tail gap left")
     ap.add_argument("--write", default="", help="--srv 5: write these sectors (T/S,...: a pattern of seed + 500) after a read of their track, each read back by the drive; the DOS reads them after QUIT")
     ap.add_argument("--no-write", action="store_true", help="skip writing the patterns (they are on the disk from an earlier run, same seed)")
@@ -217,8 +226,15 @@ def main():
     ap.add_argument("--ring-out", default="", help="--ring: the JSON file: {first, last}, each [(word index, lines, 6510 address)]")
     ap.add_argument("--system", default="", help="Ultimate System Mode for the run (NTSC: the NTSC clock; NTSC-50 runs the PAL clock), put back after")
     ap.add_argument("--tgo", action="store_true", help="h4 TGO: each track step gets tgo, the send's cycles and send end to the next ready ([min, max])")
+    ap.add_argument("--mr", default="", help="only M-R of the drive (--dev) at START-END (hex, inclusive) into the file --mr-out, 128 bytes a command, read back between scripts (no boot; local evidence: a ROM dump stays out of the repo)")
+    ap.add_argument("--mr-out", default="", help="--mr: the file; --srv 81: the DOS-read tracks appended to it")
+    ap.add_argument("--jtest", type=int, default=0, help="--jload: first write a test file of this many pages (78: 79 blocks) by the DOS, LOAD and compare it, scratch it after")
+    ap.add_argument("--jload", default="", help="only timed KERNAL LOADs from --dev (JiffyDOS on the owner's machine): the directory ('$' alone: just that), then each of these names (comma separated, 79 blocks at most) to $4000, each timed by CIA2's cycle counter (no boot)")
+    ap.add_argument("--mount-b", action="store_true", help="--srv 81: the Ultimate's drive B as a 1581 at --dev with a random D81 (unlinked; drive A off for the run; both put back after); with --bus 'C64U <-> Internal'")
+    ap.add_argument("--b-blank", action="store_true", help="--mount-b: a blank D81 the firmware creates in " + B_BLANK + " (deleted after) instead of an upload: a firmware that drops bulk TCP data (POST and FTP STOR reset)")
     ap.add_argument("--put-only", action="store_true", help="writemem by PUTs only (a firmware whose POST bodies went missing, or were written as nothing)")
     a = ap.parse_args()
+    a.bus = a.bus or ("C64U <-> Internal" if a.mount_b else "C64U <-> External")
     if a.cycles > 1 and not (a.seq or a.map):
         ap.error("--cycles needs --seq or --map")
     DEV[0] = a.dev
@@ -226,8 +242,8 @@ def main():
 
     if (a.write or a.up) and a.srv != 5:
         ap.error("--write and --up need --srv 5")
-    t0 = Srv5("test_write") if a.srv == 5 else Srv4("test_boot_and_read")
-    if a.srv == 5 and a.system in ("NTSC", "PAL-60", "PAL-60/L"):
+    t0 = Srv5("test_write") if a.srv == 5 else Srv81("test_boot_and_read") if a.srv == 81 else Srv4("test_boot_and_read")
+    if a.srv in (5, 81) and a.system in ("NTSC", "PAL-60", "PAL-60/L"):
         t0.H4X = ("RG=15",)
     if a.tgo:
         t0.H4X += ("TGO",)     # h4's reads 15 after a flip at the NTSC clock: 14 is 13.7 us, under the drive's reaction
@@ -272,6 +288,17 @@ def main():
     finally:
         if img is not None and out.get("mounted"):
             u.remove("a")
+        if out.get("mounted_b"):
+            u.remove("b")
+        if out.get("b_blank"):  # the files API has no delete: FTP, one connection (its replies drift)
+            f = ftplib.FTP(u.host, timeout=30)
+            f.login()
+            out["b_blank"] = f.delete(B_BLANK)
+            f.close()
+        for (cat, k), v in RESTORE_B.items():
+            set_cfg(u, k, v, cat)
+        if RESTORE_B:
+            out["restored_b"] = {"%s/%s" % ck: get_cfg(u, ck[1], ck[0]) for ck in RESTORE_B}
         if w.started:
             out["stream"] = {"mode_back": w.stop(), "gaps": w.gaps, "words": w.n, "edges": w.edges, "drive_resets": w.dr.get(0xFFFC)}
         for item, v in changed.items():
@@ -294,6 +321,28 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
             changed["System Mode"] = cur
             set_cfg(u, "System Mode", a.system)
     out["config"] = {"System Mode": get_cfg(u, "System Mode"), "Serial Bus Mode": get_cfg(u, "Serial Bus Mode")}
+    img81 = None
+    if a.mount_b:
+        for cat, k, v in (("Drive A Settings", "Drive", "Disabled"), ("Drive B Settings", "Drive", "Enabled"),
+                          ("Drive B Settings", "Drive Type", "1581"), ("Drive B Settings", "Drive Bus ID", a.dev)):
+            cur = get_cfg(u, k, cat)
+            if str(cur) != str(v):
+                RESTORE_B[(cat, k)] = cur
+                set_cfg(u, k, v, cat)
+        if a.b_blank:  # no upload: the firmware makes the image, the DOS's reads are the reference
+            f = ftplib.FTP(u.host, timeout=30)
+            f.login()
+            there = B_BLANK.rsplit("/", 1)[1] in [n.rsplit("/", 1)[-1] for n in f.nlst(B_BLANK.rsplit("/", 1)[0])]
+            f.close()
+            if there:
+                raise RuntimeError(B_BLANK + " exists: not ours to overwrite")
+            u.call("PUT", "/v1/files" + B_BLANK + ":create_d81", {"diskname": "HW81"})
+            out["b_blank"] = True
+            u.mount("b", B_BLANK, type="d81", mode="unlinked")
+        else:
+            img81 = bytes(rand_d81(a.seed))
+            u.mount("b", img81, type="d81", mode="unlinked", name="hw81.d81")
+        out["mounted_b"] = [d for d in u.drives()["drives"] if "b" in d]
     if img is not None:
         u.mount("a", img, mode="unlinked", name="hw4.d64")
         out["mounted"] = True
@@ -306,15 +355,21 @@ def run(a, u, c, g, hl, gt, out, changed, prg, mute, pats, known, img):
     gt.cold()                           # h4 spinning in disp
     if u.readmem(hl["hgo"], 1)[0] != 0 or bytes(u.readmem(hl["start"], 3)) != c["h4"][hl["start"] - 0x801:hl["start"] - 0x801 + 3]:
         raise RuntimeError("h4 not resident")
-    if a.srv == 5:
+    if a.srv in (5, 81):
         u.writemem(c["t0"].UT, c["t0"].up_tables())   # W2's sn: every command and LOAD goes by the up-link
     if a.hcap:
         return hcap(a, u, c, g, gt, out)
+    if a.mr:
+        return mread(a, u, gt, out)
+    if a.jload:
+        return jload(a, u, gt, out)
+    if a.srv == 81:
+        return run81(a, u, c, gt, out, img81)
     if a.dos:
         ops = op_open(15, DEV[0], 15) + [4] + [4]
-        for x in a.dos.split(","):
+        for x in a.dos.split(";"):
             ops += op_cmd(15, x) + [4]
-        r = gt.script(ops + [6, 15])
+        r = gt.script(ops + op_flush(DEV[0]) + [6, 15])
         gt.note(step="dos", **r)
         out["fails"] = int(not (r["ok"] and r["res"] == 0))
         return
@@ -682,6 +737,216 @@ def hcap(a, u, c, g, gt, out):
     r = gt.script([6, 2, 6, 15] + op_open(15, DEV[0], 15) + [4])
     gt.note(step="dos back", **r)
     out["fails"] = 0
+
+
+def mread(a, u, gt, out):
+    """--mr: the drive's memory by M-R, 8 x 128 bytes a script into $3600-$3DFF."""
+    lo, hi = (int(x, 16) for x in a.mr.split("-"))
+    data = bytearray()
+    r = gt.script(op_open(15, DEV[0], 15) + [4])
+    gt.note(step="open", **r)
+    for b0 in range(lo, hi + 1, 1024):
+        ops, n = [], 0
+        for k, ad in enumerate(range(b0, min(b0 + 1024, hi + 1), 128)):
+            ln = min(128, hi + 1 - ad)
+            ops += op_cmd(15, b"M-R" + bytes([ad & 255, ad >> 8, ln])) + [7, 15, ln, 0x36 + k]
+            n += 1
+        r = gt.script(ops, 60)
+        if not (r["ok"] and r["res"] == 0):
+            gt.note(step="mr $%04x" % b0, **r)
+            out["fails"] = 1
+            return
+        for k in range(n):
+            ad = b0 + 128 * k
+            data += bytes(u.readmem(0x3600 + 256 * k, min(128, hi + 1 - ad)))
+    r = gt.script([6, 15])
+    with open(a.mr_out, "wb") as f:
+        f.write(data)
+    out["mr"] = {"start": lo, "bytes": len(data)}
+    out["fails"] = 0
+
+
+def jl_ld(u, gt, name):
+    """LOAD name by h4's op 8 (lfn 1, sa 0, to PAT), timed by CIA2's cycle counter: (script result, bytes, ms;
+    the clock PAL or NTSC by the KERNAL's flag $02A6)."""
+    r = gt.script([8, DEV[0], PAT >> 8, len(name)] + list(name))
+    gt.cold()
+    tl, le, pal = bytes(u.readmem(gt.hl["tl"], 4)), u.readmem(gt.hl["le"], 2), u.readmem(0x2a6, 1)[0]
+    ms = (0xFFFFFFFF - int.from_bytes(tl, "big")) * 1000 / (985248 if pal else 1022727)
+    return r, le[0] + 256 * le[1] - PAT, round(ms, 1)
+
+
+def jl_ls(u, gt):
+    """The directory by LOAD "$": {name: (blocks, type)} (sa 0: its load address skipped)."""
+    r, n, jif = jl_ld(u, gt, b"$")
+    gt.note(step="LOAD $", ok=r["ok"], res=r["res"], sts=r.get("sts"), kerr=r.get("kerr"), bytes=n, ms=jif)
+    if not (r["ok"] and r["res"] == 0) or not 0 < n < 0x5000:      # evidence: the same through a channel
+        r = gt.script(op_open(15, DEV[0], 15) + [4] + op_open(2, DEV[0], 0, b"$") + [7, 2, 254, PAT >> 8, 6, 2, 4, 6, 15])
+        gt.cold()
+        gt.note(step="OPEN $", head=bytes(u.readmem(PAT, 40)).hex(), **r)
+        raise RuntimeError("the directory")
+    d, p, files = bytes(u.readmem(PAT, n)), 0, {}
+    while p + 4 <= len(d) and d[p:p + 2] != b"\0\0":     # BASIC lines: link, blocks, text, 0
+        e = d.index(0, p + 4)
+        q = d[p + 4:e].split(b'"')
+        if len(q) >= 3 and p > 0:
+            files[q[1]] = (d[p + 2] + 256 * d[p + 3], q[2].strip().decode("ascii", "replace"))
+        p = e + 1
+    return files
+
+
+JT_NAME = b"HW4JLT"
+
+
+def jt_write(a, u, gt, out, files, flush=True):
+    """--jtest: our own file of a.jtest pages, written by the DOS (refused if the name exists): its bytes.
+    flush=False leaves the 1581's last track dirty in its cache (srv81's start must write it back)."""
+    if JT_NAME in files:
+        raise RuntimeError("%s is on the disk: not ours to overwrite" % JT_NAME.decode())
+    body = bytes([PAT & 255, PAT >> 8]) + random.Random(a.seed).randbytes(256 * a.jtest - 2)
+    gt.cold()
+    u.writemem(PAT, body)
+    out["jt_written"] = True
+    r = gt.script(op_open(15, DEV[0], 15) + op_open(2, DEV[0], 2, JT_NAME + b",P,W")
+                  + sum(([2, (PAT >> 8) + k] for k in range(a.jtest)), []) + [6, 2, 4] + (op_flush(DEV[0]) if flush else [4, 4]) + [6, 15], 600)
+    gt.note(step="write " + JT_NAME.decode(), **r)
+    if not (r["ok"] and r["res"] == 0 and r["err"][-3:] == ["00"] * 3):
+        raise RuntimeError("the DOS's write of " + JT_NAME.decode())
+    return body
+
+
+def jt_scratch(u, gt, out):
+    r = gt.script(op_open(15, DEV[0], 15) + op_cmd(15, b"S0:" + JT_NAME) + [4] + op_flush(DEV[0]) + [6, 15])
+    gt.note(step="scratch " + JT_NAME.decode(), **r)
+    out["jt_left"] = sorted(k.decode("ascii", "replace") for k in jl_ls(u, gt))
+
+
+def jl(u, gt, files, names, body):
+    """Timed LOADs (79 blocks at most: PAT up to SCR); body: the test file's bytes, its LOAD compared. -> fails"""
+    fails = 0
+    for name in names:
+        if name not in files or files[name][0] > 79:
+            raise RuntimeError("%s: not on the disk, or over 79 blocks" % name)
+        r, n, jif = jl_ld(u, gt, name)
+        good = r["ok"] and r["res"] == 0 and jif > 0
+        if name == JT_NAME:
+            gt.cold()
+            good = good and n == len(body) - 2 and bytes(u.readmem(PAT, n)) == body[2:]
+        fails += not good
+        gt.note(step="LOAD %s" % name.decode(), ok=r["ok"], res=r["res"], sts=r.get("sts"), blocks=files[name][0],
+                bytes=n, ms=jif, kbs=round(n / 1.024 / jif, 2) if jif else None,
+                ms_block=round(jif / files[name][0], 1) if jif else None, good=good)
+    return fails
+
+
+def jload(a, u, gt, out):
+    """--jload: the directory, then timed LOADs of the names (and with --jtest our own file, three times)."""
+    files, names = jl_ls(u, gt), [x.encode("ascii") for x in a.jload.split(",") if x != "$"]
+    out["dir"] = {k.decode("ascii", "replace"): v for k, v in files.items()}
+    body = None
+    try:
+        if a.jtest:
+            body = jt_write(a, u, gt, out, files)
+            files = jl_ls(u, gt)
+            names += [JT_NAME] * 3
+        out["fails"] = jl(u, gt, files, names, body)
+    finally:
+        if out.get("jt_written"):
+            jt_scratch(u, gt, out)
+
+
+def run81(a, u, c, gt, out, img):
+    """--srv 81: srv81 on the 1581 at --dev by M-W and M-E (no CLOSE after it: ATN), its tracks' reference
+    first: the mounted image (--mount-b), else the DOS's U1 reads (their seconds a track: a sector-read
+    baseline by the C64's KERNAL, JiffyDOS here). Then the session, each --seq track (default 1,39,40,41,80)
+    as two commands of 20 sectors, a sector the track lacks, QUIT and the DOS's error channel and a U1."""
+    t0, dev = c["t0"], DEV[0]
+    tracks = [int(x) for x in (a.seq or "1,39,40,41,80").split(",")]
+    ref = {}
+    r = gt.script(op_open(15, dev, 15) + [4])
+    gt.note(step="dos open", **r)
+    if not (r["ok"] and r["res"] == 0):
+        raise RuntimeError("the drive's error channel")
+    for t in tracks:
+        if img is not None:
+            ref[t] = [img[d81_offset(t, s):d81_offset(t, s) + 256] for s in range(40)]
+            continue
+        ops = op_open(2, dev, 2, b"#")
+        for s in range(40):
+            ops += op_cmd(15, "U1 2 0 %d %d" % (t, s)) + [3, (PAT >> 8) + s] + [4]
+        t1 = time.time()
+        r = gt.script(ops + [6, 2])
+        dt = time.time() - t1
+        bad = [(s, e) for s, e in enumerate(r["err"]) if e != "00"]
+        gt.note(step="dos track %d" % t, ok=r["ok"], res=r["res"], s=round(dt, 2), err_not_00=bad[:8])
+        if not (r["ok"] and r["res"] == 0) or bad or len(r["err"]) != 40:
+            raise RuntimeError("the DOS's reads of track %d" % t)
+        gt.cold()
+        blk = bytes(u.readmem(PAT, 40 * 256))
+        ref[t] = [blk[256 * s:256 * s + 256] for s in range(40)]
+        if a.mr_out:                    # --mr-out: the DOS's tracks, in --seq order (local evidence)
+            with open(a.mr_out, "ab") as f:
+                f.write(blk)
+    body = None
+    if a.jtest:     # a DOS write just before the session: what the 1581 still caches must survive QUIT's reset
+        if {39, 40, 41} & set(tracks):
+            raise RuntimeError("--srv 81 --jtest: not tracks 39-41 (the file's and the directory's: their reference is older)")
+        gt.script([6, 15])
+        body = jt_write(a, u, gt, out, jl_ls(u, gt), False)
+        r = gt.script(op_open(15, dev, 15) + [4])
+        gt.note(step="dos open", **r)
+    ops = []
+    for org, data in c["srv"]:
+        ops += mw(15, org, data)
+    r = gt.script(ops + me(15, c["srvl"]["start"]))
+    gt.note(step="upload", **r)
+    if not (r["ok"] and r["res"] == 0):
+        raise RuntimeError("upload")
+    time.sleep(0.5)
+    ok, res, polls = gt.go("pss", 10)
+    gt.note(step="session", ok=ok, res=res, polls=polls)
+    if not (ok and res == 0):
+        raise RuntimeError("session")
+    fails = 0
+    for t in tracks:
+        for half in (range(20), range(20, 40)):
+            ok, res, polls, recs, per = gt.read(t0.cmd81(1, t, half), len(half))
+            bad = [{"s": s_, "data": blk == ref[t][s_] if s_ < 40 else None, "hk": hk, "head": blk[:8].hex()}
+                   for s_, ck, blk, hk in recs if s_ not in half or blk != ref[t][s_] or hk != 0
+                   or ck != _xor(blk)]
+            good = ok and res == 0 and not bad and [r_[0] for r_ in recs] == list(half)
+            fails += not good
+            gt.note(step="track %d %d-%d" % (t, half[0], half[-1]), ok=ok, res=res, polls=polls, n=len(recs),
+                    ms=round(per, 2), bad=bad[:4], nbad=len(bad), good=good)
+    ok, res, polls, recs, per = gt.read(t0.cmd81(1, tracks[0], [3, 40]), 2)
+    good = (ok and res == 0 and [r_[:2] for r_ in recs[1:]] == [(FFSEC, tracks[0])]
+            and len(recs) == 2 and recs[0][2] == ref[tracks[0]][3])
+    fails += not good
+    gt.note(step="sector 40", ok=ok, res=res, recs=[r_[:2] for r_ in recs], good=good)
+    ok, res, polls, recs, per = gt.read(t0.cmd81(0, 0, []), 0)
+    gt.note(step="QUIT", ok=ok, res=res)
+    fails += not (ok and res == 0)
+    time.sleep(3.0)
+    r = gt.script([4] + op_open(2, dev, 2, b"#") + op_cmd(15, "U1 2 0 %d 5" % tracks[0]) + [3, SCRATCH] + [4] + [6, 2, 6, 15])
+    gt.cold()
+    blk = bytes(u.readmem(SCRATCH << 8, 256))
+    good = r["ok"] and r["res"] == 0 and r["err"][-1:] == ["00"] and blk == ref[tracks[0]][5]
+    gt.note(step="DOS after QUIT", ok=r["ok"], res=r["res"], err=r["err"], block=blk == ref[tracks[0]][5], good=good)
+    fails += not good
+    if body is not None:
+        files = jl_ls(u, gt)
+        out["dir_after"] = {k.decode("ascii", "replace"): v for k, v in files.items()}
+        fails += jl(u, gt, files, [JT_NAME], body) if JT_NAME in files else 1
+        if JT_NAME in files:
+            jt_scratch(u, gt, out)
+    out["fails"] = fails
+
+
+def _xor(b):
+    x = 0
+    for v in b:
+        x ^= v
+    return x
 
 
 if __name__ == "__main__":

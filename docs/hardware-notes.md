@@ -843,3 +843,25 @@ A raw track map (`experiments/gcr/probe5.s`, `hw4.py --probe`) read correctly un
 - **Skipped bytes.** With o1 left unread between the reads of o0 and o2, o2 was stale.
 
 With both fixed, 19 of 19 sectors on track 19 mapped with their headers' sector numbers, and every zone mapped. Drive A and VICE showed neither effect. Code that only counts byte-readies (`srv5`'s header-gap count) is not affected. Results: `docs/design/fast2.md`, "R4 measured".
+
+### 2026-12-02, FNX-1591 (JiffyDOS 6.0 1581 ROM, bus 10): Krill's 1581 entry points are stock (fast2 session)
+
+ROM `$8000-$FFFF` read over IEC by `M-R` (`hw4.py --mr 8000-FFFF`, 8 x 128 bytes a script; about 30 s; the dump stays local, never in the repo) and compared with the stock 1581 ROM (318045-02). 1,183 bytes differ, in 12 regions: `$9244` (4), `$A6D1` (20, the ID string: "(C) 1989 JIFFYDOS 6.0 1581"), `$ABC8` (60), `$AC75` (3), `$AC88` (14), `$AF8C` (1), `$C160` (3), `$C5AF` (4), `$D580` (9), `$E000` (1,094), `$FEFF` (1), `$FF97` (4). Every address Krill's loader 1.94 relies on is unchanged: the job vectors at `$FF00`, `STROBE_CONTROLLER` `$FF54`, `RESET_TIMERB` `$CB9F`, the '8' at `$A6E9` that `install.s` detects a 1581 by, and the CMD probes at `$FEA4`/`$FEF0`, so detection takes the 1581 path. Krill's `drivecode1581.s` should run on this drive unchanged; not yet run.
+
+### 2026-12-02, srv81 on the FNX-1591 and on drive B as a 1581 (fast2 session)
+
+`hw4 --srv 81 --put-only`, System Mode NTSC-50: 0 failures and 20.4 ms a block on the FNX-1591 (bus 10, external bus, the physical 1541 attached but powered off: no effect on the bus) and on the Ultimate's drive B as a 1581 (stock ROM, internal bus, a blank D81 and a random one). Tracks 1, 39, 40, 41 and 80, both sides; the DOS answers afterwards. Details in `docs/design/fast2.md`, "srv81 measured".
+
+### 2026-12-02, firmware 1.1.0: request bodies dropped after a System Mode toggle (fast2 session)
+
+After a System Mode change the Ultimate kept answering, but bulk transfers into it failed until a power cycle: every POST upload answered "Cannot open file" (drive A d64s included), and an FTP `STOR` reset the connection and left an empty file. PUTs and FTP deletes still worked. After a `STOR` the FTP server's replies drift by one: use one connection per operation. The `/Temp` RAM disk was full ("DISK IS FULL" on a create). Workaround in `hw4`: `--b-blank` makes the D81 on the firmware's side (`PUT /v1/files/<path>:create_d81`), mounts it by path and deletes it after; it refuses a name that exists. A power cycle cleared the fault.
+
+### 2026-12-02, the FNX-1591's disk and drive B's DOS write (fast2 session)
+
+The disk in the FNX-1591 ("VOL", ID `BB`, format `3D`) lists an empty directory and 0 blocks free: its BAM entries are all zero, so the DOS refuses a write with 67 (`hw4 --jload --jtest`, which scratched nothing it had not written). It was most likely so before these runs: srv81 never writes, and no DOS write reached the disk before the first listing. Not validated or formatted: that is the owner's call. On drive B as a 1581 (a blank D81 the firmware made, after a power cycle, bus Internal), the DOS's write of a 79-block test file (`--jtest 78`, KERNAL `CHROUT` through the rig's script) did not finish in 600 s; the open, a directory `LOAD` and 40 `U1` reads before it were fine. Cause not found.
+
+### 2026-12-02, a 1581 loses what is in its track cache at a reset (fast2 session)
+
+The owner gave us every medium on the hardware side. `N0:FAST2,BB` on the FNX-1591 (bus 10) answered 00 after 96.8 s, yet the next run (each `hw4` run starts with a reset: the DOS's 73) read track 40 all zero: `LOAD "$"` failed (KERNAL code 14; the error channel 74), `V0` answered 73 (DOS MISMATCH). The 1581 keeps the header and BAM it writes in its track cache, marked dirty (`$87` bit 7), and writes them back only when the head leaves the track; a reset drops them. The same `N0` followed by `U1` reads of tracks 1 and 2 (`op_flush` in `hw4`, now after every DOS write it makes) left a readable disk. The disk's earlier all-zero BAM (entry above) is most likely the same loss. Anything that writes a 1581 through its DOS and may reset it (QUIT, a C64 reset, the kernel module) must make the drive leave the track first or run its `TRKWRT` job; srv81 does the latter at session start (fast2.md).
+
+JiffyDOS on the FNX, KERNAL `LOAD` of a 79-block file (timed by CIA2's timers counting cycles; JiffyDOS holds IRQs off, so the jiffy clock stops): 38.8 to 42.8 ms a block, 5.8 to 6.4 KB/s, open and directory search included (fast2.md, srv81).

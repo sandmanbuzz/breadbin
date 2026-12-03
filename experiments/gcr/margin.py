@@ -24,16 +24,16 @@ NSAMP = 16384
 RB = 0x6000                 # mprobe.s RB: the drive's $0500-$06FF read back
 
 
-def cfg_path(item):
-    return "/v1/configs/" + urllib.parse.quote(U64) + "/" + urllib.parse.quote(item)
+def cfg_path(item, cat=U64):
+    return "/v1/configs/" + urllib.parse.quote(cat) + "/" + urllib.parse.quote(item)
 
 
-def get_cfg(u, item):
-    return u.call("GET", cfg_path(item))[U64][item]["current"]
+def get_cfg(u, item, cat=U64):
+    return u.call("GET", cfg_path(item, cat))[cat][item]["current"]
 
 
-def set_cfg(u, item, value):
-    u.call("PUT", cfg_path(item), {"value": value})
+def set_cfg(u, item, value, cat=U64):
+    u.call("PUT", cfg_path(item, cat), {"value": value})
 
 
 def build(tmp, g, dev, pat, sdev=0, sil=False, sdev2=0, span=49, late=False):
