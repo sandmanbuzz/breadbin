@@ -133,8 +133,16 @@ def main(argv=None, target=None):
             return [qrun("wc /mnt/as"), qrun("sum /mnt/as")]
 
         truth = ["102 2065 7527 /mnt/as", str(bsd_sum(open(os.path.join(ROOT, "build", "root", "bin", "as"), "rb").read()))]
-        ref = readback()
-        ref[0] = " ".join(ref[0].split())
+        r = qrun("sum /bin/as")
+        step("sum /bin/as on the boot drive", [r, truth[1]], r == truth[1])
+        for i in range(2):  # a stale /mnt/as (an older build's, same size) is copied again
+            ref = readback()
+            ref[0] = " ".join(ref[0].split())
+            if ref == truth or i:
+                break
+            v.run("rm /mnt/as")
+            r = v.run("cp /bin/as /mnt/as", timeout=1800)
+            step("cp /bin/as /mnt/as (stale)", r, r == "")
         step("as read back by the std path", ref, ref == truth)
         step("ls", v.run("ls -l /mnt"), True)
 

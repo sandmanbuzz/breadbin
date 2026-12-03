@@ -118,14 +118,14 @@ class Fast2Prof(unittest.TestCase):
         self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
 
 
-@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "3", "BREADBIN_FAST_BENCH=3: fast2_hw in VICE")
+@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH", "")[:1] == "3", "BREADBIN_FAST_BENCH=3 (3:N, N blocks in /z): fast2_hw in VICE")
 class Fast2HwDry(unittest.TestCase):
     def test_dry(self):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import fast2_hw
         img, _ = make_d81()
         v = Vice(IMAGE, warp=False, extra=["-drive10type", "1581", "-10", img])
-        self.assertEqual(fast2_hw.main(["--quiet", "20", "--reps", "1", "--blocks", "6"], v), 0)
+        self.assertEqual(fast2_hw.main(["--quiet", "20", "--reps", "1", "--blocks", os.environ.get("BREADBIN_FAST_BENCH")[2:] or "6", "--sparse", "5"], v), 0)
 
 
 @unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "4", "BREADBIN_FAST_BENCH=4: zeros")
