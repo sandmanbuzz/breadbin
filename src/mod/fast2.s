@@ -58,6 +58,10 @@ f2_why: .res 4              ; why, 8-bit counts: M-E refused, timeout, job statu
 f2_tj:  .res 2              ; jiffies in one up to the job's end, and in one in all (qualification)
 f2_ta:  .res 2
 f2_t0:  .res 1
+f2_rd:  .res 16             ; a ring of the last 16 blocks: jiffies to the job's end, track, sector (qualification)
+f2_rt:  .res 16
+f2_rs:  .res 16
+f2_ri:  .res 1
 sv_p4:  .res 2
 mrb:    .res 1
 up:     .res 2
@@ -491,8 +495,7 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         jsr tick
         bne @w2
         beq @fail
-@rdy:   ldx #0
-        jsr acc
+@rdy:   jsr rng
         sei
         jsr rx
         bcs @fail
@@ -538,6 +541,22 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         jsr acc
         sec
         rts
+; rng: the block's jiffies to the job's end, track and sector into the ring, then acc with X = 0
+rng:
+        lda $a2
+        sec
+        sbc f2_t0
+        ldy f2_ri
+        sta f2_rd,y
+        lda trk
+        sta f2_rt,y
+        lda sct
+        sta f2_rs,y
+        iny
+        tya
+        and #15
+        sta f2_ri
+        ldx #0
 ; acc: the jiffies since one began added to f2_tj (X = 0) or f2_ta (X = 2)
 acc:    lda $a2
         sec
