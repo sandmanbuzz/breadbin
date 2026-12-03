@@ -488,7 +488,7 @@ me:     sta cmdbuf+3
         sta cmdbuf+5
         lda sct
         sta cmdbuf+6
-        lda #8              ; byte 7: the batch (DMK ignores it)
+        lda #9              ; bytes 7, 8: the batch, sct mod 20 (DMK ignores them)
         sta cmdlen
         jmp cmd_send
 
@@ -602,7 +602,8 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         cmp #20
         bcc :+
         sbc #20
-:       eor #$ff
+:       sta cmdbuf+8        ; the M-E's byte 8: the block's page in the drive's cache
+        eor #$ff
         sec
         adc #20             ; A: the blocks to the side's end
         ldx #0              ; X: pf
@@ -804,7 +805,7 @@ rname:  .byte "#0"
 ntp:    bit $00             ; the drive's pad on NTSC: 5 cycles in place of 8
         cmp #0
 
-; the drive program (1581, 2 MHz). M-E DGO trk sct: the command's bytes 5 and 6 at $0205-$0206.
+; the drive program (1581, 2 MHz). M-E DGO trk sct n s20: the command's bytes 5-8 at $0205-$0208.
 .segment "RODATA"
 blob:
 .org DRVC
@@ -814,6 +815,7 @@ JOBST   = $02 + DD          ; buffer DD's job code and status
 JOBT    = $0b + 2 * DD
 JOBS    = $0c + 2 * DD
 STROBE  = $ff54
+CACHE   = $8c               ; the track cache's page: a side's sector s at CACHE + s mod 20 (srv81.s)
 BLK     = $0300 + DD * 256
 TB      = $0300 + DT * 256
 DGO:    php
@@ -836,8 +838,6 @@ d_w1:   lda PB
 d_go:   and #$20            ; PB's bit 6 (an input, or the 0 we write): go is it alone
         asl
         sta d_gv
-        lda $0207
-        sta d_n
         lda $0205           ; the job's track and sector (the ROM leaves them; ck would tell)
         sta JOBT
         lda $0206
@@ -845,7 +845,11 @@ d_go:   and #$20            ; PB's bit 6 (an input, or the 0 we write): go is it
 d_job:  lda #$80            ; READ: the cache serves it, or the side is read into the cache
         ldx #DD
         jsr STROBE
-        clc
+        clc                 ; the side is in the cache now: this block and the batch's next ones are sent
+        lda $0208           ; from its pages there, as the ROM's hit would copy them (sct mod 20: the host's)
+        adc CACHE
+        sta d_s+2
+d_ck:   clc
         lda JOBT
         adc JOBS
         ldy #0
@@ -856,11 +860,6 @@ d_s:    adc BLK,y
         sta CKH             ; ck, hk: the first window's last two bytes
         lda JOBST
         sta CKH+1
-        lda PB              ; the host let DATA go: it gave up, home
-        lsr
-        bcs :+
-        jmp d_x
-:
         lda #>CKH
         sta d_s0+2
         sta d_sr+2
@@ -919,7 +918,7 @@ d_cy:   cpy #0
 d_lb:   bne d_pp            ; NTSC: d_s1
         lda #$08
         sta PB              ; busy: CLK held            +83
-        lda #>BLK
+        lda d_s+2
         sta d_s0+2
         sta d_sr+2
         dec d_w
@@ -927,9 +926,10 @@ d_lb:   bne d_pp            ; NTSC: d_s1
         lda JOBST           ; a job that failed ends the batch
         bne d_x
         inc JOBS
-        dec d_n
+        dec $0207           ; the batch (the M-E's byte 7)
         beq d_x
-        jmp d_job
+        inc d_s+2
+        jmp d_ck
 d_x:    lda d_pb
         sta PB
         plp
@@ -938,7 +938,6 @@ d_pb:   .byte 0
 d_a:    .byte 0
 d_gv:   .byte 0
 d_w:    .byte 0
-d_n:    .byte 0
 .assert >d_pp = >d_lb, error, "fast2: the drive's byte loop branch crosses a page"
 ; DMK (at install): TB[x] is what the host's four reads turn into x: b3 = !x0, b1 = !x1, b7 = !x2,
 ; b5 = !x3, b6 = !x4, b4 = !x5, b2 = !x6, b0 = !x7
