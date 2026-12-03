@@ -484,6 +484,17 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 5. **Write mode.** Switch, `wr2` per sector, verify by reading back (a mode switch again, or a raw compare against the written GCR, which `rd`'s tables cannot do; open).
 6. **Integration as a module** (`fast` v2 or a new name). This includes what the kernel must stop assuming about the drive (DOS channels, the `#` buffer, the status channel) while the server owns it.
 
+## The module: plan (2026-12-02)
+
+The lab is done for both drives (1541: srv5 with W1/W2 and the rescue; 1581: srv81). The kernel asks for one block at a time (`bread` into one of `NBUF` buffers, the REU cache behind it when on), while the servers earn their speed by reading many sectors of a track per command, in arrival order. A per-block hook like v1's would pay the rotation on every block and lose most of the gain. So the module comes in steps, each gated by a number:
+
+1. **K1, drop-in for v1.** `fast2.km` hooks `bread_io`, `bwrite_io` and `iclose_io` as v1 does. Install probes the drive (the `busscan` signatures: 1541 or 1581; anything else keeps the kernel's path), boots the server on first use, and keeps per drive: the server's state, the disk ID it learnt, the stop offset. A block is a one-sector command; any failure (a `$FF` record, a bad check, no answer) is QUIT and the kernel's own path for that block, as v1 falls back. Every way out (QUIT, unload, `iclose_io`, an error) sends the exit before any ordinary IEC, and a 1581's dirty cache is written back by srv81's start (hardware-notes, 2026-12-02). Gate: the CBM and c64fs tests under VICE with the module loaded, then a hardware run on both drives; report ms a block against v1.
+2. **K2, read-ahead through the kernel.** A kernel entry (in `blk.s`, the owner's call: reordering is the kernel's unless the bytes say otherwise) that places a block that arrived, by device and number, into the buffer cache and the REU cache when that is on. On a miss the module asks for the wanted sector and the track's other sectors that are not cached, as many as there is room for: all of them with the REU cache, up to the free buffers without it. Gate: sequential read at about 3 revolutions a 1541 track and one a 1581 track (under the cache), Classic no slower than K1.
+3. **K3, write batches.** `bflush_all` and the writes the kernel already defers go to the drive a track at a time (the host GCR-encodes for the 1541; the 1581 takes plain sectors). Gate: byte-exact under VICE, the DOS reads back every sector, then hardware.
+4. **The head-to-head** (above), then the standalone loader question.
+
+Contracts carried from the lab: no ATN for another device within 1.5 s of a 1541 command and none from the `M-E` to the session start; sprites checked (`$d015`) as `jif_first` does; the clock picks the receive (RG 14 PAL, 15 NTSC; the kernel's PAL/NTSC bit); a frame check stronger than the XOR before the product (the 26-byte command frame); the Ultimate's turbo off while the bus is ours.
+
 ## The owner's answers (2026-11-27)
 
 - **Resident and DOS-free: yes.** While `fast` v2 is loaded, the drive need not be a CBM DOS device. Nothing else from the DOS is expected except formatting, and we own the formatter. Validate is undesirable anyway; other DOS functions are at the fringe.
