@@ -21,6 +21,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 from vicetest import make_target, command_end_row  # noqa: E402
 from vprof import load_labels  # noqa: E402
+from debugstream import Watch  # noqa: E402
 
 IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
 
@@ -40,6 +41,7 @@ def main(argv=None, target=None):
     ap.add_argument("--wquiet", type=float, default=200.0, help="the same for the 136-block write (about 130 s on the FNX)")
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--sparse", type=float, default=15.0, help="s between screen reads around fast2 (0: poll as v.run)")
+    ap.add_argument("--stream", action="store_true", help="IEC lines from the debug stream around the cp of /s x3")
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
     a = ap.parse_args(argv)
     NZ = a.blocks
@@ -53,11 +55,14 @@ def main(argv=None, target=None):
     with target or make_target(IMAGE) as v:
         v.wait_shell()
 
+        W, wire = [None], {}
+
         def timed(cmd, quiet=None, label="", k=1):
             """Seconds by the machine's clock for cmd (k > 1: cmd k times in one line, a list of k), nothing read
             while it runs (if the quiet covers it). The label goes on screen first and to stderr with the wall
             time, for whoever watches the drive."""
             line = "zeros;" + ";zeros;".join([cmd] * k) + ";zeros"
+            n0 = W[0].n if W[0] else 0
             v.type("clear\n")
             v._pause(1.0)
             if label:
@@ -80,6 +85,11 @@ def main(argv=None, target=None):
                 step(f"{cmd}: no clock", "\n".join(lines), False)
                 return None
             d = [round(((n[i + 1] - n[i]) & 0xFFFF) / 60.0, 3) for i in range(k)]
+            if W[0]:  # the true time: zeros' $D020 writes, cycle-stamped by the stream (985,248 Hz)
+                W[0].wait(lambda: len(W[0].writes(0xD020, after=n0)) >= k + 1, 5)
+                mk = [i for i, _ in W[0].writes(0xD020, after=n0)][:k + 1]
+                if len(mk) == k + 1:
+                    wire[label or cmd] = ([round((mk[i + 1] - mk[i]) / 985248, 3) for i in range(k)], mk)
             return d[0] if k == 1 else d
 
         def qrun(cmd, timeout=300, first=None, gap=None):
@@ -146,12 +156,29 @@ def main(argv=None, target=None):
         step("as read back by the std path", ref, ref == truth)
         step("ls", v.run("ls -l /mnt"), True)
 
+        def atn(ring, gaps):
+            """ATN-low periods on the wire: [ms from the first, ms held low, line changes until the next], gaps."""
+            r, prev = [], 0x40
+            for i, ln, pc in ring:
+                if prev & 0x40 and not ln & 0x40:
+                    r.append([i, None, 0])
+                elif ln & 0x40 and not prev & 0x40 and r:
+                    r[-1][1] = i
+                elif r:
+                    r[-1][2] += 1
+                prev = ln
+            t0 = r[0][0] if r else 0
+            return {"gaps": gaps, "n": len(r), "atn": [[round((i - t0) / 985, 1), round(((e or i) - i) / 985, 1), k] for i, e, k in r]}
+
         def bench(tag):
             for i in range(a.reps):
                 out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
                 out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null", label=f"{tag} read s {i + 1}/{a.reps}")
             c0 = ctr() if tag == "fast2" else None
             out[f"{tag}_s_x3"] = timed("cp /mnt/s /dev/null", k=3, label=f"{tag} read s x3")   # first use vs warm
+            if W[0]:
+                m = wire[f"{tag} read s x3"][1]
+                out[f"{tag}_atn"] = atn([e for e in list(W[0].ring) if m[0] <= e[0] <= m[-1]], W[0].gaps)
             if c0:
                 out["fast2_ctr_s_x3"] = [c0, ctr()]
             out[f"{tag}_echo_x3"] = timed("echo", k=3, label=f"{tag} echo x3")                   # the load of a command
@@ -162,6 +189,8 @@ def main(argv=None, target=None):
                 out[f"{tag}_B_s"] = round(254 * (NZ - 1) / (min(zs) - min(ss)))
 
         try:  # whatever fails, the results so far are printed
+            if a.stream:
+                W[0] = Watch(v.u, watch=(0xD020,), ring=600000).start()
             bench("std")
             r = v.run("mod load /lib/km/fast2")
             step("mod load fast2", r, r == "")
@@ -197,6 +226,15 @@ def main(argv=None, target=None):
             v.run("umount /mnt")
         except Exception as e:
             step("exception", f"{type(e).__name__}: {str(e)[-1500:]}", False)
+        finally:
+            if W[0]:
+                out["stream_mode_back"] = W[0].stop()
+                out["stream_gaps"] = W[0].gaps
+                out["wire_s"] = {k2: v2[0] for k2, v2 in wire.items()}
+                for t in ("std", "fast2"):
+                    z, s1 = wire.get(f"{t} read z 1/{a.reps}"), wire.get(f"{t} read s 1/{a.reps}")
+                    if z and s1:
+                        out[f"{t}_wire_ms_block"] = round((z[0][0] - s1[0][0]) * 1000 / (NZ - 1), 1)
     print(json.dumps({"ok": ok, "results": out, "steps": steps}))
     return 0 if ok else 1
 

@@ -33,7 +33,9 @@
 @e:     lda #1
         jmp SYS_EXIT
 @d:     rts
-@t:     jsr SYS_TIME
+@t:     lda $d020           ; a write the debug stream timestamps (tests/fast2_hw.py --stream: the jiffy
+        sta $d020           ; clock stops while the kernel's bus code holds IRQs off)
+        jsr SYS_TIME
         jsr print_dec
         jmp newline
 .segment "BSS"
