@@ -109,7 +109,7 @@ class Fast2Prof(unittest.TestCase):
         img9, _ = make_d81()
         f = "s" if os.environ["BREADBIN_FAST_BENCH"] == "2s" else "as"    # s: one block, written in the setup
         r = profile(IMAGE, f"cp /mnt/{f} /dev/null",
-                    ["bread", "iec_read", "fast2:f2_read", "fast2:ready", "fast2:install", "fast2:one", "fast2:rx"], "bread",
+                    os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read fast2:f2_read fast2:ready fast2:install fast2:one fast2:rx").split(), "bread",
                     setup=["mod load /lib/km/d81", "mount 9 /mnt", "zeros 1 >/mnt/s", "mod load /lib/km/fast2",
                            f"cp /mnt/{f} /dev/null"],
                     extra=["-drive9type", "1581", "-9", img9],
