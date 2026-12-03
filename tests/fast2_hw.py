@@ -150,7 +150,10 @@ def main(argv=None, target=None):
             for i in range(a.reps):
                 out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
                 out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null", label=f"{tag} read s {i + 1}/{a.reps}")
+            c0 = ctr() if tag == "fast2" else None
             out[f"{tag}_s_x3"] = timed("cp /mnt/s /dev/null", k=3, label=f"{tag} read s x3")   # first use vs warm
+            if c0:
+                out["fast2_ctr_s_x3"] = [c0, ctr()]
             out[f"{tag}_echo_x3"] = timed("echo", k=3, label=f"{tag} echo x3")                   # the load of a command
             zs = [out[f"{tag}_z_s_{i}"] for i in range(a.reps)]
             ss = [out[f"{tag}_s_s_{i}"] for i in range(a.reps)]
@@ -171,10 +174,11 @@ def main(argv=None, target=None):
                 if not m:
                     return None
                 b = (int(m.group(1)) << 8) + lb["state"]
-                x = list(v.mem(b, lb["f2_why"] - lb["state"] + b + 3))
-                o = lb["f2_ng"] - lb["state"]
+                x = list(v.mem(b, lb["f2_ta"] - lb["state"] + b + 1))
+                o, w, t = lb["f2_ng"] - lb["state"], lb["f2_why"] - lb["state"], lb["f2_tj"] - lb["state"]
                 return {"state": x[:4], "carried": x[o] | x[o + 1] << 8, "fell_back": x[o + 2] | x[o + 3] << 8,
-                        "why": x[lb["f2_why"] - lb["state"]:]}
+                        "why": x[w:w + 4], "s_to_job_end": round((x[t] | x[t + 1] << 8) / 60, 2),
+                        "s_in_one": round((x[t + 2] | x[t + 3] << 8) / 60, 2)}
             bench("fast2")
             ctr_bench = ctr()
             got = readback()

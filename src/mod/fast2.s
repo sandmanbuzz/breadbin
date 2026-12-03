@@ -55,6 +55,9 @@ f2_i:   .res 1
 f2_ng:  .res 2              ; blocks carried (tests/test_fast2_vice.py reads both)
 f2_nf:  .res 2              ; blocks that fell back
 f2_why: .res 4              ; why, 8-bit counts: M-E refused, timeout, job status, checksum (qualification; tests/fast2_hw.py)
+f2_tj:  .res 2              ; jiffies in one up to the job's end, and in one in all (qualification)
+f2_ta:  .res 2
+f2_t0:  .res 1
 sv_p4:  .res 2
 mrb:    .res 1
 up:     .res 2
@@ -452,7 +455,9 @@ tick:   dec tmo
 
 ; one: the block through the drive program into (bp). Carry set if it did not come (the kernel's path
 ; then reads it; the bus is idle and the drive back in its DOS, or never left it).
-one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
+one:    lda $a2             ; (qualification: the jiffy clock's low byte)
+        sta f2_t0
+        lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         sta @tj+1
         lda ts_rd_io+2
         sta @tj+2
@@ -486,7 +491,9 @@ one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         jsr tick
         bne @w2
         beq @fail
-@rdy:   sei
+@rdy:   ldx #0
+        jsr acc
+        sei
         jsr rx
         bcs @fail
         lda #0              ; the drive holds CLK until it is back in its DOS
@@ -516,6 +523,8 @@ one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         ldx #3
         cmp trl
         bne @nf
+        ldx #2
+        jsr acc
         clc
         rts
 @fail:  lda #0              ; a drive still sending sees go on every pair and goes home
@@ -525,8 +534,20 @@ one:    lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         .byte $2c
 @bad:   ldx #2
 @nf:    inc f2_why,x
+        ldx #2
+        jsr acc
         sec
         rts
+; acc: the jiffies since one began added to f2_tj (X = 0) or f2_ta (X = 2)
+acc:    lda $a2
+        sec
+        sbc f2_t0
+        clc
+        adc f2_tj,x
+        sta f2_tj,x
+        bcc :+
+        inc f2_tj+1,x
+:       rts
 
 .segment "DATA"
 rname:  .byte "#0"
