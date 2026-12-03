@@ -41,6 +41,7 @@ DB      = 2                 ; the drive program's buffer
 DT      = 1                 ; its send table
 DD      = 3                 ; the job's buffer (DMK, run once at install, spills into it)
 DRVC    = $0300 + DB * 256
+NS      = 7                 ; read-ahead pages: a batch is up to NS + 1 blocks of one side of a track
 FFC     = 4                 ; failures in a row before a drive is left alone (state counts them + 1)
 
 .segment "HEADER"
@@ -73,6 +74,19 @@ iob:    .res 1
 busy:   .res 1
 nh:     .res 1
 t:      .res 1
+dl:     .res 1              ; rx's page (any address: sta abs,y takes 5 cycles across a page too)
+dh:     .res 1
+s_dev:  .res 1              ; the store: blocks s_lo/s_hi on, s_n of them, of device s_dev
+s_lo:   .res 1
+s_hi:   .res 1
+s_n:    .res 1
+l_dev:  .res 1              ; the last block asked for (a miss right after it is sequential)
+l_lo:   .res 1
+l_hi:   .res 1
+run:    .res 1              ; the last batch's size (it doubles while the reads stay sequential)
+b_n:    .res 1              ; this batch's size (run, kept to the side)
+b_i:    .res 1              ; blocks of this batch received
+store:  .res NS * 256
 
 .segment "CODE"
 ; rx: 129 handshakes into the page at bp (the last one's ck to trl, hk to prev). Carry set if the
@@ -89,11 +103,12 @@ rx:     lda PORT
         ora #A_DAT
         sta busy
         stx gx+1
-        lda bp+1
+        lda dl
+        sta sa+1
+        sta sb+1
+        lda dh
         sta sa+2
         sta sb+2
-        lda #0
-        sta sb+1
         lda #129
         sta nh
         ldy #$ff
@@ -174,12 +189,22 @@ init:   lda mod_busy
         lda bread_io+2
         cmp #>iec_read
         bne @no
+        lda bwrite_io+1
+        cmp #<iec_write
+        bne @no
+        lda bwrite_io+2
+        cmp #>iec_write
+        bne @no
         php
         sei
         lda #<f2_read
         sta bread_io+1
         lda #>f2_read
         sta bread_io+2
+        lda #<f2_wr
+        sta bwrite_io+1
+        lda #>f2_wr
+        sta bwrite_io+2
         lda #<f2_close
         sta iclose_io+1
         lda #>f2_close
@@ -197,6 +222,10 @@ fini:   php
         sta bread_io+1
         lda #>iec_read
         sta bread_io+2
+        lda #<iec_write
+        sta bwrite_io+1
+        lda #>iec_write
+        sta bwrite_io+2
         lda #<iec_ch_close
         sta iclose_io+1
         lda #>iec_ch_close
@@ -235,12 +264,25 @@ f2_close:
         tay
         lda #0
         sta state,y
+        sta s_n
         pla
         jmp iec_ch_close
 
-; f2_read: in place of bread's jsr iec_read
+;  f2_read: in place of bread's jsr iec_read. A block in the store is copied out; a miss reads a batch.
 f2_read:
-        jsr ready
+        jsr inr
+        bcs @rd
+        txa                 ; the store's page X
+        adc #>store         ; (carry clear)
+        sta @c+2
+        ldy #0
+@c:     lda store,y
+        sta (bp),y
+        iny
+        bne @c
+        jsr last
+        jmp @hit
+@rd:    jsr ready
         bcs @std
         jsr one
         bcc @ok
@@ -255,14 +297,50 @@ f2_read:
         lda #$80
         sta state,x
 @std:   jmp iec_read
-@ok:    inc f2_ng
-        bne :+
-        inc f2_ng+1
-:       ldx f2_i
+@ok:    ldx f2_i
         lda #1
         sta state,x
-        clc
+@hit:   inc f2_ng
+        bne :+
+        inc f2_ng+1
+:       clc
         rts
+
+; inr: carry clear, X = the page, if block rq_dev rq_lo/hi is in the store
+inr:    lda rq_dev
+        cmp s_dev
+        bne @no
+        lda rq_lo
+        sec
+        sbc s_lo
+        tax
+        lda rq_hi
+        sbc s_hi
+        bne @no
+        cpx s_n
+        rts
+@no:    sec
+        rts
+
+; last: the block asked for is rq_dev rq_lo/hi (X = 0) or the batch's last (X = b_i - 1)
+last:   ldx #0
+last_x: lda rq_dev
+        sta l_dev
+        txa
+        clc
+        adc rq_lo
+        sta l_lo
+        lda rq_hi
+        adc #0
+        sta l_hi
+        rts
+
+; f2_wr: in place of bwrite's jsr iec_write: a block written forgets the store if it is in it
+f2_wr:  jsr inr
+        bcs :+
+        lda #0
+        sta s_n
+:       jmp iec_write
 
 ; ready: carry clear if this block may go the fast way: a mounted c64fs drive that took the program,
 ; no sprite on
@@ -383,7 +461,7 @@ me:     sta cmdbuf+3
         sta cmdbuf+5
         lda sct
         sta cmdbuf+6
-        lda #7
+        lda #8              ; byte 7: the batch (DMK ignores it)
         sta cmdlen
         jmp cmd_send
 
@@ -457,21 +535,67 @@ tick:   dec tmo
         dec tmo+2
 @r:     rts
 
-; one: the block through the drive program into (bp). Carry set if it did not come (the kernel's path
-; then reads it; the bus is idle and the drive back in its DOS, or never left it).
+;  one: a batch through the drive program: the block asked for into (bp), and while the reads are
+; sequential the next ones of its side of the track into the store (2, 4, .. NS + 1 in all). Carry set
+; if the first did not come (the kernel's path then reads it; the bus is idle and the drive back in its
+; DOS, or never left it); a later block that does not come only ends the batch.
 one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         sta f2_t0
+        lda #0
+        sta s_n
+        sta b_i
         lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
         sta @tj+1
         lda ts_rd_io+2
         sta @tj+2
 @tj:    jsr $ffff
+        lda l_lo            ; sequential: this block follows the last one asked for
+        clc
+        adc #1
+        tax
+        lda l_hi
+        adc #0
+        cpx rq_lo
+        bne @n1
+        cmp rq_hi
+        bne @n1
+        lda l_dev
+        cmp rq_dev
+        bne @n1
+        lda run
+        asl
+        cmp #NS + 2
+        bcc @nn
+        lda #NS + 1
+        .byte $2c
+@n1:    lda #1
+@nn:    sta run
+        sta b_n
+        lda sct             ; no further than its side's end: 20 - sct mod 20
+        cmp #20
+        bcc :+
+        sbc #20
+:       eor #$ff
+        sec
+        adc #20
+        cmp b_n
+        bcs :+
+        sta b_n
+:       lda b_n
+        sta cmdbuf+7
+        lda bp
+        sta dl
+        lda bp+1
+        sta dh
         lda #<DGO
         ldx #>DGO
         jsr me
-        ldx #0
         bcc :+
-        jmp @nf
+        inc f2_why          ; M-E refused
+        ldx #2
+        jsr acc
+        sec
+        rts
 :       php
         sei
         lda #0
@@ -482,10 +606,10 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         bvc @run
         jsr tick
         bne @w1
-        beq @fail
+        jmp @fail
 @run:   lda #A_DAT          ; seen, and busy: DATA held
         jsr io_set
-        cli                 ; the job: a revolution, a spin-up, the ROM's retries; about 30 s
+@blk:   cli                 ; the job: a revolution, a spin-up, the ROM's retries; about 30 s
         ldx #0
         jsr tlim
         lda #15
@@ -499,47 +623,81 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         sei
         jsr rx
         bcs @fail
-        lda #0              ; the drive holds CLK until it is back in its DOS
-        jsr io_set
-        ldx #1
-        jsr tlim
-@w3:    bit PORT
-        bvs @back
-        jsr tick
-        bne @w3
-@back:  plp
+        cli
+        ldx #2
         lda prev            ; hk: the job's status, 0 good
-        bne @bad
-        lda bp+1
+        bne @nf
+        lda dh
         sta @s1+2
         sta @s2+2
-        clc
-        lda trk
-        adc sct
+        lda dl
+        sta @s1+1
+        sta @s2+1
+        lda sct
+        adc b_i             ; (carry clear: hk was 0)
+        adc trk
         ldy #0
-@s1:    adc $ff00,y
+@s1:    adc $ffff,y
         iny
-@s2:    adc $ff00,y
+@s2:    adc $ffff,y
         iny
         bne @s1
         adc #0
         ldx #3
         cmp trl
         bne @nf
+        lda b_i             ; the next one into the store's page b_i
+        sta s_n
+        clc
+        adc #>store
+        sta dh
+        lda #<store
+        sta dl
+        inc b_i
+        lda b_i
+        cmp b_n
+        bne @blk
+        lda #0              ; the drive holds CLK until it is back in its DOS
+        jsr io_set
+        ldx #1
+        jsr tlim
+@w3:    bit PORT
+        bvs @ok
+        jsr tick
+        bne @w3
+        beq @ok
+@fail:  ldx #1
+@nf:    inc f2_why,x
+        lda #0              ; a drive still sending sees go on every pair and goes home: CLK let go
+        jsr io_set          ; for a while (it holds it at least once a pair)
+        ldx #65
+        jsr tlim
+@h0:    ldy #0
+@h1:    jsr tick
+        beq @ok
+        bit PORT
+        bvc @h0
+        iny
+        bpl @h1
+@ok:    plp
         ldx #2
         jsr acc
+        ldx b_i
+        beq @no
+        lda rq_lo           ; the store's first block follows the one asked for
+        clc
+        adc #1
+        sta s_lo
+        lda rq_hi
+        adc #0
+        sta s_hi
+        lda rq_dev
+        sta s_dev
+        dex
+        jsr last_x
         clc
         rts
-@fail:  lda #0              ; a drive still sending sees go on every pair and goes home
-        jsr io_set
-        plp
-        ldx #1
-        .byte $2c
-@bad:   ldx #2
-@nf:    inc f2_why,x
-        ldx #2
-        jsr acc
-        sec
+@no:    sec
         rts
 ; rng: the block's jiffies to the job's end, track and sector into the ring, then acc with X = 0
 rng:
@@ -594,53 +752,57 @@ DGO:    php
         ldy #0
 d_w1:   lda PB
         lsr                 ; DATA (b0) -> C: the host's seen
-        bcs d_job
+        bcs d_go
         dex
         bne d_w1
         dey
         bne d_w1
         beq d_x
-d_job:  lda $0205
+d_go:   lda $0207
+        sta d_n
+        lda $0205           ; the job's track and sector (the ROM leaves them; ck would tell)
         sta JOBT
         lda $0206
         sta JOBS
-        lda #$80            ; READ: the cache serves it, or the side is read into the cache
+d_job:  lda #$80            ; READ: the cache serves it, or the side is read into the cache
         ldx #DD
         jsr STROBE
-        lda JOBST
-        sta d_hk
         clc
-        lda $0205
-        adc $0206
+        lda JOBT
+        adc JOBS
         ldy #0
 d_s:    adc BLK,y
         iny
         bne d_s
         adc #0
         sta d_ck
-        sty d_i
+        lda PB              ; the host let DATA go: it gave up, home
+        lsr
+        bcc d_x
+d_pr:   ldx BLK,y
+        lda TB,x
+        sta d_a
+        ldx BLK+1,y
+        lda TB,x
+        sta d_b
         ldx #$0a            ; SAX: port bits 1 (DATA) and 3 (CLK)
-d_pr:   ldy d_i
-        lda BLK,y
-        tay
-        lda TB,y
-        sta d_a
-        ldy d_i
-        lda BLK+1,y
-        tay
-        lda TB,y
-        sta d_b
         jsr d_sp
-        inc d_i
-        inc d_i
+        iny
+        iny
         bne d_pr
-        ldy d_ck
-        lda TB,y
+        ldx d_ck
+        lda TB,x
         sta d_a
-        ldy d_hk
-        lda TB,y
+        ldx JOBST           ; hk: the job's status
+        lda TB,x
         sta d_b
+        ldx #$0a
         jsr d_sp
+        lda JOBST           ; a job that failed ends the batch
+        bne d_x
+        inc JOBS
+        dec d_n
+        bne d_job
 d_x:    lda d_pb
         sta PB
         plp
@@ -667,10 +829,9 @@ d_p:    lda PB              ;                       0
         sax PB              ; b4, b6                60
         lda d_a
         asl
+        pha
+        pla
         nop
-        nop
-        nop
-        bit $00
         sax PB              ; b0, b2                79
         lda d_b
         jsr d_rts
@@ -680,10 +841,9 @@ d_p:    lda PB              ;                       0
         lsr
         lsr
         lsr
+        pha
+        pla
         nop
-        nop
-        nop
-        bit $00
         sax PB              ;                       122
         asl
         jsr d_rts
@@ -697,18 +857,16 @@ d_p:    lda PB              ;                       0
         lda #$08
         jsr d_rts
         nop
+        pha
+        pla
         nop
-        nop
-        nop
-        bit $00
         sta PB              ; busy: CLK held        195
 d_rts:  rts
 d_pb:   .byte 0
 d_a:    .byte 0
 d_b:    .byte 0
-d_i:    .byte 0
 d_ck:   .byte 0
-d_hk:   .byte 0
+d_n:    .byte 0
 ; DMK (at install): TB[x] is what the host's four reads turn into x: b3 = !x0, b1 = !x1, b7 = !x2,
 ; b5 = !x3, b6 = !x4, b4 = !x5, b2 = !x6, b0 = !x7
 DMK:    ldy #0
