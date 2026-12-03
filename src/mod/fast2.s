@@ -699,7 +699,7 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         rts
 @no:    sec
         rts
-; rng: the block's jiffies to the job's end, track and sector into the ring, then acc with X = 0
+; rng: the block's jiffies to the job's end (since the batch began), track and sector into the ring, then acc with X = 0 for a batch's first
 rng:
         lda $a2
         sec
@@ -709,12 +709,15 @@ rng:
         lda trk
         sta f2_rt,y
         lda sct
+        clc
+        adc b_i
         sta f2_rs,y
         iny
         tya
         and #15
         sta f2_ri
-        ldx #0
+        ldx b_i             ; f2_tj: a batch's first block
+        bne acc_r
 ; acc: the jiffies since one began added to f2_tj (X = 0) or f2_ta (X = 2)
 acc:    lda $a2
         sec
@@ -722,9 +725,9 @@ acc:    lda $a2
         clc
         adc f2_tj,x
         sta f2_tj,x
-        bcc :+
+        bcc acc_r
         inc f2_tj+1,x
-:       rts
+acc_r:  rts
 
 .segment "DATA"
 rname:  .byte "#0"

@@ -49,6 +49,7 @@ bp:      .res 2         ; pointer to the buffer returned by bread
 
 .segment "BSS"
 bufs:    .res NBUF*256
+.assert <bufs = 0, error, "bufs must be page-aligned (fs_read and fs_write index (bp) from the offset)"
 b_valid: .res NBUF
 b_dev:   .res NBUF
 b_lo:    .res NBUF
