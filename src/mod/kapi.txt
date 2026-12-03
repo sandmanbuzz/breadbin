@@ -97,6 +97,7 @@ iclose_io
 iec_write
 cmd_send
 cmd_status
+cmd_us
 iec_in_begin
 iec_in_byte
 iec_in_end

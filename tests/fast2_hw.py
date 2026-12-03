@@ -49,11 +49,23 @@ def hwprof(h, mods, nz, top=40):
         return None
     import bisect
     lb = sorted(lbl_list(os.path.join(ROOT, "build", "kernel.lbl")))
-    rng = []
+    rng, kn = [], {x[1] for x in lb}
     for n, b, k in mods:
         f = os.path.join(ROOT, "build", "mod", n + ".lbl")
         if os.path.exists(f):
-            rng.append((b, b + 256 * k, sorted(lbl_list(f, b, n + ":"))))
+            src = os.path.join(ROOT, "src", "mod", n + ".s")
+            drv = set()     # labels of code assembled for elsewhere (.org .. .reloc: a drive program)
+            if os.path.exists(src):
+                on = False
+                for ln in open(src, encoding="utf-8"):
+                    on = on or ln.startswith(".org")
+                    if ln.startswith(".reloc"):
+                        on = False
+                    m = re.match(r"([A-Za-z_]\w*)\s*(:|=)", ln)
+                    if on and m:
+                        drv.add(m.group(1))
+            ml = [(a, nm) for a, nm in lbl_list(f, b, n + ":") if nm[len(n) + 1:] not in kn | drv]
+            rng.append((b, b + 256 * k, sorted(ml)))
     keys = [x[0] for x in lb]
     acc = {}
     for ad in [int(i) for i in np.flatnonzero(h)]:
@@ -75,7 +87,8 @@ def hwprof(h, mods, nz, top=40):
         acc[name] = acc.get(name, 0) + c
     tot = sum(acc.values())
     ms = lambda c: round(c / 985.248 / nz, 2)
-    return {"cycles": tot, "ms_block": ms(tot), "top": [[k, ms(c)] for k, c in sorted(acc.items(), key=lambda x: -x[1])[:top]]}
+    return {"cycles": tot, "ms_block": ms(tot), "top": [[k, ms(c)] for k, c in sorted(acc.items(), key=lambda x: -x[1])[:top]],
+            "raw": [[int(i), int(h[i])] for i in np.flatnonzero(h)]}   # every address's cycles: hwprof again offline
 
 
 def main(argv=None, target=None):

@@ -42,6 +42,7 @@ DT      = 1                 ; its send table
 DD      = 3                 ; the job's buffer (DMK, run once at install, spills into it)
 DRVC    = $0300 + DB * 256
 NS      = 7                 ; read-ahead pages: a batch is up to NS + 1 blocks of one side of a track
+.assert (NS + 1) & NS = 0, error, "fast2: NS + 1 must be a power of two (one's batch split)"
 FFC     = 4                 ; failures in a row before a drive is left alone (state counts them + 1)
 
 .segment "HEADER"
@@ -87,6 +88,7 @@ l_hi:   .res 1
 run:    .res 1              ; the last batch's size (it doubles while the reads stay sequential)
 b_n:    .res 1              ; this batch's size (run, kept to the side)
 b_i:    .res 1              ; blocks of this batch received
+pf:     .res 1              ; this batch ends a side and the reads are sequential: the next side read ahead
 store:  .res NS * 256
 
 .segment "CODE"
@@ -570,10 +572,10 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         sta s_n
         sta b_i
         lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
-        sta @tj+1
+        sta tj+1
         lda ts_rd_io+2
-        sta @tj+2
-@tj:    jsr $ffff
+        sta tj+2
+        jsr tj
         lda l_lo            ; sequential: this block follows the last one asked for
         clc
         adc #1
@@ -602,11 +604,24 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         sbc #20
 :       eor #$ff
         sec
-        adc #20
+        adc #20             ; A: the blocks to the side's end
+        ldx #0              ; X: pf
         cmp b_n
-        bcs :+
+        bcc @cut
+        bne @lg
+        beq @end
+@cut:   sta b_n
+@end:   ldx run             ; the batch ends the side: while the reads are sequential (run > 1), the next side is
+        dex                 ; read ahead after it
+        bpl @pf
+@lg:    ldy b_n             ; more than a long batch to go: a short one first, so a long one ends the side (the
+        cpy #NS + 1         ; read ahead then overlaps the host's work on more stored blocks)
+        bne @pf
+        and #NS
+        beq @pf
         sta b_n
-:       lda b_n
+@pf:    stx pf
+        lda b_n
         sta cmdbuf+7
         lda bp
         sta dl
@@ -720,10 +735,40 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         sta s_dev
         dex
         jsr last_x
-        clc
+        lda b_i             ; the whole batch came, and it ends a side: the next one ahead
+        cmp b_n
+        bne :+
+        lda pf
+        beq :+
+        jsr ahead
+:       clc
         rts
 @no:    sec
         rts
+
+; ahead: the block after the batch read by the DOS (U1 on the kernel's channel 2): a new side's read into the
+; drive's cache overlaps the host's work on the store, and the next command waits for the busy drive
+ahead:  lda rq_lo
+        pha
+        lda rq_hi
+        pha
+        lda rq_lo
+        clc
+        adc b_n
+        sta rq_lo
+        bcc :+
+        inc rq_hi
+:       jsr tj
+        bcs :+
+        lda #'1'
+        jsr cmd_us
+        jsr cmd_send
+:       pla
+        sta rq_hi
+        pla
+        sta rq_lo
+        rts
+tj:     jmp $ffff           ; the geometry (one patches it)
 ; rng: the block's jiffies to the job's end (since the batch began), track and sector into the ring, then acc with X = 0 for a batch's first
 rng:
         lda $a2
