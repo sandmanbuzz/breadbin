@@ -113,3 +113,28 @@ class Fast2Prof(unittest.TestCase):
                     peek=lambda v, b: list(v.mem(b("fast2") + st, b("fast2") + st + 8)))
         print("\n" + json.dumps(r, indent=1), file=sys.stderr)
         self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
+
+
+@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "3", "BREADBIN_FAST_BENCH=3: fast2_hw in VICE")
+class Fast2HwDry(unittest.TestCase):
+    def test_dry(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import fast2_hw
+        img, _ = make_d81()
+        v = Vice(IMAGE, warp=False, extra=["-drive10type", "1581", "-10", img])
+        self.assertEqual(fast2_hw.main(["--quiet", "20", "--reps", "1", "--blocks", "6"], v), 0)
+
+
+@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "4", "BREADBIN_FAST_BENCH=4: zeros")
+class ZerosDry(unittest.TestCase):
+    def test_zeros(self):
+        img, _ = make_d81()
+        with Vice(IMAGE, extra=["-drive10type", "1581", "-10", img]) as v:
+            v.wait_shell()
+            for c in ["zeros", "zeros 2 | wc", "zeros 2 >/z", "ls -l /z", "mod load /lib/km/d81", "mount 10 /mnt",
+                      "zeros 2 >/mnt/z", "ls -l /mnt"]:
+                try:
+                    print(f"\n{c!r}: {v.run(c, timeout=120)!r}", file=sys.stderr)
+                except TimeoutError as e:
+                    print(f"\n{c!r}: TIMEOUT {str(e)[-400:]!r}", file=sys.stderr)
+                    break

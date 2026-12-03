@@ -1,0 +1,127 @@
+"""Hardware bench of /lib/km/fast2 on a 1581 (no test_ prefix: not in the shards, needs the bench).
+
+    BREADBIN_TARGET=ultimate BREADBIN_ULTIMATE_BUS=9 BREADBIN_D81_BUS=10 \\
+        tools/with-lock -r ultimate -- python3 tests/fast2_hw.py [--quiet 30]
+
+Boots tests' image from the Ultimate's drive A and mounts the 1581 on BREADBIN_D81_BUS (formats it when the
+mount fails: the bench's media is ours). Writes /z (136 blocks of zeros), /s (1 block) and, if missing, /as (a copy of
+/bin/as), then times `cp /mnt/z /dev/null` and `cp /mnt/s /dev/null` without and with fast2; the ms a block is
+the difference over 135 blocks, the command's own load cancelling out. Times come from the machine's jiffy
+clock (`zeros` alone prints it), bracketing the command on one line; while it runs nothing is read over REST
+(a read halts the CPU) for --quiet seconds. Prints one JSON object and exits 0 when every check held.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+from vicetest import make_target  # noqa: E402
+from vprof import load_labels  # noqa: E402
+
+IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
+
+
+def main(argv=None, target=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bus", type=int, default=int(os.environ.get("BREADBIN_D81_BUS", "10")))
+    ap.add_argument("--quiet", type=float, default=30.0, help="seconds left alone after a timed command")
+    ap.add_argument("--reps", type=int, default=2)
+    ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
+    a = ap.parse_args(argv)
+    NZ = a.blocks
+    steps, ok, out = [], True, {}
+
+    def step(name, r, good=True):
+        nonlocal ok
+        ok = ok and good
+        steps.append({"step": name, "ok": good, "out": r[-200:] if isinstance(r, str) else r})
+
+    with target or make_target(IMAGE) as v:
+        v.wait_shell()
+
+        def timed(cmd):
+            """Seconds by the machine's clock for cmd, nothing read while it runs (if the quiet covers it)."""
+            line = "zeros;" + cmd + ";zeros"
+            v.type("clear\n")
+            v._pause(1.0)
+            v.type(line + "\n")
+            v._pause(a.quiet)
+
+            def nums(ls):
+                at = next((i for i, x in enumerate(ls) if x.endswith(line)), None)
+                return [] if at is None else [int(x) for x in ls[at + 1:] if re.fullmatch(r"\d+", x)]
+            lines = v.screen_lines()
+            if len(nums(lines)) < 2:          # not done in the quiet: poll (noted)
+                v._wait(lambda ls: len(nums(ls)) >= 2, 900, what=cmd)
+                lines = v.screen_lines()
+                step(f"{cmd}: outran the quiet, polled", "\n".join(lines), True)
+            n = nums(lines)
+            if len(n) < 2:
+                step(f"{cmd}: no clock", "\n".join(lines), False)
+                return None
+            return ((n[-1] - n[0]) & 0xFFFF) / 60.0
+
+        r = v.run("mod load /lib/km/d81")
+        step("mod load d81", r, r == "")
+        mnt = f"mount {a.bus} /mnt"
+        r = v.run(mnt)
+        if r != "":
+            step("mount (failed: formatting)", r, True)
+            v.type(f"clear\nformat {a.bus} c64fs vol\n")
+            v.wait_for("(y/n)")
+            v.type("y\n")
+            step("format", v.wait_for("done", timeout=3600)[-200:], True)
+            r = v.run(mnt)
+        step("mount", r, r == "")
+        if r != "":
+            print(json.dumps({"ok": False, "steps": steps}))
+            return 1
+        v.run("rm /mnt/z")
+        out["write_z_s"] = timed(f"zeros {NZ} >/mnt/z")
+        v.run("rm /mnt/s")
+        out["write_s_s"] = timed("zeros 1 >/mnt/s")
+        if "7527" not in v.run("ls -l /mnt"):
+            v.run("rm /mnt/as")
+            r = v.run("cp /bin/as /mnt/as", timeout=1800)
+            step("cp /bin/as /mnt/as", r, r == "")
+        ref = [v.run("wc /mnt/as", timeout=300), v.run("hexdump /mnt/as | tail -n 3", timeout=300)]
+        step("ls", v.run("ls -l /mnt"), True)
+
+        def bench(tag):
+            for i in range(a.reps):
+                out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null")
+                out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null")
+            zs = [out[f"{tag}_z_s_{i}"] for i in range(a.reps)]
+            ss = [out[f"{tag}_s_s_{i}"] for i in range(a.reps)]
+            if None not in zs + ss:
+                out[f"{tag}_ms_block"] = round((min(zs) - min(ss)) * 1000 / (NZ - 1), 1)
+                out[f"{tag}_B_s"] = round(254 * (NZ - 1) / (min(zs) - min(ss)))
+
+        bench("std")
+        r = v.run("mod load /lib/km/fast2")
+        step("mod load fast2", r, r == "")
+        bench("fast2")
+        got = [v.run("wc /mnt/as", timeout=300), v.run("hexdump /mnt/as | tail -n 3", timeout=300)]
+        step("as read back through fast2", got[0], got == ref)
+        ls = v.run("mod ls")
+        m = re.search(r"fast2\S*[^\n]*?page (\d+)", ls)
+        if m:
+            lb = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))
+            base = int(m.group(1)) << 8
+            st = list(v.mem(base + lb["state"], base + lb["state"] + 3))
+            ng = v.mem(base + lb["f2_ng"], base + lb["f2_ng"] + 1)
+            nf = v.mem(base + lb["f2_nf"], base + lb["f2_nf"] + 1)
+            out["fast2"] = {"state": st, "carried": ng[0] | ng[1] << 8, "fell_back": nf[0] | nf[1] << 8}
+            step("fast2 carried, none fell back", out["fast2"], out["fast2"]["carried"] > 0 and out["fast2"]["fell_back"] == 0)
+        else:
+            step("mod ls", ls, False)
+        v.run("umount /mnt")
+    print(json.dumps({"ok": ok, "results": out, "steps": steps}))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

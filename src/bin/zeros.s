@@ -1,11 +1,12 @@
-; zeros n: write n times 256 zero bytes to standard output (temporary: a write-path bench, fast2 K3)
+; zeros n: write n times 256 zero bytes to standard output; zeros alone: the jiffy clock, low 16 bits
+; (temporary: the fast2 bench)
 .include "../../include/breadbin.inc"
-.import argn, parse_dec
+.import argn, parse_dec, print_dec, newline
 
 .segment "CODE"
         lda #1
         jsr argn
-        bcs @d
+        bcs @t
         jsr parse_dec
         bcs @d
         sta n
@@ -32,6 +33,9 @@
 @e:     lda #1
         jmp SYS_EXIT
 @d:     rts
+@t:     jsr SYS_TIME
+        jsr print_dec
+        jmp newline
 .segment "BSS"
 buf:    .res 256
 n:      .res 1
