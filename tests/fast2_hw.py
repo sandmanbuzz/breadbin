@@ -157,22 +157,32 @@ def main(argv=None, target=None):
         step("ls", v.run("ls -l /mnt"), True)
 
         def atn(ring, gaps):
-            """ATN-low periods on the wire: [ms from the first, ms held low, line changes until the next], gaps."""
-            r, prev = [], 0x40
+            """ATN-low periods on the wire, each [ms from the first fall, ms held low, line changes until the next
+            fall, the longest ms between changes after the rise (the job), ms from the last change to the next fall
+            (the host's own work)], and the stream's gaps."""
+            r, prev, last = [], 0x40, None
             for i, ln, pc in ring:
                 if prev & 0x40 and not ln & 0x40:
-                    r.append([i, None, 0])
+                    if r:
+                        r[-1][5] = i - last
+                    r.append([i, None, 0, 0, i, 0])
                 elif ln & 0x40 and not prev & 0x40 and r:
                     r[-1][1] = i
                 elif r:
                     r[-1][2] += 1
-                prev = ln
+                    if r[-1][1] is not None:
+                        r[-1][3] = max(r[-1][3], i - last)
+                last, prev = i, ln
             t0 = r[0][0] if r else 0
-            return {"gaps": gaps, "n": len(r), "atn": [[round((i - t0) / 985, 1), round(((e or i) - i) / 985, 1), k] for i, e, k in r]}
+            f = lambda c: round(c / 985.248, 1)
+            return {"gaps": gaps, "n": len(r), "atn": [[f(i - t0), f((e or i) - i), k, f(g), f(t)] for i, e, k, g, _, t in r]}
 
         def bench(tag):
             for i in range(a.reps):
                 out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
+                if W[0] and i == 0 and f"{tag} read z 1/{a.reps}" in wire:
+                    m = wire[f"{tag} read z 1/{a.reps}"][1]
+                    out[f"{tag}_atn_z"] = atn([e for e in list(W[0].ring) if m[0] <= e[0] <= m[-1]], W[0].gaps)
                 out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null", label=f"{tag} read s {i + 1}/{a.reps}")
             c0 = ctr() if tag == "fast2" else None
             out[f"{tag}_s_x3"] = timed("cp /mnt/s /dev/null", k=3, label=f"{tag} read s x3")   # first use vs warm
