@@ -35,17 +35,23 @@ def cycles(v):
     return int(re.search(r"Stopwatch:\s*(\d+)", out).group(1))
 
 
+
+def make_d81():
+    """build/t_f2.d81 holding /as (a copy of /bin/as): (its path, the bytes)."""
+    root9 = os.path.join(ROOT, "build", "t_f2root")
+    os.makedirs(root9, exist_ok=True)
+    with open(os.path.join(ROOT, "build", "root", "bin", "as"), "rb") as f:
+        want = f.read()
+    with open(os.path.join(root9, "as"), "wb") as f:
+        f.write(want)
+    img9 = os.path.join(ROOT, "build", "t_f2.d81")
+    subprocess.run([sys.executable, MK, "d81", img9, "--root", root9], check=True, capture_output=True)
+    return img9, want
+
 @unittest.skipUnless(rom_1581(), "no 1581 drive ROM (dos1581*) in VICE's DRIVES directory")
 class Fast2D81(unittest.TestCase):
     def test_read_through_fast2(self):
-        root9 = os.path.join(ROOT, "build", "t_f2root")
-        os.makedirs(root9, exist_ok=True)
-        with open(os.path.join(ROOT, "build", "root", "bin", "as"), "rb") as f:
-            want = f.read()
-        with open(os.path.join(root9, "as"), "wb") as f:
-            f.write(want)
-        img9 = os.path.join(ROOT, "build", "t_f2.d81")
-        subprocess.run([sys.executable, MK, "d81", img9, "--root", root9], check=True, capture_output=True)
+        img9, want = make_d81()
         with Vice(IMAGE, warp=not BENCH, extra=["-drive9type", "1581", "-9", img9]) as v:
             v.wait_shell()
             self.assertEqual(v.run("mod load /lib/km/d81"), "")
@@ -53,19 +59,21 @@ class Fast2D81(unittest.TestCase):
             ref = v.run("wc /mnt/as", timeout=900).split()[:1]
             if BENCH:
                 t0 = cycles(v)
-                v.run("wc /mnt/as", timeout=900)
-                print(f"\nwithout fast2: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
+                v.run("cp /mnt/as /dev/null", timeout=900)
+                print(f"\nwithout fast2, cp to null: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
             self.assertEqual(v.run("mod load /lib/km/fast2"), "")
             t0 = cycles(v) if BENCH else 0
             try:
-                got_wc = v.run("wc /mnt/as", timeout=150).split()[:1]
+                got_wc = v.run("wc /mnt/as", timeout=900 if BENCH else 150).split()[:1]
             except Exception:
                 print("\nHANG c64:", v._cmd("r", wait=0.5), file=sys.stderr)
                 print("drive9:", v._cmd("r 9:", wait=0.5), v._cmd("m 9:0500 9:0623", wait=0.5), v._cmd("m 9:0000 9:002f", wait=0.5), file=sys.stderr)
                 print("mods:", v._cmd("m 0400 0427", wait=0.5), file=sys.stderr)
                 raise
             if BENCH:
-                print(f"with fast2: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
+                t0 = cycles(v)
+                v.run("cp /mnt/as /dev/null", timeout=900)
+                print(f"with fast2, cp to null: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s ({len(want) / 254:.1f} data blocks)", file=sys.stderr)
             self.assertEqual(v.run("cp /mnt/as /mnt/b", timeout=900), "")
             ls = v.run("mod ls")
             m = re.search(r"slot (\d+) \(fast2\): page (\d+)", ls)
@@ -90,3 +98,18 @@ class Fast2D81(unittest.TestCase):
         self.assertEqual(st[1], 1)                  # drive 9
         self.assertEqual(nf, 0)
         self.assertGreaterEqual(ng, 2 * (len(want) // 254))
+
+
+@unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") == "2", "BREADBIN_FAST_BENCH=2: the profile")
+class Fast2Prof(unittest.TestCase):
+    def test_profile(self):
+        import json
+        from vprof import profile, load_labels
+        st = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))["state"]   # state[4], f2_i, f2_ng, f2_nf
+        img9, _ = make_d81()
+        r = profile(IMAGE, "cp /mnt/as /dev/null", ["bread", "iec_read", "fast2:f2_read", "fast2:ready", "fast2:one", "fast2:rx"], "bread",
+                    setup=["mod load /lib/km/d81", "mount 9 /mnt", "mod load /lib/km/fast2", "cp /mnt/as /dev/null"],
+                    extra=["-drive9type", "1581", "-9", img9],
+                    peek=lambda v, b: list(v.mem(b("fast2") + st, b("fast2") + st + 8)))
+        print("\n" + json.dumps(r, indent=1), file=sys.stderr)
+        self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
