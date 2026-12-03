@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -28,6 +29,7 @@ def main(argv=None, target=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bus", type=int, default=int(os.environ.get("BREADBIN_D81_BUS", "10")))
     ap.add_argument("--quiet", type=float, default=30.0, help="seconds left alone after a timed command")
+    ap.add_argument("--wquiet", type=float, default=200.0, help="the same for the 136-block write (about 130 s on the FNX)")
     ap.add_argument("--reps", type=int, default=2)
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
     a = ap.parse_args(argv)
@@ -42,13 +44,18 @@ def main(argv=None, target=None):
     with target or make_target(IMAGE) as v:
         v.wait_shell()
 
-        def timed(cmd):
-            """Seconds by the machine's clock for cmd, nothing read while it runs (if the quiet covers it)."""
+        def timed(cmd, quiet=None, label=""):
+            """Seconds by the machine's clock for cmd, nothing read while it runs (if the quiet covers it).
+            The label goes on screen first and to stderr with the wall time, for whoever watches the drive."""
             line = "zeros;" + cmd + ";zeros"
             v.type("clear\n")
             v._pause(1.0)
+            if label:
+                print(f"{time.strftime('%H:%M:%S')} {label}: {cmd}", file=sys.stderr, flush=True)
+                v.type(f"echo {label}\n")
+                v._pause(1.0)
             v.type(line + "\n")
-            v._pause(a.quiet)
+            v._pause(quiet or a.quiet)
 
             def nums(ls):
                 at = next((i for i, x in enumerate(ls) if x.endswith(line)), None)
@@ -79,21 +86,28 @@ def main(argv=None, target=None):
         if r != "":
             print(json.dumps({"ok": False, "steps": steps}))
             return 1
-        v.run("rm /mnt/z")
-        out["write_z_s"] = timed(f"zeros {NZ} >/mnt/z")
-        v.run("rm /mnt/s")
-        out["write_s_s"] = timed("zeros 1 >/mnt/s")
+        have = v.run("ls -l /mnt")
+        if not re.search(rf"\b{NZ * 256} z\b", have):
+            v.run("rm /mnt/z")
+            out["write_z_s"] = timed(f"zeros {NZ} >/mnt/z", a.wquiet, "std write z")
+        if not re.search(r"\b256 s\b", have):
+            v.run("rm /mnt/s")
+            out["write_s_s"] = timed("zeros 1 >/mnt/s", label="std write s")
         if "7527" not in v.run("ls -l /mnt"):
             v.run("rm /mnt/as")
             r = v.run("cp /bin/as /mnt/as", timeout=1800)
             step("cp /bin/as /mnt/as", r, r == "")
-        ref = [v.run("wc /mnt/as", timeout=300), v.run("hexdump /mnt/as | tail -n 3", timeout=300)]
+        def readback():  # wc plus ten 3-line windows of the hexdump (471 lines), each a full read of /mnt/as
+            return [v.run("wc /mnt/as", timeout=300)] + [
+                v.run(f"hexdump /mnt/as | head -n {n} | tail -n 3", timeout=300) for n in range(48, 520, 48)]
+
+        ref = readback()
         step("ls", v.run("ls -l /mnt"), True)
 
         def bench(tag):
             for i in range(a.reps):
-                out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null")
-                out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null")
+                out[f"{tag}_z_s_{i}"] = timed("cp /mnt/z /dev/null", label=f"{tag} read z {i + 1}/{a.reps}")
+                out[f"{tag}_s_s_{i}"] = timed("cp /mnt/s /dev/null", label=f"{tag} read s {i + 1}/{a.reps}")
             zs = [out[f"{tag}_z_s_{i}"] for i in range(a.reps)]
             ss = [out[f"{tag}_s_s_{i}"] for i in range(a.reps)]
             if None not in zs + ss:
@@ -104,8 +118,9 @@ def main(argv=None, target=None):
         r = v.run("mod load /lib/km/fast2")
         step("mod load fast2", r, r == "")
         bench("fast2")
-        got = [v.run("wc /mnt/as", timeout=300), v.run("hexdump /mnt/as | tail -n 3", timeout=300)]
-        step("as read back through fast2", got[0], got == ref)
+        got = readback()
+        bad = [(i, ref[i], got[i]) for i in range(len(ref)) if ref[i] != got[i]]
+        step("as read back through fast2", bad or got[0], not bad)
         ls = v.run("mod ls")
         m = re.search(r"fast2\S*[^\n]*?page (\d+)", ls)
         if m:
