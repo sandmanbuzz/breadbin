@@ -141,3 +141,16 @@ class ZerosDry(unittest.TestCase):
                 except TimeoutError as e:
                     print(f"\n{c!r}: TIMEOUT {str(e)[-400:]!r}", file=sys.stderr)
                     break
+
+
+
+@unittest.skipUnless(os.environ.get("BREADBIN_FAST_BENCH") == "5", "BREADBIN_FAST_BENCH=5: sum")
+class SumCheck(unittest.TestCase):
+    def test_sum(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from fast2_hw import bsd_sum
+        want = bsd_sum(open(os.path.join(ROOT, "build", "root", "bin", "as"), "rb").read())
+        with Vice(IMAGE) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("sum /bin/as", timeout=300), str(want))
+            self.assertEqual(v.run("echo hi | sum"), str(bsd_sum(b"hi\n")))

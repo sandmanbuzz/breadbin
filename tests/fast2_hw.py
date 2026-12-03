@@ -25,6 +25,14 @@ from vprof import load_labels  # noqa: E402
 IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
 
 
+def bsd_sum(b):
+    """The BSD 16-bit checksum that src/bin/sum.s prints."""
+    s = 0
+    for c in b:
+        s = ((s >> 1) | (s & 1) << 15) + c & 0xFFFF
+    return s
+
+
 def main(argv=None, target=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bus", type=int, default=int(os.environ.get("BREADBIN_D81_BUS", "10")))
@@ -121,11 +129,13 @@ def main(argv=None, target=None):
             v.run("rm /mnt/as")
             r = v.run("cp /bin/as /mnt/as", timeout=1800)
             step("cp /bin/as /mnt/as", r, r == "")
-        def readback():  # wc plus ten 3-line windows of the hexdump (471 lines), each a full read of /mnt/as
-            return [qrun("wc /mnt/as")] + [
-                qrun(f"hexdump /mnt/as | head -n {n} | tail -n 3", timeout=300) for n in range(48, 520, 48)]
+        def readback():  # wc and the BSD sum of /mnt/as (src/bin/sum.s): each a full read
+            return [qrun("wc /mnt/as"), qrun("sum /mnt/as")]
 
+        truth = ["102 2065 7527 /mnt/as", str(bsd_sum(open(os.path.join(ROOT, "build", "root", "bin", "as"), "rb").read()))]
         ref = readback()
+        ref[0] = " ".join(ref[0].split())
+        step("as read back by the std path", ref, ref == truth)
         step("ls", v.run("ls -l /mnt"), True)
 
         def bench(tag):
@@ -160,7 +170,8 @@ def main(argv=None, target=None):
             bench("fast2")
             ctr_bench = ctr()
             got = readback()
-            bad = [(i, ref[i], got[i]) for i in range(len(ref)) if ref[i] != got[i]]
+            got[0] = " ".join(got[0].split())
+            bad = [(i, truth[i], got[i]) for i in range(len(truth)) if truth[i] != got[i]]
             step("as read back through fast2", bad or got[0], not bad)
             out["fast2_ctr_bench"] = ctr_bench
             out["fast2_ctr_end"] = ctr()
