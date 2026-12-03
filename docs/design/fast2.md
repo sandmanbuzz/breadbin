@@ -474,6 +474,11 @@ Once v2 is a module, run three configurations end to end, same workloads, VICE a
 - **Prefer v2 over `JIFFY=1` where JiffyDOS is everywhere?** The owner's prior: only if one accelerated path is worth a marginal gap, because it simplifies.
 - **`fast` as a default module, enabled, with opt-out to reach a slow path?** A product decision. It probably costs pool unless the kernel is overhauled to integrate it. Bring numbers, caveats and risks, and a recommendation.
 
+**An outside yardstick (owner, 2026-12-02).** Obliterator918's "Benchmarking Transwarp" (https://www.obliterator918.com/benchmarking-transwarp-the-insanely-fast-1541-loader/) times a 177-block file with CBM Disk Transfer Benchmark 1.1, the KERNAL `LOAD` call included. Rows in bytes a second: stock 1541 403, 1581 507; 1541-II with JiffyDOS 3,746; Action Replay 5 5,352; **1581 with JiffyDOS 6,515**; SD2IEC with JiffyDOS 9,175; DolphinDOS (parallel, U64) 9,366; **Transwarp 0.84 on a stock 1541 16,056** (its own disk format, written by `cc1541 -W`; no save). Screen state and clock are not stated.
+
+- *Calibration.* Our JiffyDOS `LOAD` on the FNX-1591 (79 blocks, open and search included) is 5,935 to 6,546 B/s, against the article's 6,515 for a 1581 with JiffyDOS: the rig agrees with the outside figure.
+- *Where the lab stands* (254 data bytes a block, the session's sector rate, screen on, no file overhead): srv81 on the 1581 12,451 B/s, about 1.9 times JiffyDOS there; srv5 on the 1541 8,141 (track 19, 3 revolutions), 7,320 (track 25), about 6,050 (tracks 1 to 17 at 4 revolutions); v1 2,248. On the 1541 that is twice the 1541-II with JiffyDOS and about half Transwarp, which reads a denser format of its own. The head-to-head states its file rate the same way (bytes a second, file opened and read through the module), so it lands in this table.
+
 ## What has to be built, in order
 
 0. **Bootstrap** (lab; done under VICE, path step 4). Every lab piece is poked and started by the debugger. Under a live DOS its stack is in page 1 (`$0100` up from the DOS's stack pointer) and its buffer pointers in zero page, so `gen.s`, `gen_rd.s` and the jobs cannot be written there by `M-W`. A short loader in a DOS buffer (`M-W`, `M-E`) takes the drive (`SEI`, its own stack pointer), then receives the rest on the fast protocol. Hater finding on `gen_rd` (2026-11-26).
