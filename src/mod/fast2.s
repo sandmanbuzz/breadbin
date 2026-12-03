@@ -73,6 +73,7 @@ trl:    .res 1              ; ck
 iob:    .res 1
 busy:   .res 1
 nh:     .res 1
+ph:     .res 1              ; the raster line (mod 8) a window starts in
 t:      .res 1
 dl:     .res 1              ; rx's page (any address: sta abs,y takes 5 cycles across a page too)
 dh:     .res 1
@@ -89,97 +90,104 @@ b_i:    .res 1              ; blocks of this batch received
 store:  .res NS * 256
 
 .segment "CODE"
-; rx: 129 handshakes into the page at bp (the last one's ck to trl, hk to prev). Carry set if the
-; drive stopped answering. Y starts at $FF: the first store (nothing yet) lands on d255's slot.
+; rx: a block in 33 windows of 8 bytes, one window in the 8 raster lines from a bad line to the next:
+; the drive's 6 bytes before ck, then ck, hk (to trl, prev; stored at the page's end first), then
+; d0 .. d255 into the page at dl/dh. Carry set if the drive stopped answering.
 rx:     lda PORT
         and #$07
-        tax                 ; gox: every line released
+        tax                 ; go: every line released
         sta t
         lsr
         lsr
         eor t
-        sta iob
+        sta t               ; iob: the port's own bits as the four reads leave them
         txa
         ora #A_DAT
         sta busy
-        stx gx+1
+        lda $d011           ; the line after a bad line
+        sec
+        adc #0
+        and #7
+        sta ph
+        ldy #7 * WS
+@p:     lda t
+        sta @wb + WI,y
         lda dl
-        sta sa+1
-        sta sb+1
+        sta @wb + WD,y
         lda dh
-        sta sa+2
-        sta sb+2
-        lda #129
+        sta @wb + WD + 1,y
+        tya
+        sec
+        sbc #WS
+        tay
+        bcs @p
+        lda dl
+        sta @k1+1
+        sta @k2+1
+        lda dh
+        sta @k1+2
+        sta @k2+2
+        lda #33
         sta nh
-        ldy #$ff
-hs:     lda #0
+        ldy #$f7
+@w:     lda #0
         sta t
-gx:     ldx #0
-w1:     bit PORT            ; ready: the drive lets CLK go
-        bvs safe
+@r:     bit PORT            ; ready: the drive lets CLK go
+        bvs @s
         dec t
-        bne w1
+        bne @r
         sec                 ; about 4 ms
         rts
-safe:   sec                 ; the next bad line at least 3 lines on: none in the 108 cycles
-        lda $d011
-        sbc $d012
+@s:     lda $d012           ; no bad line for 7 lines and 12 cycles from this one's start
         and #7
-        cmp #3
-        bcc safe
-        stx PORT            ; go                    0
-        lda prev            ;                       4
-sa:     sta $ff00,y         ;                       9
+        cmp ph
+        bne @s
+        stx PORT            ; go                            0
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit $02
+@wb:
+.repeat 8
+        lda PORT            ; b1, b3                        17, then 42 a byte
+        lsr
+        lsr
         iny
-        nop                 ;                       13
-        lda PORT            ; b0, b1                17
+        eor PORT            ; b5, b7                        +10
+        lsr
+        lsr
+        bit $02
+        eor PORT            ; b4, b6                        +21
         lsr
         lsr
         nop
-        eor PORT            ; b2, b3                27
-        lsr
-        lsr
-        bit $02
-        eor PORT            ; b4, b5                38
-        lsr
-        lsr
-        nop
-        eor PORT            ; b6, b7                48
-        tax
-        bit $02
-        nop
-        lda PORT            ; the second byte       59
-        lsr
-        lsr
-        bit $02
-        eor PORT            ;                       70
-        lsr
-        lsr
-        bit $02
-        eor PORT            ;                       81
-        lsr
-        lsr
-        bit $02
-        eor PORT            ;                       92
-        eor iob
-        sta prev
+        eor PORT            ; b0, b2                        +31
+        eor #0              ; iob
+        sta $ff00,y
+.endrepeat
+.assert * = @wb + 8 * WS, error, "fast2: rx's byte code is not WS bytes"
         lda busy
-        sta PORT            ; busy                  108
-        txa
-        eor iob
-sb:     sta $ff00,y
-        iny
+        sta PORT            ; busy
         dec nh
         beq @d
-        cpy #$ff
-        bne @h
-        lda #<trl           ; the last handshake: ck to trl (Y wraps to 0)
-        sta sb+1
-        lda #>trl
-        sta sb+2
-@h:     jmp hs
+        lda nh
+        cmp #32
+        beq @k1
+        jmp @w
+@k1:    lda $ffff,y         ; the first window: hk, ck
+        sta prev
+        dey
+@k2:    lda $ffff,y
+        sta trl
+        iny
+        jmp @w              ; (Y $FF)
 @d:     clc
         rts
+WS      = 27                ; a byte's code, and in it eor #'s operand and sta's
+WI      = 23
+WD      = 25
 
 init:   lda mod_busy
         beq @no
@@ -195,7 +203,24 @@ init:   lda mod_busy
         lda bwrite_io+2
         cmp #>iec_write
         bne @no
-        php
+        ldy #12             ; NTSC (no raster line 264 or later in about 2.5 frames): the drive's
+@v:     bit $d011           ; timing 3 cycles a byte shorter
+        bpl @v1
+        lda $d012
+        cmp #8
+        bcs @pal
+@v1:    dex
+        bne @v
+        dey
+        bne @v
+        ldx #3
+@v2:    lda ntp,x
+        sta blob + d_pad - DRVC,x
+        dex
+        bpl @v2
+        inc blob + d_lb + 1 - DRVC
+        inc blob + d_lb + 1 - DRVC
+@pal:   php
         sei
         lda #<f2_read
         sta bread_io+1
@@ -731,6 +756,8 @@ acc_r:  rts
 
 .segment "DATA"
 rname:  .byte "#0"
+ntp:    bit $00             ; the drive's pad on NTSC: 5 cycles in place of 8
+        cmp #0
 
 ; the drive program (1581, 2 MHz). M-E DGO trk sct: the command's bytes 5 and 6 at $0205-$0206.
 .segment "RODATA"
@@ -760,8 +787,11 @@ d_w1:   lda PB
         bne d_w1
         dey
         bne d_w1
-        beq d_x
-d_go:   lda $0207
+        jmp d_x
+d_go:   and #$20            ; PB's bit 6 (an input, or the 0 we write): go is it alone
+        asl
+        sta d_gv
+        lda $0207
         sta d_n
         lda $0205           ; the job's track and sector (the ROM leaves them; ck would tell)
         sta JOBT
@@ -778,98 +808,93 @@ d_s:    adc BLK,y
         iny
         bne d_s
         adc #0
-        sta d_ck
+        sta CKH             ; ck, hk: the first window's last two bytes
+        lda JOBST
+        sta CKH+1
         lda PB              ; the host let DATA go: it gave up, home
         lsr
-        bcc d_x
-d_pr:   ldx BLK,y
+        bcs :+
+        jmp d_x
+:
+        lda #>CKH
+        sta d_s0+2
+        sta d_sr+2
+        lda #33
+        sta d_w
+        ldy #<CKH - 6
+d_wn:   ldx #0              ; busy: the host holds DATA (about 1.4 ms, then home)
+d_wb:   lda PB
+        lsr
+        bcs d_wr
+        dex
+        bne d_wb
+        beq d_x
+d_wr:   tya
+        adc #7              ; (carry set)
+        sta d_cy+1
+d_s0:   ldx BLK,y
         lda TB,x
-        sta d_a
-        ldx BLK+1,y
-        lda TB,x
-        sta d_b
+        ldx #0
+        stx PB              ; ready: CLK released
+        ldx d_gv
+d_g:    cpx PB              ; go: DATA released          0
+        bne d_g
         ldx #$0a            ; SAX: port bits 1 (DATA) and 3 (CLK)
-        jsr d_sp
-        iny
-        iny
-        bne d_pr
-        ldx d_ck
-        lda TB,x
+d_pad:  nop                 ; NTSC: bit $00, cmp #0
+        nop
+        nop
+        nop
+d_pp:   bit $00             ; PAL only, but on entry
+d_s1:   sax PB              ; b1, b3                    19 (NTSC 16), then 85 (82) a byte
         sta d_a
-        ldx JOBST           ; hk: the job's status
-        lda TB,x
-        sta d_b
-        ldx #$0a
-        jsr d_sp
-        lda JOBST           ; a job that failed ends the batch
-        bne d_x
-        inc JOBS
-        dec d_n
-        bne d_job
-d_x:    lda d_pb
-        sta PB
-        plp
-        rts
-; d_sp: the pair d_a, d_b. Cycles after the read that saw go.
-d_sp:   lda #0
-        sta PB              ; ready: CLK released
-d_p:    lda PB              ;                       0
-        lsr
-        bcs d_p             ;                       4
-        lda d_a             ;                       8
-        sax PB              ; b1, b3                12
+        iny
         lsr
         lsr
         lsr
         lsr
-        jsr d_rts
-        nop
-        sax PB              ; b5, b7                38
+        bit $00
+        sax PB              ; b5, b7                    +21
         asl
-        jsr d_rts
+        pha
+        pla
+        pha
+        pla
         nop
-        nop
-        sax PB              ; b4, b6                60
+        sax PB              ; b4, b6                    +43
         lda d_a
         asl
         pha
         pla
-        nop
-        sax PB              ; b0, b2                79
-        lda d_b
-        jsr d_rts
-        nop
-        sax PB              ;                       101
-        lsr
-        lsr
-        lsr
-        lsr
-        pha
-        pla
-        nop
-        sax PB              ;                       122
-        asl
-        jsr d_rts
-        nop
-        nop
-        sax PB              ;                       144
-        lda d_b
-        asl
-        jsr d_rts
-        sax PB              ;                       166
+        bit $00
+        sax PB              ; b0, b2                    +63
+d_sr:   ldx BLK,y           ; the next byte
+        lda TB,x
+        ldx #$0a
+d_cy:   cpy #0
+d_lb:   bne d_pp            ; NTSC: d_s1
         lda #$08
-        jsr d_rts
-        nop
-        pha
-        pla
-        nop
-        sta PB              ; busy: CLK held        195
-d_rts:  rts
+        sta PB              ; busy: CLK held            +83
+        lda #>BLK
+        sta d_s0+2
+        sta d_sr+2
+        dec d_w
+        bne d_wn
+        lda JOBST           ; a job that failed ends the batch
+        bne d_x
+        inc JOBS
+        dec d_n
+        beq d_x
+        jmp d_job
+d_x:    lda d_pb
+        sta PB
+        plp
+        rts
 d_pb:   .byte 0
 d_a:    .byte 0
-d_b:    .byte 0
-d_ck:   .byte 0
+d_gv:   .byte 0
+d_w:    .byte 0
 d_n:    .byte 0
+.assert >d_pp = >d_lb, error, "fast2: the drive's byte loop branch crosses a page"
 ; DMK (at install): TB[x] is what the host's four reads turn into x: b3 = !x0, b1 = !x1, b7 = !x2,
 ; b5 = !x3, b6 = !x4, b4 = !x5, b2 = !x6, b0 = !x7
 DMK:    ldy #0
@@ -887,7 +912,9 @@ d_m3:   dex
         rts
 d_mt:   .byte $01, $04, $10, $40, $20, $80, $02, $08
 d_end:
+CKH     = DRVC + $fe        ; ck, hk (DMK's bytes once it has run)
 .reloc
 BLOBLEN = d_end - DRVC
 .assert DMK <= BLK, error, "fast2: the drive program outgrew its buffer"
+.assert DMK <= CKH - 6, error, "fast2: the drive program runs into its first window"
 .assert BLOBLEN <= 512, error, "fast2: the table builder outgrew the job's buffer"
