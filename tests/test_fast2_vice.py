@@ -1,4 +1,4 @@
-"""fast2 (src/mod/fast2.s) on an emulated 1581 (drive 9): one block per M-E, Krill's wire (no test_ prefix: not in the shards).
+"""fast2 (src/mod/fast2.s) on an emulated 1581 (drive 9): one block per M-E, the CLK/DATA window (no test_ prefix: not in the shards).
 
     tools/ci/run.sh test-only T="tests.test_fast2_vice"
 
@@ -51,16 +51,19 @@ class Fast2D81(unittest.TestCase):
             self.assertEqual(v.run("mod load /lib/km/d81"), "")
             self.assertEqual(v.run("mount 9 /mnt"), "")
             ref = v.run("wc /mnt/as", timeout=900).split()[:1]
-            if True:
-                print("\n" + v._cmd("m 9:0060 9:006f", wait=0.5), file=sys.stderr)
-                v._cmd("x")
             if BENCH:
                 t0 = cycles(v)
                 v.run("wc /mnt/as", timeout=900)
                 print(f"\nwithout fast2: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
             self.assertEqual(v.run("mod load /lib/km/fast2"), "")
             t0 = cycles(v) if BENCH else 0
-            got_wc = v.run("wc /mnt/as", timeout=900).split()[:1]
+            try:
+                got_wc = v.run("wc /mnt/as", timeout=150).split()[:1]
+            except Exception:
+                print("\nHANG c64:", v._cmd("r", wait=0.5), file=sys.stderr)
+                print("drive9:", v._cmd("r 9:", wait=0.5), v._cmd("m 9:0500 9:0623", wait=0.5), v._cmd("m 9:0000 9:002f", wait=0.5), file=sys.stderr)
+                print("mods:", v._cmd("m 0400 0427", wait=0.5), file=sys.stderr)
+                raise
             if BENCH:
                 print(f"with fast2: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
             self.assertEqual(v.run("cp /mnt/as /mnt/b", timeout=900), "")
@@ -72,11 +75,7 @@ class Fast2D81(unittest.TestCase):
             ng = v.mem(base + lbl["f2_ng"], base + lbl["f2_ng"] + 1)
             nf = v.mem(base + lbl["f2_nf"], base + lbl["f2_nf"] + 1)
             ng, nf = ng[0] | ng[1] << 8, nf[0] | nf[1] << 8
-            print(f"\nfast2: dbg {v.mem(base + lbl['dbg'], base + lbl['dbg'])[0]} state {list(st)}, blocks carried {ng}, fallen back {nf}", file=sys.stderr)
-            if "dbgr" in lbl:
-                r = v.mem(base + lbl["dbgr"], base + lbl["dbgr"] + 255)
-                print("ring (trk sct secw hk):", " ".join("%d/%d:%d:%x" % tuple(r[i:i + 4]) for i in range(0, 256, 4)),
-                      file=sys.stderr)
+            print(f"\nfast2: state {list(st)}, blocks carried {ng}, fallen back {nf}", file=sys.stderr)
             self.assertEqual(v.run("umount /mnt"), "")
             self.assertEqual(v.run("mod unload " + m.group(1)), "")
             self.assertNotIn("fast2", v.run("mod ls"))
