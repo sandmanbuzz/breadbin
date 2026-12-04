@@ -41,6 +41,9 @@ DB      = 2                 ; the drive program's buffer
 DT      = 1                 ; its send table
 DD      = 3                 ; the job's buffer (DMK, run once at install, spills into it)
 DRVC    = $0300 + DB * 256
+DW      = 4                 ; the write program's buffer
+DWB     = $0300 + DW * 256
+A_CLK   = $10
 NS      = 7                 ; read-ahead pages: a batch is up to NS + 1 blocks of one side of a track
 .assert (NS + 1) & NS = 0, error, "fast2: NS + 1 must be a power of two (one's batch split)"
 FFC     = 4                 ; failures in a row before a drive is left alone (state counts them + 1)
@@ -88,6 +91,8 @@ l_hi:   .res 1
 run:    .res 1              ; the last batch's size (it doubles while the reads stay sequential)
 b_n:    .res 1              ; this batch's size (run, kept to the side)
 b_i:    .res 1              ; blocks of this batch received
+wk:     .res 1              ; a write's check byte
+wb:     .res 1
 pf:     .res 1              ; this batch ends a side and the reads are sequential: the next side read ahead
 store:  .res NS * 256
 
@@ -280,7 +285,7 @@ unres:  sta mrb
         jsr iec_ch_close
         ldx f2_n
         inx
-        cpx #7
+        cpx #8
         bne @l
         rts
 
@@ -308,30 +313,34 @@ f2_read:
         iny
         bne @c
         jsr last
-        jmp @hit
+        jmp f2_hit
 @rd:    jsr ready
         bcs @std
         jsr one
-        bcc @ok
-        inc f2_nf
+        bcc f2_ok
+        jsr nofast
+@std:   jmp iec_read
+f2_ok:  ldx f2_i
+        lda #1
+        sta state,x
+f2_hit: inc f2_ng
+        bne :+
+        inc f2_ng+1
+:       clc
+        rts
+
+; nofast: a block did not go the fast way: counted, and FFC in a row leaves the drive alone
+nofast: inc f2_nf
         bne :+
         inc f2_nf+1
 :       ldx f2_i
         inc state,x
         lda state,x
         cmp #FFC
-        bcc @std
+        bcc :+
         lda #$80
         sta state,x
-@std:   jmp iec_read
-@ok:    ldx f2_i
-        lda #1
-        sta state,x
-@hit:   inc f2_ng
-        bne :+
-        inc f2_ng+1
-:       clc
-        rts
+:       rts
 
 ; inr: carry clear, X = the page, if block rq_dev rq_lo/hi is in the store
 inr:    lda rq_dev
@@ -367,7 +376,12 @@ f2_wr:  jsr inr
         bcs :+
         lda #0
         sta s_n
-:       jmp iec_write
+:       jsr ready
+        bcs @std
+        jsr wone
+        bcc f2_ok
+        jsr nofast
+@std:   jmp iec_write
 
 ; ready: carry clear if this block may go the fast way: a mounted c64fs drive that took the program,
 ; no sprite on
@@ -420,20 +434,49 @@ install:
         lda #'0' + DD
         ldx #6
         jsr reserve
+        bcs @cl
+        lda #'0' + DW
+        ldx #7
+        jsr reserve
         bcc @up
 @cl:    lda cur_drv
         jsr unres
         jmp @out
-@up:    lda #<blob
-        sta p4
-        lda #>blob
-        sta p4+1
-        lda #<DRVC
-        sta up
-        lda #>DRVC
-        sta up+1
-        lda #(BLOBLEN + CHUNK - 1) / CHUNK
+@up:    lda #(BLOBLEN + CHUNK - 1) / CHUNK
         sta f2_n
+        lda #<blob
+        ldx #>blob
+        ldy #>DRVC
+        jsr upl
+        bcs @cl
+        lda #(WLEN + CHUNK - 1) / CHUNK
+        sta f2_n
+        lda #<blob2
+        ldx #>blob2
+        ldy #>DWB
+        jsr upl
+        bcs @cl
+        lda #<DMK
+        ldx #>DMK
+        jsr me
+        bcs @cl
+        jsr cmd_status
+        bcs @cl
+        ldx f2_i
+        lda #1
+        sta state,x
+@out:   lda sv_p4
+        sta p4
+        lda sv_p4+1
+        sta p4+1
+        rts
+
+; upl: the program at A/X goes to the drive's page Y, f2_n chunks of CHUNK bytes. Carry set if it stopped answering.
+upl:    sta p4
+        stx p4+1
+        sty up+1
+        lda #0
+        sta up
 @ch:    lda #'W'
         jsr mhead
         lda up
@@ -450,7 +493,7 @@ install:
         lda #CHUNK+6
         sta cmdlen
         jsr cmd_send
-        bcs @cl
+        bcs @r
         lda p4
         adc #CHUNK          ; (carry clear)
         sta p4
@@ -464,20 +507,8 @@ install:
         inc up+1
 :       dec f2_n
         bne @ch
-        lda #<DMK
-        ldx #>DMK
-        jsr me
-        bcs @cl
-        jsr cmd_status
-        bcs @cl
-        ldx f2_i
-        lda #1
-        sta state,x
-@out:   lda sv_p4
-        sta p4
-        lda sv_p4+1
-        sta p4+1
-        rts
+        clc
+@r:     rts
 
 ; me: M-E at X:A (hi:lo), the command's bytes 5 and 6 trk and sct
 me:     sta cmdbuf+3
@@ -571,11 +602,7 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         lda #0
         sta s_n
         sta b_i
-        lda ts_rd_io+1      ; the geometry: whatever the kernel's read would use
-        sta tj+1
-        lda ts_rd_io+2
-        sta tj+2
-        jsr tj
+        jsr geo
         lda l_lo            ; sequential: this block follows the last one asked for
         clc
         adc #1
@@ -769,7 +796,133 @@ ahead:  lda rq_lo
         pla
         sta rq_lo
         rts
-tj:     jmp $ffff           ; the geometry (one patches it)
+tj:     jmp $ffff           ; the geometry (geo patches it)
+geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read would use
+        sta tj+1
+        lda ts_rd_io+2
+        sta tj+2
+        jmp tj
+; wone: the block at (bp) to the drive (the write program in buffer DW; blk in rq_*). Each bit is one edge: the
+; host toggles CLK for a 1 and DATA for a 0 (36 cycles apart), the drive reads the lines' states and sees which
+; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive writes the sector
+; (the ROM's WRITE job), holds CLK while it does, then lets CLK go with DATA held if it failed. Carry set if it did
+; not go: the drive is let to time out and be home, and the kernel's path writes the block.
+wone:   jsr geo
+        lda trk
+        eor sct
+        sta wk
+        ldy #0
+@k:     lda (bp),y
+        eor wk
+        asl
+        adc #0
+        sta wk
+        iny
+        bne @k
+        lda #<DWR
+        ldx #>DWR
+        jsr me
+        bcc :+
+        jmp @no
+:
+        php
+        sei
+        lda #0
+        jsr io_set
+        ldx #65             ; running: the drive holds CLK
+        jsr tlim
+@w1:    bit PORT
+        bvc @run
+        jsr tick
+        bne @w1
+        jmp @fail
+@run:   lda #A_DAT          ; seen
+        jsr io_set
+        lda #0
+        sta t
+@r:     bit PORT            ; ready: the drive lets CLK go
+        bvs @s
+        dec t
+        bne @r
+        beq @fail
+@s:     lda PORT
+        and #$07
+        ora #A_DAT
+        sta t               ; the lines' state as the drive saw it
+        ldy #0
+@by:    lda (bp),y
+        jsr @sb
+        iny
+        bne @by
+        lda wk
+        jsr @sb
+        ldx #30             ; the drive has the last edge
+:       dex
+        bne :-
+        lda #0
+        jsr io_set
+        ldx #2              ; busy: the drive holds CLK
+        jsr tlim
+@b1:    bit PORT
+        bvc @bz
+        jsr tick
+        bne @b1
+        beq @fail
+@bz:    cli                 ; the job
+        ldx #0
+        jsr tlim
+        lda #15
+        sta tmo+2
+@j:     bit PORT
+        bvs @dn
+        jsr tick
+        bne @j
+        beq @fail
+@dn:    sei
+        lda PORT            ; DATA held: the job failed
+        pha
+        lda #A_CLK          ; ack: the drive goes home
+        jsr io_set
+        ldx #40
+:       dex
+        bne :-
+        lda #0
+        jsr io_set
+        pla
+        tax
+        plp
+        txa
+        asl                 ; DATA (bit 7) to carry: set when released, good
+        bcs :+
+        sec
+        rts
+:       clc
+        rts
+@fail:  lda #0
+        jsr io_set
+        plp
+        ldx #180            ; the drive's longest wait is about 0.9 s
+        jsr tlim
+:       jsr tick
+        bne :-
+@no:    sec
+        rts
+@sb:    sta wb
+        ldx #8
+@bt:    asl wb
+        lda #A_DAT
+        bcc :+
+        lda #A_CLK
+:       eor t
+        sta t
+        sta PORT
+        .repeat 5
+        nop
+        .endrepeat
+        dex
+        bne @bt
+        rts
+
 ; rng: the block's jiffies to the job's end (since the batch began), track and sector into the ring, then acc with X = 0 for a batch's first
 rng:
         lda $a2
@@ -959,6 +1112,112 @@ d_end:
 CKH     = DRVC + $fe        ; ck, hk (DMK's bytes once it has run)
 .reloc
 BLOBLEN = d_end - DRVC
+blob2:
+.org DWB
+; DWR: M-E DWR trk sct. Held CLK, DATA seen, CLK let go (ready): then 257 bytes of 8 edges each (see wone), the
+; job, CLK held while it runs, then the status (CLK let go, DATA held if it failed) until the host holds CLK.
+DWR:    php
+        sei
+        cld
+        lda PB
+        sta w_pb
+        lda #$08
+        sta PB              ; running: CLK held
+        ldx #0              ; about 0.4 s
+        ldy #0
+w_w1:   lda PB
+        lsr                 ; DATA (b0) -> C: the host's seen
+        bcs w_go
+        dex
+        bne w_w1
+        dey
+        bne w_w1
+        jmp w_x
+w_go:   lda PB
+        and #1
+        sta w_l             ; the line states the host starts from: DATA held (b0), CLK let go (b2)
+        lda $0205
+        eor $0206
+        sta w_k
+        lda #0
+        sta PB              ; ready
+        tay
+w_lp:   jsr w_rb
+        sta BLK,y
+        eor w_k
+        asl
+        adc #0
+        sta w_k
+        iny
+        bne w_lp
+        jsr w_rb
+        ldx #$08
+        stx PB              ; busy
+        cmp w_k
+        bne w_bad
+        lda $0205
+        sta JOBT
+        lda $0206
+        sta JOBS
+        lda #$90            ; WRITE
+        ldx #DD
+        jsr STROBE
+        lda JOBST
+        .byte $2c           ; (bit)
+w_bad:  lda #1
+        beq :+
+        lda #$02            ; failed: DATA held
+:       sta PB              ; status: CLK let go
+        ldx #0
+        ldy #0
+w_ak:   lda PB
+        and #$04            ; the host holds CLK: ack
+        bne w_x
+        dex
+        bne w_ak
+        dey
+        bne w_ak
+w_x:    lda w_pb
+        sta PB
+        plp
+        rts
+; w_rb: a byte of 8 edges into A. The poll gives up after about 0.9 s without an edge
+w_rb:   lda #8
+        sta w_c
+        lda #200
+        sta w_t
+w_e0:   ldx #0
+w_e:    lda PB
+        and #5
+        cmp w_l
+        bne w_ed
+        dex
+        bne w_e
+        dec w_t
+        bne w_e0
+        pla
+        pla
+        jmp w_x
+w_ed:   tax                 ; X: the new states
+        eor w_l             ; 1: DATA toggled, 4: CLK
+        stx w_l
+        cmp #4              ; C: CLK toggled
+        rol w_a
+        dec w_c
+        bne w_e0
+        lda w_a
+        rts
+w_pb:   .byte 0
+w_l:    .byte 0
+w_k:    .byte 0
+w_c:    .byte 0
+w_t:    .byte 0
+w_a:    .byte 0
+w_end:
+.reloc
+WLEN = w_end - DWB
+.assert w_end <= DWB + 256, error, "fast2: the write program outgrew its buffer"
+
 .assert DMK <= BLK, error, "fast2: the drive program outgrew its buffer"
 .assert DMK <= CKH - 6, error, "fast2: the drive program runs into its first window"
 .assert BLOBLEN <= 512, error, "fast2: the table builder outgrew the job's buffer"
