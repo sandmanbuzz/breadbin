@@ -100,6 +100,7 @@ def main(argv=None, target=None):
     ap.add_argument("--sparse", type=float, default=15.0, help="s between screen reads around fast2 (0: poll as v.run)")
     ap.add_argument("--stream", action="store_true", help="IEC lines from the debug stream around the cp of /s x3")
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
+    ap.add_argument("--wr", action="store_true", help="time a rewrite of /z and a copy of /as, std then fast2 (writes); the copy is read back")
     ap.add_argument("--hist", action="store_true", help="with --stream: cycles by label in fast2's read of /z (the bus, every cycle)")
     a = ap.parse_args(argv)
     NZ = a.blocks
@@ -268,6 +269,20 @@ def main(argv=None, target=None):
             if a.stream:
                 W[0] = Watch(v.u, watch=(0xD020,), ring=600000).start()
             bench("std")
+            def wbench(tag):
+                v.run("rm /mnt/z")
+                c0 = ctr() if tag == "fast2" else None
+                out[f"{tag}_rewrite_z_s"] = timed(f"zeros {NZ} >/mnt/z", a.wquiet, f"{tag} rewrite z")
+                v.run("rm /mnt/as2")
+                if c0:
+                    out["fast2_ctr_rewrite"] = [c0, ctr()]
+                out[f"{tag}_cp_as_s"] = timed("cp /bin/as /mnt/as2", label=f"{tag} cp as")
+                r = qrun("sum /mnt/as2")
+                step(f"{tag} as2 read back", [r, truth[1]], r == truth[1])
+                v.run("rm /mnt/as2")
+                out[f"{tag}_ls"] = v.run("ls -l /mnt")
+            if a.wr:
+                wbench("std")
             r = v.run("mod load /lib/km/fast2")
             step("mod load fast2", r, r == "")
             ls = qrun("mod ls")
@@ -291,6 +306,8 @@ def main(argv=None, target=None):
                 return [[x[r + j], x[r + 16 + j], x[r + 32 + j]] for j in [(i + k) % 16 for k in range(16)]]
             bench("fast2")
             ctr_bench = ctr()
+            if a.wr:
+                wbench("fast2")
             got = readback()
             got[0] = " ".join(got[0].split())
             bad = [(i, truth[i], got[i]) for i in range(len(truth)) if truth[i] != got[i]]

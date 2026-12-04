@@ -807,7 +807,14 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
 ; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive writes the sector
 ; (the ROM's WRITE job), holds CLK while it does, then lets CLK go with DATA held if it failed. Carry set if it did
 ; not go: the drive is let to time out and be home, and the kernel's path writes the block.
-wone:   jsr geo
+wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
+        sta f2_t0
+        jsr geo
+        lda sct             ; the M-E's byte 8: the block's page in the drive's cache
+        cmp #20
+        bcc :+
+        sbc #20
+:       sta cmdbuf+8
         lda trk
         eor sct
         sta wk
@@ -838,13 +845,13 @@ wone:   jsr geo
         jmp @fail
 @run:   lda #A_DAT          ; seen
         jsr io_set
-        lda #0
-        sta t
-@r:     bit PORT            ; ready: the drive lets CLK go
+        ldx #180            ; the drive reads the block's side into its cache: ready, it lets CLK go
+        jsr tlim
+@r:     bit PORT
         bvs @s
-        dec t
+        jsr tick
         bne @r
-        beq @fail
+        jmp @fail
 @s:     lda PORT
         and #$07
         ora #A_DAT
@@ -868,7 +875,9 @@ wone:   jsr geo
         jsr tick
         bne @b1
         beq @fail
-@bz:    cli                 ; the job
+@bz:    ldx #2
+        jsr acc
+        cli                 ; the job
         ldx #0
         jsr tlim
         lda #15
@@ -878,7 +887,9 @@ wone:   jsr geo
         jsr tick
         bne @j
         beq @fail
-@dn:    sei
+@dn:    ldx #0
+        jsr acc
+        sei
         lda PORT            ; DATA held: the job failed
         pha
         lda #A_CLK          ; ack: the drive goes home
@@ -968,6 +979,7 @@ JOBST   = $02 + DD          ; buffer DD's job code and status
 JOBT    = $0b + 2 * DD
 JOBS    = $0c + 2 * DD
 STROBE  = $ff54
+DIRTY   = $87               ; b7: the track cache holds writes the disk lacks
 CACHE   = $8c               ; the track cache's page: a side's sector s at CACHE + s mod 20 (srv81.s)
 BLK     = $0300 + DD * 256
 TB      = $0300 + DT * 256
@@ -1139,8 +1151,17 @@ w_go:   lda PB
         lda $0205
         eor $0206
         sta w_k
-        lda #0
-        sta PB              ; ready
+        lda $0205           ; the side into the track cache (a hit costs nothing)
+        sta JOBT
+        lda $0206
+        sta JOBS
+        lda #$80
+        ldx #DD
+        jsr STROBE
+        lda JOBST
+        beq :+
+        jmp w_x             ; the host times out
+:       sta PB              ; ready
         tay
 w_lp:   jsr w_rb
         sta BLK,y
@@ -1155,14 +1176,19 @@ w_lp:   jsr w_rb
         stx PB              ; busy
         cmp w_k
         bne w_bad
-        lda $0205
-        sta JOBT
-        lda $0206
-        sta JOBS
-        lda #$90            ; WRITE
-        ldx #DD
-        jsr STROBE
-        lda JOBST
+        clc                 ; the DOS's own way: the block goes into its page of the cache, dirty; the
+        lda $0208           ; controller writes the track back when the head leaves it
+        adc CACHE
+        sta w_d+2
+        ldy #0
+w_cp:   lda BLK,y
+w_d:    sta $ff00,y
+        iny
+        bne w_cp
+        lda DIRTY
+        ora #$80
+        sta DIRTY
+        lda #0
         .byte $2c           ; (bit)
 w_bad:  lda #1
         beq :+
