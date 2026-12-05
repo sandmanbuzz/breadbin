@@ -169,6 +169,8 @@ def main(argv=None, target=None):
             v._pause(first or a.sparse)
             want, t0 = "$ " + cmd.strip(), time.monotonic()
             while True:
+                if W[0]:    # every REST read halts the CPU (rx misses its window): wait for a quiet bus on the stream
+                    W[0].cold(ms=3000, tmo=max(5, timeout - (time.monotonic() - t0)))
                 ls = v.screen_lines()
                 i = command_end_row(ls, want)
                 if i is not None:
