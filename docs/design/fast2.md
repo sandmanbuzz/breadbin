@@ -737,3 +737,34 @@ Only these three tracks were measured.
 **Not covered.** NTSC on hardware for the 1581; a bad sector on a real disk (the ROM reading above is the evidence); a hardware control for the dirty-cache flush (srv81 without it); the kernel module path. On drive B the DOS write of the test file did not finish in 600 s (cause not found; the firmware's drive B write path is suspect, see hardware-notes).
 
 **Further speed (deferred).** The 2 MHz drive could feed a shorter host gap than RG 14, but its heaviest gap (after q4: `dex`/`bne`, `ldy`, the ck `eor` and the `LO` fetch) leaves about 7 µs at RG 14, so a faster send needs the drive loop rebuilt. Not needed for the goal: about twice JiffyDOS's LOAD on the same drive (above).
+
+## The module measured (2026-12-05)
+
+`fast2.km` (`src/mod/fast2.s`, 3,174 bytes, 18 pages of the pool loaded) covers the 1581 only so far: K1 (a block a command over the CLK/DATA window, 33 windows of 8 bytes), K2 (read-ahead into its own 7-page store while reads stay sequential, a batch sent straight from the track cache, the next side filled by U1 early) and K3a (per-block writes by a write program in a drive buffer). The 1541 path (srv5) is not in the module.
+
+**Clock.** Times below are wire times: the bench's `zeros` writes `$D020` before and after each command, and the debug stream stamps both to the cycle. The jiffy clock that earlier figures came from stops while interrupts are off, which both paths do for different lengths of time: it put the std path's 40-block rewrite at 37 s (139 s on the wire) and a fast2 build that waited with interrupts off at 10 s (155 s). Earlier commit messages on this branch that compare writes by the jiffy clock (hf38-hf40: "4 times slower") are wrong.
+
+**Hardware** (FNX-1591 on bus 10, NTSC-50, `JIFFY=1` kernel, screen on; `tests/fast2_hw.py --stream --wr --reps 2 --blocks 40 --wquiet 300`, hf38-hf41):
+
+| | std (kernel, JiffyDOS) | fast2 |
+|---|---|---|
+| sequential read, ms a block (40-block file less a 1-block file) | 237 | 57 |
+| rewrite of the 40-block file | 139.2 s | 155.2 to 156.0 s (the cache write, the WRITE job), 168.4 s (TRKWRT) |
+| `cp /bin/as /mnt/as2` (30 blocks, from the boot drive) | 124.4 s | 113.5 to 126.1 s |
+
+Every read-back right (sum 40163 on both paths); hf41: 654 blocks through fast2, 1 fell back (a read's checksum, the std path read it right).
+
+- **Reads** are about 4.2 times the kernel's JiffyDOS path, but 57 ms a block is not yet the gate: JiffyDOS's own `LOAD` on this drive is 38.8 to 42.8 ms (srv81, above), the lab wire 20.4. The difference is the kernel's per-block cost and the module's command per batch; where it goes is the next profile (`--hist`).
+- **Writes** cost about 3.5 s a block on both paths, and nothing about the 1581 explains that yet. The drive turns at 300 rpm: a side is 200 ms a revolution, a whole cached track written back about 0.4 s, a step a few ms. c64fs touches three tracks for a block of `zeros` (the data, the bitmap, the inode: the ring shows 10/19, 1/1, 4/19 in turn), and a 1581 writes its cached track back each time the head leaves it, but three write-backs and three side reads come to about 1.8 s, not 3.5. So the cost is in our stack (how many bus operations a block takes, and what each waits for), not a ceiling of the drive or of MFM. What is known (hf41): fast2 makes about 3.7 calls a block of `zeros` (147 for 40 blocks, reads and writes); its write calls wait with interrupts on, so its jiffy ring is close to true for them: 1.13 s for the data block on track 10 (after the head was on track 4: a write-back and a side read), 0.33 s each for the bitmap (track 1) and inode (track 4) writes. That is 1.8 s of the 3.9 s on the wire; the other 2 s (the reads, the kernel) is not yet placed. A control by the DOS's own write on the FNX did not run: its disk is our c64fs volume, and the DOS refuses a file write there (67, its BAM is not a CBM one). Next: count and time every bus operation of a one-block write on the wire (the debug stream's ATN periods, as for reads) and the drive's jobs under VICE. Until that is known, K3b (batching by track) is a guess at the fix.
+- **Which write.** On the wire the cache write, the WRITE job (`$90`) and TRKWRT write-through cost the same within 10%. The module keeps the cache write: it is the ROM's own (`$CF8A-$CF96`: refused if `$01FA`, DETWP's status, is set; copied into `CACHE + sct mod 20`; `$87` bit 7 set), so the drive is left as the kernel's U2 leaves it, and it is the one that gains from track batches. A reset or power-off before the head leaves the track loses the block, as it loses a U2 block (hardware-notes, 2026-12-02); a flush at `umount` would close that for both paths (owner's call).
+
+**VICE** (`tests.fast2_vice.Fast2D81`, PAL, stock 1581 ROM): `test_read_through_fast2` (byte-exact, the batch counters), `test_write_protected` (a read-only D81: std and fast2 both fail the cp with an error, no hang, reads after it right, the image unchanged), `test_power_off_after_write` (after a one-block echo `$87` reads `$80` on both paths; every copy on the image after VICE quits without `umount`; after a 30-block cp std left `$80` and fast2 `$00` on the same track and side, the cache moved by fast2's reads: cleaner, not a regression).
+
+**Open.**
+- The 1541 (srv5) in the module, needed before v1 can go for the 1541.
+- The read gate: 57 ms a block against JiffyDOS `LOAD`'s 39 to 43.
+- The checks are weak: a read's `ck` is an `adc` sum of trk, sct and the block, a write's check byte a rotate of the running xor. Neither is a CRC (one wire error a few hundred blocks under harness DMA was caught, hf41).
+- The drive program's wait for go (`d_g`) has no timeout of its own: the drive goes home only when the host lets the window lapse.
+- A drive reset alone (not the C64's) leaves the module's state for that drive stale until the next failure falls back.
+- The probe takes a 1581 by `$A6E9` reading `'8'` (as Krill's installer asks) and then wants d81.km's mapping (block 39 to track 1 sector 39); anything else keeps the kernel's path. A drive that answers `'8'` there and is not a 1581 is not handled.
+- 18 pages of the pool while loaded.

@@ -5,7 +5,7 @@
 ; the CLK/DATA window and returns to its DOS. The kernel's channels to the drive are never disturbed.
 ; Anything that goes wrong (no answer, a job error, a bad checksum) falls back to the kernel's iec_read
 ; for that block; FFC in a row and the drive is left alone until it is opened again. Writes go by the
-; write program (wone, DWR): through the track cache and onto the disk before the ack, as the kernel's U2.
+; write program (wone, DWR): into the track cache, dirty, as the kernel's U2 (the ROM's own write).
 ;
 ; Hooks (no resident bytes): bread_io (the jsr iec_read in bread) and iclose_io (closing the command
 ; channel frees every buffer in the drive: the program is gone). fini puts them back. The track and
@@ -852,8 +852,8 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
 ; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive reads the side into
 ; its track cache (a READ job), takes the block into buffer DD and, if it checks and the disk is not protected, copies it
 ; into its page of the cache, dirty, as the ROM's own write does ($CF8A): it reaches the disk when the head leaves the
-; track, as the kernel's U2 writes do (fast2.md, "The module measured": a write through, TRKWRT or the WRITE job, cost
-; 3.4 to 3.8 s a block on the FNX against U2's 0.93). It lets CLK go with DATA held if it failed. Carry set if it did not
+; track, as the kernel's U2 writes do (fast2.md, "The module measured": on the wire a write through, TRKWRT or the
+; WRITE job, costs the same; this leaves room for track batches). It lets CLK go with DATA held if it failed. Carry set if it did not
 ; go: the drive is let to time out and be home, and the kernel's path writes the block.
 wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
         sta f2_t0

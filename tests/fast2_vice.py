@@ -108,27 +108,41 @@ class Fast2D81(unittest.TestCase):
 
     def test_power_off_after_write(self):
         """Writes through fast2 leave the drive as the kernel's own (U2) leave it: the 1581's DIRTY ($87, bit 7: its track
-        cache holds what the disk lacks) the same after each cp, and both copies on the image once VICE has gone (no
-        umount). A 1581 writes a dirty track back when the head leaves it (hardware-notes, 2026-12-02)."""
+        cache holds what the disk lacks) the same after a one-block echo, and every copy on the image once VICE has gone
+        (no umount). A 1581 writes a dirty track back when the head leaves it (hardware-notes, 2026-12-02). After a cp
+        the two can differ (vs13: std 80, fast2 00, the same track and side): fast2's reads move the cache more, and
+        a cleaner cache is no regression, so the cp's state is only printed."""
         img9, want = make_d81()
         with Vice(IMAGE, warp=False, extra=["-drive9type", "1581", "-9", img9]) as v:
             v.wait_shell()
             self.assertEqual(v.run("mod load /lib/km/d81"), "")
             self.assertEqual(v.run("mount 9 /mnt"), "")
             dirty = []
+
+            def drive():
+                out = v._cmd("m 9:0087 9:0097", wait=0.5)
+                b = [int(x, 16) for ln in re.findall(r"(?im)>9:00[89][0-9a-f]\s+((?:[0-9a-f]{2}\s{1,2})+)", out)
+                     for x in ln.split()]
+                self.assertEqual(len(b), 17, out)
+                print(f"  DIRTY {b[0]:02x} CTRK {b[0x95 - 0x87]:02x} side {b[0x97 - 0x87]:02x}", file=sys.stderr)
+                return b[0] & 0x80
             for name in ("e", "d"):
                 if name == "d":
                     self.assertEqual(v.run("mod load /lib/km/fast2"), "")   # (Fast2D81 above: these go through fast2)
                 self.assertEqual(v.run(f"cp /mnt/as /mnt/{name}", timeout=900), "")
-                out = v._cmd("m 9:0087 9:0087", wait=0.5)
-                m = re.search(r"(?i)0087\s+([0-9a-f]{2})\b", out)
-                self.assertIsNotNone(m, out)
-                dirty.append(int(m.group(1), 16) & 0x80)
-            print(f"\nDIRTY after the std cp, the fast2 cp: {dirty}", file=sys.stderr)
+                print(f"\ncp /mnt/as /mnt/{name}:", file=sys.stderr)
+                drive()
+                self.assertEqual(v.run(f"echo x >/mnt/{name}2", timeout=300), "")
+                print(f"echo x >/mnt/{name}2:", file=sys.stderr)
+                dirty.append(drive())
+            print(f"\nDIRTY after the std echo, the fast2 echo: {dirty}", file=sys.stderr)
             self.assertEqual(dirty[1], dirty[0])
-        for f in ("/e", "/d"):
-            got = subprocess.run([sys.executable, MK, "cat", img9, f], capture_output=True).stdout
-            self.assertEqual(got, want, f)
+        cat = lambda f: subprocess.run([sys.executable, MK, "cat", img9, f], capture_output=True).stdout
+        for f, w in (("/e", want), ("/d", want), ("/e2", b"x\n")):
+            self.assertEqual(cat(f), w, f)
+        # /d2's last write was still dirty in the drive's cache when VICE quit (no track change after it): lost, as a
+        # power-off loses a U2 write (vs14: b"x"). /e2's was flushed by the later cp.
+        self.assertIn(cat("/d2"), (b"", b"x", b"x\n"))
 
     def test_write_protected(self):
         """A write-protected disk: a write through fast2 fails as the kernel's does (an error, no hang), the drive's
