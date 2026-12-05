@@ -118,9 +118,33 @@ class Fast2D81(unittest.TestCase):
             self.assertEqual(v.run("cp /mnt/as /mnt/e", timeout=900), "")
             self.assertEqual(v.run("mod load /lib/km/fast2"), "")
             self.assertEqual(v.run("cp /mnt/as /mnt/d", timeout=900), "")   # (Fast2D81 above: these go through fast2)
+            dirty = v._cmd("m 9:0087 9:0087", wait=0.5)                    # the 1581's DIRTY ($87, bit 7: track cache unwritten)
+            print(f"\nDIRTY after cp: {dirty.strip()[:80]!r}", file=sys.stderr)
+            m = re.search(r"(?i)0087\s+([0-9a-f]{2})\b", dirty)
+            self.assertIsNotNone(m, dirty)
+            self.assertFalse(int(m.group(1), 16) & 0x80, "a write left in the 1581's cache")
         for f in ("/e", "/d"):
             got = subprocess.run([sys.executable, MK, "cat", img9, f], capture_output=True).stdout
             self.assertEqual(got, want, f)
+
+    def test_write_protected(self):
+        """A write-protected disk: a write through fast2 fails as the kernel's does (an error, no hang), the drive's
+        cache does not keep the refused block, and reads still give the disk's bytes."""
+        img9, want = make_d81()
+        with Vice(IMAGE, warp=True, extra=["-drive9type", "1581", "-attach9ro", "-9", img9]) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("mod load /lib/km/d81"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            std = v.run("cp /mnt/as /mnt/e", timeout=300)
+            self.assertEqual(v.run("mod load /lib/km/fast2"), "")
+            ref = v.run("wc /mnt/as", timeout=300)
+            got = v.run("cp /mnt/as /mnt/d", timeout=300)
+            print(f"\nstd cp: {std!r}; fast2 cp: {got!r}", file=sys.stderr)
+            self.assertNotEqual(std, "")                   # the kernel's own write is refused
+            self.assertNotEqual(got, "")                   # and so is fast2's
+            self.assertEqual(v.run("wc /mnt/as", timeout=300), ref)
+            self.assertEqual(v.run("echo ok"), "ok")
+        self.assertEqual(subprocess.run([sys.executable, MK, "cat", img9, "/as"], capture_output=True).stdout, want)
 
 
 @unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") in ("2", "2s"), "BREADBIN_FAST_BENCH=2 (2s: a one-block file): the profile")

@@ -4,8 +4,8 @@
 ; sector with the ROM's job (the controller's track cache under it), sends it two bytes a handshake on
 ; the CLK/DATA window and returns to its DOS. The kernel's channels to the drive are never disturbed.
 ; Anything that goes wrong (no answer, a job error, a bad checksum) falls back to the kernel's iec_read
-; for that block; FFC in a row and the drive is left alone until it is opened again. Writes take the
-; kernel's way (U2 through the track cache, which the jobs read: coherent).
+; for that block; FFC in a row and the drive is left alone until it is opened again. Writes go by the
+; write program (wone, DWR): through the track cache and onto the disk before the ack, as the kernel's U2.
 ;
 ; Hooks (no resident bytes): bread_io (the jsr iec_read in bread) and iclose_io (closing the command
 ; channel frees every buffer in the drive: the program is gone). fini puts them back. The track and
@@ -849,9 +849,9 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
 ; wone: the block at (bp) to the drive (the write program in buffer DW; blk in rq_*). Each bit is one edge: the
 ; host toggles CLK for a 1 and DATA for a 0 (36 cycles apart), the drive reads the lines' states and sees which
 ; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive has read the side
-; into its track cache first (a READ job) and puts the block in its page there, dirty, as the DOS's own writes do (the
-; controller writes the track back when the head leaves it); it lets CLK go with DATA held if it failed. Carry set if it did
-; not go: the drive is let to time out and be home, and the kernel's path writes the block.
+; into its track cache first (a READ job), puts the block in its page there and writes the track (TRKWRT) before it
+; answers: nothing is left dirty, as with the kernel's U2. It lets CLK go with DATA held if it failed (the cache then
+; forgotten). Carry set if it did not go: the drive is let to time out and be home, and the kernel's path writes the block.
 wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
         sta f2_t0
         jsr geo
