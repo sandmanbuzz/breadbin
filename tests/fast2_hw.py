@@ -303,18 +303,19 @@ def main(argv=None, target=None):
                 if not m:
                     return None
                 b = (int(m.group(1)) << 8) + lb["state"]
-                x = list(v.mem(b, lb["f2_ri"] - lb["state"] + b))
+                x = list(v.mem(b, max(lb["f2_ri"], lb.get("f2_dg", 0) + 6) - lb["state"] + b))
                 o, w, t = lb["f2_ng"] - lb["state"], lb["f2_why"] - lb["state"], lb["f2_tj"] - lb["state"]
                 return {"state": x[:4], "carried": x[o] | x[o + 1] << 8, "fell_back": x[o + 2] | x[o + 3] << 8,
                         "why": x[w:w + 5], "s_to_job_end": round((x[t] | x[t + 1] << 8) / 60, 2),
                         "s_in_one": round((x[t + 2] | x[t + 3] << 8) / 60, 2),
-                        "ring": ring(x), "fl": x[lb["f2_fl"] - lb["state"]:lb["f2_fl"] - lb["state"] + 10]}
+                        "ring": ring(x), "fl": x[lb["f2_fl"] - lb["state"]:lb["f2_fl"] - lb["state"] + 10], "dg": x[lb["f2_dg"] - lb["state"]:lb["f2_dg"] - lb["state"] + 6]}
 
             def ring(x):  # the last 16 blocks, oldest first: [jiffies to the job's end, track, sector]
                 r, i = lb["f2_rd"] - lb["state"], x[lb["f2_ri"] - lb["state"]]
                 return [[x[r + j], x[r + 16 + j], x[r + 32 + j]] for j in [(i + k) % 16 for k in range(16)]]
             if a.stress:
                 rounds, bad = [], 0
+                out["stress"] = rounds              # kept round by round: a later failure keeps them
                 for i in range(a.stress):
                     qrun("rm /mnt/as2", first=10)    # no REST read while fast2 moves a block: a read halts the CPU
                     print(f"{time.strftime('%H:%M:%S')} stress {i + 1}/{a.stress}", file=sys.stderr, flush=True)
@@ -323,8 +324,8 @@ def main(argv=None, target=None):
                     r2 = qrun("cp /mnt/z /dev/null", first=20)
                     c = ctr()
                     bad += s2 != truth[1]
-                    rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"]])
-                out["stress"] = rounds
+                    rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"], c.get("dg")])
+                    print(f"round {i + 1}: {json.dumps(rounds[-1])}", file=sys.stderr, flush=True)
                 step("stress: every as2 sums right", bad, bad == 0)
                 c = ctr()
                 step("stress: none fell back", c, c["fell_back"] == 0)
