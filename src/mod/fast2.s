@@ -43,6 +43,7 @@ DD      = 3                 ; the job's buffer (DMK, run once at install, spills
 DRVC    = $0300 + DB * 256
 DW      = 4                 ; the write program's buffer
 DWB     = $0300 + DW * 256
+DDB     = $0300 + DD * 256
 A_CLK   = $10
 NS      = 7                 ; read-ahead pages: a batch is up to NS + 1 blocks of one side of a track
 .assert (NS + 1) & NS = 0, error, "fast2: NS + 1 must be a power of two (one's batch split)"
@@ -848,10 +849,10 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
         jmp tj
 ; wone: the block at (bp) to the drive (the write program in buffer DW; blk in rq_*). Each bit is one edge: the
 ; host toggles CLK for a 1 and DATA for a 0 (36 cycles apart), the drive reads the lines' states and sees which
-; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive has read the side
-; into its track cache first (a READ job), puts the block in its page there and writes the track (TRKWRT) before it
-; answers: nothing is left dirty, as with the kernel's U2. It lets CLK go with DATA held if it failed (the cache then
-; forgotten). Carry set if it did not go: the drive is let to time out and be home, and the kernel's path writes the block.
+; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive takes the block
+; into buffer DD and runs the ROM's WRITE job on it, as the kernel's U2 does (through the track cache, on the disk before
+; it answers; hf39: a TRKWRT instead cost 3.8 s a block). It lets CLK go with DATA held if it failed. Carry set if it did
+; not go: the drive is let to time out and be home, and the kernel's path writes the block.
 wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
         sta f2_t0
         jsr geo
@@ -1202,24 +1203,17 @@ w_w1:   lda PB
 w_go:   lda PB
         and #1
         sta w_l             ; the line states the host starts from: DATA held (b0), CLK let go (b2)
-        jsr job             ; the side into the track cache (a hit costs nothing)
-        bne w_x
-        lda JOBT
-        eor JOBS
+        lda $0205           ; the WRITE job's track and sector (the M-E's bytes 5, 6); the check seeded with both
+        sta JOBT
+        eor $0206
         sta w_k
-        lda JOBST           ; (the host times out and the DOS writes the block)
-        bne w_x
-        bit DIRTY           ; a side with writes the disk lacks is the DOS's to write back, not ours to forget
-        bmi w_x
-        clc                 ; the block straight into its page of the cache (sct mod 20: the M-E's byte 8)
-        lda $0208
-        adc CACHE
-        sta w_d+2
+        lda $0206
+        sta JOBS
         lda #0
         sta PB              ; ready
         tay
 w_lp:   jsr w_rb
-w_d:    sta $ff00,y
+        sta DDB,y           ; the block into buffer DD
         eor w_k
         asl
         adc #0
@@ -1231,20 +1225,18 @@ w_d:    sta $ff00,y
         stx PB              ; busy
         cmp w_k
         bne w_bad
-        lda #$80            ; dirty, as the ROM's own write leaves it ($CF92), then TRKWRT: on the disk when the
-        sta DIRTY           ; host hears good, as the kernel's U2 is (a reset or a swap drops a dirty cache); a
-        lda #$a2            ; protected disk fails here
-        ldx #DD
+        lda #$90            ; the ROM's WRITE job, as the kernel's U2: through the track cache and onto the disk
+        ldx #DD             ; before the host hears good ($87 left 0); a protected disk fails here
         jsr STROBE
         lda JOBST
         beq w_st
+        lda #$80            ; failed: the cache forgotten ($CDCC: no hit until a READ fills it again), its page
+        sta CTRK            ; may hold what the disk lacks
+        asl
+        sta DIRTY
 w_bad:  ldx #$02            ; failed: DATA held
         .byte $2c           ; (bit)
 w_tx:   ldx #0              ; gone mid-block (w_rb): no status
-        lda #$80            ; the cache forgotten ($CDCC: no hit until a READ fills it again), its page
-        sta CTRK            ; holding what the disk lacks
-        asl
-        sta DIRTY
         txa
         beq w_x
 w_st:   sta PB              ; status: CLK let go (X, Y as they are: at least 256 polls)
