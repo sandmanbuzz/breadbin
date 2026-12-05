@@ -104,6 +104,8 @@ def main(argv=None, target=None):
     ap.add_argument("--ro", action="store_true", help="with --stress: reads only (sum /mnt/as in place of the copy)")
     ap.add_argument("--check", action="store_true", help="only read what is there after the mount (ls, df, sums): no writes")
     ap.add_argument("--wr", action="store_true", help="time a rewrite of /z and a copy of /as, std then fast2 (writes); the copy is read back")
+    ap.add_argument("--ring", type=int, default=600000, help="with --stream: IEC edges kept")
+    ap.add_argument("--ring-out", default="", help="with --stream --stress: a round that fell back saves its edges to PREFIX<round>.json")
     ap.add_argument("--hist", action="store_true", help="with --stream: cycles by label in fast2's read of /z (the bus, every cycle)")
     a = ap.parse_args(argv)
     NZ = a.blocks
@@ -275,7 +277,7 @@ def main(argv=None, target=None):
 
         try:  # whatever fails, the results so far are printed
             if a.stream:
-                W[0] = Watch(v.u, watch=(0xD020,), ring=600000).start()
+                W[0] = Watch(v.u, watch=(0xD020,), ring=a.ring).start()
             if not a.stress:
                 bench("std")
             def wbench(tag):
@@ -316,7 +318,9 @@ def main(argv=None, target=None):
             if a.stress:
                 rounds, bad = [], 0
                 out["stress"] = rounds              # kept round by round: a later failure keeps them
+                nf0 = ctr()["fell_back"]
                 for i in range(a.stress):
+                    m0, g0 = (W[0].mark(), W[0].gaps) if W[0] else (0, 0)
                     qrun("rm /mnt/as2", first=10)    # no REST read while fast2 moves a block: a read halts the CPU
                     print(f"{time.strftime('%H:%M:%S')} stress {i + 1}/{a.stress}", file=sys.stderr, flush=True)
                     r = "" if a.ro else qrun("cp /bin/as /mnt/as2", first=60)
@@ -325,6 +329,14 @@ def main(argv=None, target=None):
                     c = ctr()
                     bad += s2 != truth[1]
                     rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"], c.get("dg")])
+                    if W[0]:
+                        rounds[-1].append(W[0].gaps - g0)
+                        if a.ring_out and c["fell_back"] > nf0:
+                            e = W[0].edges_since(m0)
+                            with open(f"{a.ring_out}{i + 1}.json", "w") as f:
+                                json.dump([[int(x) for x in t] for t in e], f)
+                            rounds[-1].append(len(e))
+                    nf0 = c["fell_back"]
                     print(f"round {i + 1}: {json.dumps(rounds[-1])}", file=sys.stderr, flush=True)
                 step("stress: every as2 sums right", bad, bad == 0)
                 c = ctr()
