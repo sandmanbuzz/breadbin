@@ -69,7 +69,7 @@ f2_rs:  .res 16
 f2_fl:  .res 10             ; the last block that failed: why, trk, b_i, the host's sum (or hk), ck, hk, sct, count,
                             ; jiffies since one began, f2_lw
 f2_lw:  .res 1              ; the last fast2 op a write: its track | $80 (qualification)
-f2_dg:  .res 6              ; DIAG: bytes rx got that the fallback did not, first index, pre, rx, fallback, count
+f2_dg:  .res 11             ; DIAG: differing bytes (this fallback), then up to 3 of idx, rx, fallback; fallbacks
 f2_ri:  .res 1
 sv_p4:  .res 2
 mrb:    .res 1
@@ -343,23 +343,25 @@ f2_read:
         tya
         pha
         ldx #0
+        stx f2_dg
         ldy #0
 @dc:    lda (bp),y
         cmp dg_r,y
         beq @de
-        inx
-        cpx #1
-        bne @de
-        sty f2_dg+1
-        sta f2_dg+4
+        cpx #9
+        bcs @dn
+        sta f2_dg+3,x
+        tya
+        sta f2_dg+1,x
         lda dg_r,y
-        sta f2_dg+3
-        lda dg_p,y
-        sta f2_dg+2
+        sta f2_dg+2,x
+        inx
+        inx
+        inx
+@dn:    inc f2_dg
 @de:    iny
         bne @dc
-        stx f2_dg
-        inc f2_dg+5
+        inc f2_dg+10
         pla
         tay
         pla
