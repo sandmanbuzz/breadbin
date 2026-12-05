@@ -59,13 +59,16 @@ state:  .res 4              ; per drive (number & 3): 0 untried, 1-3 active (fai
 f2_i:   .res 1
 f2_ng:  .res 2              ; blocks carried (tests/test_fast2_vice.py reads both)
 f2_nf:  .res 2              ; blocks that fell back
-f2_why: .res 4              ; why, 8-bit counts: M-E refused, timeout, job status, checksum (qualification; tests/fast2_hw.py)
+f2_why: .res 5              ; why, 8-bit counts: M-E refused, timeout, job status, checksum; writes (qualification; tests/fast2_hw.py)
 f2_tj:  .res 2              ; jiffies in one up to the job's end, and in one in all (qualification)
 f2_ta:  .res 2
 f2_t0:  .res 1
 f2_rd:  .res 16             ; a ring of the last 16 blocks: jiffies to the job's end, track, sector (qualification)
 f2_rt:  .res 16
 f2_rs:  .res 16
+f2_fl:  .res 10             ; the last block that failed: why, trk, b_i, the host's sum (or hk), ck, hk, sct, count,
+                            ; jiffies since one began, f2_lw
+f2_lw:  .res 1              ; the last fast2 op a write: its track | $80 (qualification)
 f2_ri:  .res 1
 sv_p4:  .res 2
 mrb:    .res 1
@@ -380,6 +383,7 @@ f2_wr:  jsr inr
         bcs @std
         jsr wone
         bcc f2_ok
+        inc f2_why+4
         jsr nofast
 @std:   jmp iec_write
 
@@ -736,6 +740,25 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         beq @ok
 @fail:  ldx #1
 @nf:    inc f2_why,x
+        stx f2_fl
+        sta f2_fl+3
+        lda trk
+        sta f2_fl+1
+        lda b_i
+        sta f2_fl+2
+        lda trl
+        sta f2_fl+4
+        lda prev
+        sta f2_fl+5
+        lda sct
+        sta f2_fl+6
+        inc f2_fl+7
+        lda $a2
+        sec
+        sbc f2_t0
+        sta f2_fl+8
+        lda f2_lw
+        sta f2_fl+9
         lda #0              ; a drive still sending sees go on every pair and goes home: CLK let go
         jsr io_set          ; for a while (it holds it at least once a pair)
         ldx #65
@@ -748,6 +771,8 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         iny
         bpl @h1
 @ok:    plp
+        lda #0
+        sta f2_lw
         ldx #2
         jsr acc
         ldx b_i
@@ -804,12 +829,16 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
         jmp tj
 ; wone: the block at (bp) to the drive (the write program in buffer DW; blk in rq_*). Each bit is one edge: the
 ; host toggles CLK for a 1 and DATA for a 0 (36 cycles apart), the drive reads the lines' states and sees which
-; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive writes the sector
-; (the ROM's WRITE job), holds CLK while it does, then lets CLK go with DATA held if it failed. Carry set if it did
+; changed. 256 bytes, then a check byte (rol of the running xor, seeded with trk xor sct). The drive has read the side
+; into its track cache first (a READ job) and puts the block in its page there, dirty, as the DOS's own writes do (the
+; controller writes the track back when the head leaves it); it lets CLK go with DATA held if it failed. Carry set if it did
 ; not go: the drive is let to time out and be home, and the kernel's path writes the block.
 wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
         sta f2_t0
         jsr geo
+        lda trk
+        ora #$80
+        sta f2_lw
         lda sct             ; the M-E's byte 8: the block's page in the drive's cache
         cmp #20
         bcc :+
@@ -979,6 +1008,10 @@ JOBST   = $02 + DD          ; buffer DD's job code and status
 JOBT    = $0b + 2 * DD
 JOBS    = $0c + 2 * DD
 STROBE  = $ff54
+CTRK    = $95               ; the track cache's key: track and side, and the last job's ($01BC + 2 * job, $96)
+CSIDE   = $97
+KEYT    = $01bc + 2 * DD
+KSIDE   = $96
 DIRTY   = $87               ; b7: the track cache holds writes the disk lacks
 CACHE   = $8c               ; the track cache's page: a side's sector s at CACHE + s mod 20 (srv81.s)
 BLK     = $0300 + DD * 256
@@ -1003,13 +1036,11 @@ d_w1:   lda PB
 d_go:   and #$20            ; PB's bit 6 (an input, or the 0 we write): go is it alone
         asl
         sta d_gv
-        lda $0205           ; the job's track and sector (the ROM leaves them; ck would tell)
-        sta JOBT
-        lda $0206
-        sta JOBS
-d_job:  lda #$80            ; READ: the cache serves it, or the side is read into the cache
-        ldx #DD
-        jsr STROBE
+d_job:  jsr job             ; READ: the side into the cache (a hit costs nothing)
+        beq :+
+        lda #$0f            ; not there: a status the host refuses
+        sta JOBST
+:
         clc                 ; the side is in the cache now: this block and the batch's next ones are sent
         lda $0208           ; from its pages there, as the ROM's hit would copy them (sct mod 20: the host's)
         adc CACHE
@@ -1148,20 +1179,15 @@ w_w1:   lda PB
 w_go:   lda PB
         and #1
         sta w_l             ; the line states the host starts from: DATA held (b0), CLK let go (b2)
-        lda $0205
-        eor $0206
+        jsr job             ; the side into the track cache (a hit costs nothing)
+        bne w_x
+        lda JOBT
+        eor JOBS
         sta w_k
-        lda $0205           ; the side into the track cache (a hit costs nothing)
-        sta JOBT
-        lda $0206
-        sta JOBS
-        lda #$80
-        ldx #DD
-        jsr STROBE
         lda JOBST
-        beq :+
-        jmp w_x             ; the host times out
-:       sta PB              ; ready
+        ora $01fa           ; and the ROM would write into the cache too ($01FA 0; else it writes through:
+        bne w_x             ; its write job at $CF8A), or the host times out and the DOS writes the block
+        sta PB              ; ready
         tay
 w_lp:   jsr w_rb
         sta BLK,y
@@ -1185,15 +1211,12 @@ w_cp:   lda BLK,y
 w_d:    sta $ff00,y
         iny
         bne w_cp
-        lda DIRTY
-        ora #$80
+        lda #$80            ; as the ROM's own write does ($CF92)
         sta DIRTY
         lda #0
         .byte $2c           ; (bit)
-w_bad:  lda #1
-        beq :+
-        lda #$02            ; failed: DATA held
-:       sta PB              ; status: CLK let go
+w_bad:  lda #$02            ; failed: DATA held
+        sta PB              ; status: CLK let go
         ldx #0
         ldy #0
 w_ak:   lda PB
@@ -1239,6 +1262,28 @@ w_k:    .byte 0
 w_c:    .byte 0
 w_t:    .byte 0
 w_a:    .byte 0
+w_n:    .byte 0
+; job: a READ of the M-E's track and sector (bytes 5, 6) until the track cache holds its side (the ROM's hit test,
+; $CF51: a READ that has to write the other side back first can end before its own read is done). Z set if it does.
+; DGO's too
+job:    lda $0205
+        sta JOBT
+        lda $0206
+        sta JOBS
+        lda #3
+        sta w_n
+@j:     lda #$80
+        ldx #DD
+        jsr STROBE
+        lda KEYT
+        cmp CTRK
+        bne @r
+        lda KSIDE
+        cmp CSIDE
+        beq @x
+@r:     dec w_n
+        bpl @j
+@x:     rts
 w_end:
 .reloc
 WLEN = w_end - DWB

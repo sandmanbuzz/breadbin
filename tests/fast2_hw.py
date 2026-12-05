@@ -100,6 +100,9 @@ def main(argv=None, target=None):
     ap.add_argument("--sparse", type=float, default=15.0, help="s between screen reads around fast2 (0: poll as v.run)")
     ap.add_argument("--stream", action="store_true", help="IEC lines from the debug stream around the cp of /s x3")
     ap.add_argument("--blocks", type=int, default=136, help="blocks in /z (c64fs keeps at most 140)")
+    ap.add_argument("--stress", type=int, default=0, help="with fast2 only: N rounds of cp /bin/as /mnt/as2, sum /mnt/as2, cp /mnt/z /dev/null; counters each round")
+    ap.add_argument("--ro", action="store_true", help="with --stress: reads only (sum /mnt/as in place of the copy)")
+    ap.add_argument("--check", action="store_true", help="only read what is there after the mount (ls, df, sums): no writes")
     ap.add_argument("--wr", action="store_true", help="time a rewrite of /z and a copy of /as, std then fast2 (writes); the copy is read back")
     ap.add_argument("--hist", action="store_true", help="with --stream: cycles by label in fast2's read of /z (the bus, every cycle)")
     a = ap.parse_args(argv)
@@ -189,6 +192,11 @@ def main(argv=None, target=None):
         if r != "":
             print(json.dumps({"ok": False, "steps": steps}))
             return 1
+        if a.check:
+            for c in ("ls -l /mnt", "df", "wc /mnt/z", "sum /mnt/z", "wc /mnt/as", "sum /mnt/as"):
+                out[c] = qrun(c)
+            print(json.dumps({"ok": ok, "results": out, "steps": steps}))
+            return 0
         have = v.run("ls -l /mnt")
         if not re.search(rf"\b{NZ * 256} z\b", have):
             v.run("rm /mnt/z")
@@ -268,7 +276,8 @@ def main(argv=None, target=None):
         try:  # whatever fails, the results so far are printed
             if a.stream:
                 W[0] = Watch(v.u, watch=(0xD020,), ring=600000).start()
-            bench("std")
+            if not a.stress:
+                bench("std")
             def wbench(tag):
                 v.run("rm /mnt/z")
                 c0 = ctr() if tag == "fast2" else None
@@ -276,12 +285,12 @@ def main(argv=None, target=None):
                 v.run("rm /mnt/as2")
                 if c0:
                     out["fast2_ctr_rewrite"] = [c0, ctr()]
-                out[f"{tag}_cp_as_s"] = timed("cp /bin/as /mnt/as2", label=f"{tag} cp as")
+                out[f"{tag}_cp_as_s"] = timed("cp /bin/as /mnt/as2", 60, label=f"{tag} cp as")  # 31 s std: a REST read inside it halts the CPU mid-byte
                 r = qrun("sum /mnt/as2")
                 step(f"{tag} as2 read back", [r, truth[1]], r == truth[1])
                 v.run("rm /mnt/as2")
                 out[f"{tag}_ls"] = v.run("ls -l /mnt")
-            if a.wr:
+            if a.wr and not a.stress:
                 wbench("std")
             r = v.run("mod load /lib/km/fast2")
             step("mod load fast2", r, r == "")
@@ -297,26 +306,44 @@ def main(argv=None, target=None):
                 x = list(v.mem(b, lb["f2_ri"] - lb["state"] + b))
                 o, w, t = lb["f2_ng"] - lb["state"], lb["f2_why"] - lb["state"], lb["f2_tj"] - lb["state"]
                 return {"state": x[:4], "carried": x[o] | x[o + 1] << 8, "fell_back": x[o + 2] | x[o + 3] << 8,
-                        "why": x[w:w + 4], "s_to_job_end": round((x[t] | x[t + 1] << 8) / 60, 2),
+                        "why": x[w:w + 5], "s_to_job_end": round((x[t] | x[t + 1] << 8) / 60, 2),
                         "s_in_one": round((x[t + 2] | x[t + 3] << 8) / 60, 2),
-                        "ring": ring(x)}
+                        "ring": ring(x), "fl": x[lb["f2_fl"] - lb["state"]:lb["f2_fl"] - lb["state"] + 10]}
 
             def ring(x):  # the last 16 blocks, oldest first: [jiffies to the job's end, track, sector]
                 r, i = lb["f2_rd"] - lb["state"], x[lb["f2_ri"] - lb["state"]]
                 return [[x[r + j], x[r + 16 + j], x[r + 32 + j]] for j in [(i + k) % 16 for k in range(16)]]
-            bench("fast2")
-            ctr_bench = ctr()
-            if a.wr:
-                wbench("fast2")
-            got = readback()
-            got[0] = " ".join(got[0].split())
-            bad = [(i, truth[i], got[i]) for i in range(len(truth)) if truth[i] != got[i]]
-            step("as read back through fast2", bad or got[0], not bad)
-            out["fast2_ctr_bench"] = ctr_bench
-            out["fast2_ctr_end"] = ctr()
-            ok_ctr = out["fast2_ctr_end"] and out["fast2_ctr_end"]["carried"] > 0 and out["fast2_ctr_end"]["fell_back"] == 0
-            step("fast2 carried, none fell back", out["fast2_ctr_end"], bool(ok_ctr))
-            v.run("umount /mnt")
+            if a.stress:
+                rounds, bad = [], 0
+                for i in range(a.stress):
+                    qrun("rm /mnt/as2", first=10)    # no REST read while fast2 moves a block: a read halts the CPU
+                    print(f"{time.strftime('%H:%M:%S')} stress {i + 1}/{a.stress}", file=sys.stderr, flush=True)
+                    r = "" if a.ro else qrun("cp /bin/as /mnt/as2", first=60)
+                    s2 = qrun("sum /mnt/as" if a.ro else "sum /mnt/as2", first=20)
+                    r2 = qrun("cp /mnt/z /dev/null", first=20)
+                    c = ctr()
+                    bad += s2 != truth[1]
+                    rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"]])
+                out["stress"] = rounds
+                step("stress: every as2 sums right", bad, bad == 0)
+                c = ctr()
+                step("stress: none fell back", c, c["fell_back"] == 0)
+                v.run("rm /mnt/as2")
+                v.run("umount /mnt")
+            else:
+                bench("fast2")
+                ctr_bench = ctr()
+                if a.wr:
+                    wbench("fast2")
+                got = readback()
+                got[0] = " ".join(got[0].split())
+                bad = [(i, truth[i], got[i]) for i in range(len(truth)) if truth[i] != got[i]]
+                step("as read back through fast2", bad or got[0], not bad)
+                out["fast2_ctr_bench"] = ctr_bench
+                out["fast2_ctr_end"] = ctr()
+                ok_ctr = out["fast2_ctr_end"] and out["fast2_ctr_end"]["carried"] > 0 and out["fast2_ctr_end"]["fell_back"] == 0
+                step("fast2 carried, none fell back", out["fast2_ctr_end"], bool(ok_ctr))
+                v.run("umount /mnt")
         except Exception as e:
             step("exception", f"{type(e).__name__}: {str(e)[-1500:]}", False)
         finally:
