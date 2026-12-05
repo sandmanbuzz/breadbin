@@ -230,7 +230,9 @@ init:   lda mod_busy
         bpl @v2
         inc blob + d_lb + 1 - DRVC
         inc blob + d_lb + 1 - DRVC
-@pal:   php
+@pal:   lda #$ff            ; no block asked for yet: the first read is not sequential
+        sta l_dev
+        php
         sei
         lda #<f2_read
         sta bread_io+1
@@ -270,7 +272,8 @@ fini:   php
 @l:     stx f2_i
         lda state,x
         beq @n
-        bmi @n
+        cmp #$80            ; install's: nothing held
+        beq @n
         txa
         ora #8
         jsr unres
@@ -341,7 +344,7 @@ nofast: inc f2_nf
         lda state,x
         cmp #FFC
         bcc :+
-        lda #$80
+        lda #$81            ; left alone, its buffers still ours (fini gives them back)
         sta state,x
 :       rts
 
@@ -421,8 +424,24 @@ install:
         lda #$80
         sta state,x
         jsr probe
-        bcc :+
-        rts
+        bcs @r0
+        lda rq_lo           ; and the 1581's own mapping (d81.km: block 39 is track 1 sector 39), which the batch
+        pha                 ; and the side cut assume; a c64fs volume with the 1541's mapping keeps the kernel's path
+        lda rq_hi
+        pha
+        lda #39
+        sta rq_lo
+        lda #0
+        sta rq_hi
+        jsr geo
+        pla
+        sta rq_hi
+        pla
+        sta rq_lo
+        lda sct
+        cmp #39
+        beq :+
+@r0:    rts
 :       lda p4
         sta sv_p4
         lda p4+1
@@ -874,14 +893,19 @@ wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the 
         jmp @fail
 @run:   lda #A_DAT          ; seen
         jsr io_set
-        ldx #180            ; the drive reads the block's side into its cache: ready, it lets CLK go
+        cli                 ; the drive reads the block's side into its cache (a spin-up, a seek, a dirty side
+        ldx #0              ; written back first: as long as one's job): ready, it lets CLK go
         jsr tlim
+        lda #15
+        sta tmo+2
 @r:     bit PORT
         bvs @s
         jsr tick
         bne @r
+        sei
         jmp @fail
-@s:     lda PORT
+@s:     sei
+        lda PORT
         and #$07
         ora #A_DAT
         sta t               ; the lines' state as the drive saw it
@@ -1161,7 +1185,6 @@ blob2:
 ; job, CLK held while it runs, then the status (CLK let go, DATA held if it failed) until the host holds CLK.
 DWR:    php
         sei
-        cld
         lda PB
         sta w_pb
         lda #$08
@@ -1184,13 +1207,19 @@ w_go:   lda PB
         lda JOBT
         eor JOBS
         sta w_k
-        lda JOBST
-        ora $01fa           ; and the ROM would write into the cache too ($01FA 0; else it writes through:
-        bne w_x             ; its write job at $CF8A), or the host times out and the DOS writes the block
+        lda JOBST           ; (the host times out and the DOS writes the block)
+        bne w_x
+        bit DIRTY           ; a side with writes the disk lacks is the DOS's to write back, not ours to forget
+        bmi w_x
+        clc                 ; the block straight into its page of the cache (sct mod 20: the M-E's byte 8)
+        lda $0208
+        adc CACHE
+        sta w_d+2
+        lda #0
         sta PB              ; ready
         tay
 w_lp:   jsr w_rb
-        sta BLK,y
+w_d:    sta $ff00,y
         eor w_k
         asl
         adc #0
@@ -1202,23 +1231,23 @@ w_lp:   jsr w_rb
         stx PB              ; busy
         cmp w_k
         bne w_bad
-        clc                 ; the DOS's own way: the block goes into its page of the cache, dirty; the
-        lda $0208           ; controller writes the track back when the head leaves it
-        adc CACHE
-        sta w_d+2
-        ldy #0
-w_cp:   lda BLK,y
-w_d:    sta $ff00,y
-        iny
-        bne w_cp
-        lda #$80            ; as the ROM's own write does ($CF92)
-        sta DIRTY
-        lda #0
+        lda #$80            ; dirty, as the ROM's own write leaves it ($CF92), then TRKWRT: on the disk when the
+        sta DIRTY           ; host hears good, as the kernel's U2 is (a reset or a swap drops a dirty cache); a
+        lda #$a2            ; protected disk fails here
+        ldx #DD
+        jsr STROBE
+        lda JOBST
+        beq w_st
+w_bad:  ldx #$02            ; failed: DATA held
         .byte $2c           ; (bit)
-w_bad:  lda #$02            ; failed: DATA held
-        sta PB              ; status: CLK let go
-        ldx #0
-        ldy #0
+w_tx:   ldx #0              ; gone mid-block (w_rb): no status
+        lda #$80            ; the cache forgotten ($CDCC: no hit until a READ fills it again), its page
+        sta CTRK            ; holding what the disk lacks
+        asl
+        sta DIRTY
+        txa
+        beq w_x
+w_st:   sta PB              ; status: CLK let go (X, Y as they are: at least 256 polls)
 w_ak:   lda PB
         and #$04            ; the host holds CLK: ack
         bne w_x
@@ -1231,8 +1260,8 @@ w_x:    lda w_pb
         plp
         rts
 ; w_rb: a byte of 8 edges into A. The poll gives up after about 0.9 s without an edge
-w_rb:   lda #8
-        sta w_c
+w_rb:   lda #1              ; a marker bit: out of w_a after the eighth
+        sta w_a
         lda #200
         sta w_t
 w_e0:   ldx #0
@@ -1246,23 +1275,21 @@ w_e:    lda PB
         bne w_e0
         pla
         pla
-        jmp w_x
+        jmp w_tx
 w_ed:   tax                 ; X: the new states
         eor w_l             ; 1: DATA toggled, 4: CLK
         stx w_l
         cmp #4              ; C: CLK toggled
         rol w_a
-        dec w_c
-        bne w_e0
+        bcc w_e0
         lda w_a
         rts
-w_pb:   .byte 0
-w_l:    .byte 0
-w_k:    .byte 0
-w_c:    .byte 0
-w_t:    .byte 0
-w_a:    .byte 0
-w_n:    .byte 0
+w_pb    = DMK           ; DMK's bytes, dead once it has run (DGO's first window sends the last six as padding)
+w_l     = DMK + 1
+w_k     = DMK + 2
+w_t     = DMK + 4
+w_a     = DMK + 5
+w_n     = DMK + 6
 ; job: a READ of the M-E's track and sector (bytes 5, 6) until the track cache holds its side (the ROM's hit test,
 ; $CF51: a READ that has to write the other side back first can end before its own read is done). Z set if it does.
 ; DGO's too

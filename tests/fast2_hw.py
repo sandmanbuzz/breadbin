@@ -289,7 +289,7 @@ def main(argv=None, target=None):
                 v.run("rm /mnt/as2")
                 if c0:
                     out["fast2_ctr_rewrite"] = [c0, ctr()]
-                out[f"{tag}_cp_as_s"] = timed("cp /bin/as /mnt/as2", 60, label=f"{tag} cp as")  # 31 s std: a REST read inside it halts the CPU mid-byte
+                out[f"{tag}_cp_as_s"] = timed("cp /bin/as /mnt/as2", a.wquiet, label=f"{tag} cp as")  # 124 s wall std (hf38): a REST read inside it halts the CPU mid-byte and corrupted as2
                 r = qrun("sum /mnt/as2")
                 step(f"{tag} as2 read back", [r, truth[1]], r == truth[1])
                 v.run("rm /mnt/as2")

@@ -106,6 +106,22 @@ class Fast2D81(unittest.TestCase):
         self.assertEqual(nf, 0)
         self.assertGreaterEqual(ng, 2 * (len(want) // 254))
 
+    def test_power_off_after_write(self):
+        """A copy written through fast2 is on the disk when cp returns, as the kernel's own (U2) is: the machine is
+        switched off right after it (no umount: the 1581's RAM, and any dirty track cache in it, is lost). The
+        kernel's own copy first, as the control for what the kernel itself leaves unwritten."""
+        img9, want = make_d81()
+        with Vice(IMAGE, warp=False, extra=["-drive9type", "1581", "-9", img9]) as v:     # no warp: off soon after
+            v.wait_shell()
+            self.assertEqual(v.run("mod load /lib/km/d81"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            self.assertEqual(v.run("cp /mnt/as /mnt/e", timeout=900), "")
+            self.assertEqual(v.run("mod load /lib/km/fast2"), "")
+            self.assertEqual(v.run("cp /mnt/as /mnt/d", timeout=900), "")   # (Fast2D81 above: these go through fast2)
+        for f in ("/e", "/d"):
+            got = subprocess.run([sys.executable, MK, "cat", img9, f], capture_output=True).stdout
+            self.assertEqual(got, want, f)
+
 
 @unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH") in ("2", "2s"), "BREADBIN_FAST_BENCH=2 (2s: a one-block file): the profile")
 class Fast2Prof(unittest.TestCase):
