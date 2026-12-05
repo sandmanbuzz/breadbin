@@ -69,7 +69,6 @@ f2_rs:  .res 16
 f2_fl:  .res 10             ; the last block that failed: why, trk, b_i, the host's sum (or hk), ck, hk, sct, count,
                             ; jiffies since one began, f2_lw
 f2_lw:  .res 1              ; the last fast2 op a write: its track | $80 (qualification)
-f2_dg:  .res 11             ; DIAG: differing bytes (this fallback), then up to 3 of idx, rx, fallback; fallbacks
 f2_ri:  .res 1
 sv_p4:  .res 2
 mrb:    .res 1
@@ -99,8 +98,6 @@ wk:     .res 1              ; a write's check byte
 wb:     .res 1
 pf:     .res 1              ; this batch ends a side and the reads are sequential: the next side read ahead
 store:  .res NS * 256
-dg_p:   .res 256            ; DIAG
-dg_r:   .res 256
 
 .segment "CODE"
 ; rx: a block in 33 windows of 8 bytes, one window in the 8 raster lines from a bad line to the next:
@@ -322,53 +319,9 @@ f2_read:
         jmp f2_hit
 @rd:    jsr ready
         bcs @std
-        ldy #0              ; DIAG
-:       lda (bp),y
-        sta dg_p,y
-        iny
-        bne :-
         jsr one
         bcc f2_ok
         jsr nofast
-        ldy #0              ; DIAG
-:       lda (bp),y
-        sta dg_r,y
-        iny
-        bne :-
-        jsr iec_read
-        php
-        pha
-        txa
-        pha
-        tya
-        pha
-        ldx #0
-        stx f2_dg
-        ldy #0
-@dc:    lda (bp),y
-        cmp dg_r,y
-        beq @de
-        cpx #9
-        bcs @dn
-        sta f2_dg+3,x
-        tya
-        sta f2_dg+1,x
-        lda dg_r,y
-        sta f2_dg+2,x
-        inx
-        inx
-        inx
-@dn:    inc f2_dg
-@de:    iny
-        bne @dc
-        inc f2_dg+10
-        pla
-        tay
-        pla
-        tax
-        pla
-        plp
-        rts
 @std:   jmp iec_read
 f2_ok:  ldx f2_i
         lda #1

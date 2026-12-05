@@ -307,12 +307,12 @@ def main(argv=None, target=None):
                 if not m:
                     return None
                 b = (int(m.group(1)) << 8) + lb["state"]
-                x = list(v.mem(b, max(lb["f2_ri"], lb.get("f2_dg", 0) + 11) - lb["state"] + b))
+                x = list(v.mem(b, lb["f2_ri"] - lb["state"] + b))
                 o, w, t = lb["f2_ng"] - lb["state"], lb["f2_why"] - lb["state"], lb["f2_tj"] - lb["state"]
                 return {"state": x[:4], "carried": x[o] | x[o + 1] << 8, "fell_back": x[o + 2] | x[o + 3] << 8,
                         "why": x[w:w + 5], "s_to_job_end": round((x[t] | x[t + 1] << 8) / 60, 2),
                         "s_in_one": round((x[t + 2] | x[t + 3] << 8) / 60, 2),
-                        "ring": ring(x), "fl": x[lb["f2_fl"] - lb["state"]:lb["f2_fl"] - lb["state"] + 10], "dg": x[lb["f2_dg"] - lb["state"]:lb["f2_dg"] - lb["state"] + 11]}
+                        "ring": ring(x), "fl": x[lb["f2_fl"] - lb["state"]:lb["f2_fl"] - lb["state"] + 10]}
 
             def ring(x):  # the last 16 blocks, oldest first: [jiffies to the job's end, track, sector]
                 r, i = lb["f2_rd"] - lb["state"], x[lb["f2_ri"] - lb["state"]]
@@ -330,7 +330,7 @@ def main(argv=None, target=None):
                     r2 = qrun("cp /mnt/z /dev/null", first=20)
                     c = ctr()
                     bad += s2 != truth[1]
-                    rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"], c.get("dg")])
+                    rounds.append([s2, r, r2, c["carried"], c["fell_back"], c["why"], c["fl"]])
                     if W[0]:
                         rounds[-1].append(W[0].gaps - g0)
                         if a.ring_out and c["fell_back"] > nf0:
