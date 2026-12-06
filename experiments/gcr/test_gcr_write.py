@@ -2097,9 +2097,9 @@ class Ld(unittest.TestCase):
         a, b = b4[0] | b4[1] << 8, b4[2] | b4[3] << 8
         return (0xFFFF - b) * 65536 + (0xFFFF - a)
 
-    def start(self, bench, tag, bad=None):
+    def start(self, bench, tag, bad=None, nostart=False):
         prg = self.ldtool.test_file(self.BLOCKS)
-        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE)
+        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart)
         img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2240,12 +2240,36 @@ class Ld(unittest.TestCase):
         finally:
             v.close()
 
+    def test_no_session(self):
+        """srv5 never starts (the stream's JSR to its start left out): three session starts fail (rst 3, no
+        endless retry), the QUIT cannot be delivered; LD must end at READY with BASIC's NEW pointers, not hang
+        in the KERNAL. Whether the DOS is probed back and the LOAD runs depends on what boot.s makes of the
+        probe; either way it must end, and X must not RUN half-loaded."""
+        v, r, prg = self.start(False, "ns" + ("15" if self.RG15 else ""), nostart=True)
+        L = r["labels"]
+        try:
+            self.wait(v, lambda: self.peek(v, L["rst"])[0] != 0 and (self.peek(v, 0x2d, 2) == b"\x03\x08" or
+                      self.peek(v, 0x03fc)[0] == 0xa5), 120, "LD's end", L)
+            time.sleep(2)
+            st = self.results(v, L)
+            print("ld no session: %s, $2d %s, $03fc %02x" % (st, self.peek(v, 0x2d, 2).hex(), self.peek(v, 0x03fc)[0]),
+                  file=sys.stderr)
+            self.assertEqual(st["rst"], 3, "the fallback's reason: no session")
+            if self.peek(v, 0x03fc)[0] == 0xa5:     # the DOS came back and the KERNAL's LOAD ran
+                end = r["file_end"]
+                self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the KERNAL-loaded memory")
+            else:
+                self.assertEqual(self.peek(v, 0x0801, 2), b"\x00\x00", "NEW")
+        finally:
+            v.close()
+
 
 class LdZones(Ld):
     """X of 177 blocks (the triage's size) from track 24 out: zones 2, 1 and 0 (tracks 24 to 34)."""
     BLOCKS = 177
     RESERVE = tuple(range(1, 18)) + tuple(range(19, 24))
     test_fallback = None
+    test_no_session = None
 
 
 class LdNtsc(Ld):

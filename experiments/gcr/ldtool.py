@@ -142,10 +142,12 @@ def drive_side():
     return c["boot"], c["imga"] + c["imgb"]
 
 
-def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=()):
+def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False):
     """prg: the file (load address first). bad: a block whose sector the loader is told wrong (a free
-    sector on its track: the fallback's test). reserve: tracks the D64 marks used first. Returns {prg, d64, labels, chain, rbase, ...}."""
+    sector on its track: the fallback's test). reserve: tracks the D64 marks used first.
+    nostart: drop the stream's last record (JSR srv5's start): boot.s waits for more, no session (the test of reason 3). Returns {prg, d64, labels, chain, rbase, ...}."""
     load = prg[0] | prg[1] << 8
+    assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
     lastb = len(prg) - 254 * (nblk - 1) + 1          # the last block's last used index (its link's sector)
     end = load + len(prg) - 2
@@ -153,6 +155,9 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.alloc(nblk)
     disk.write(name, prg, chain)
     boot, img = drive_side()
+    if nostart:
+        assert img[-3:] == bytes([1, 0, 0]), "ld: the stream's last record is not JSR $0100"
+        img = img[:-3]
     g = gen_tabs
     q = [0, 0, g.rd_perm(0), 0] + [0] * 21
     x = 0xA5

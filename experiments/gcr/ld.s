@@ -96,16 +96,17 @@ kb1:    lda #<img
         beq kb2
         lda #2                  ; no "up" from boot.s: the M-E may not have run
         jmp fback
-kb2:    ldx #3
+kb2:    inc sesf                ; srv5 may run from here on: every way out QUITs first
+        lda #3
+        sta tries               ; in memory: pss leaves X at 0
 kb3:    jsr pss
         lda res
         beq kb4
-        dex
+        dec tries
         bne kb3
         lda #3                  ; no session
         jmp fback
-kb4:    inc sesf
-        ldx #0
+kb4:    ldx #0
         jsr snap                ; tb: the drive booted
         jmp rmain
 
@@ -343,8 +344,11 @@ rm4:    ldx #4
         jsr rest
         jsr dwait
         bcc rm5
-        lda #5                  ; the DOS did not come back
+        lda #5                  ; the DOS did not come back: the file is in; READY with its pointers, no RUN
         sta rst
+        lda #<FILE_E
+        ldx #>FILE_E
+        jsr ptrs
         jmp ready
 rm5:    ldx #8
         jsr snap                ; tq: QUIT and the DOS back
@@ -666,9 +670,16 @@ fback:  sta rst
         jsr quit
 fb1:    jsr rest
         jsr dwait
+        bcs fb3                 ; no DOS: the KERNAL's handshake would wait for ever, so no LOAD
         jsr kload
         bcc fb2
-        jmp ready               ; the LOAD failed too: READY, rst says why
+fb3:    lda #0                  ; the LOAD failed or never ran: NEW (LD's stub at $0801 is gone), READY
+        sta $0801
+        sta $0802
+        lda #<$0803
+        ldx #>$0803
+        jsr ptrs
+        jmp ready               ; rst says why
 fb2:    txa
         pha
         tya
@@ -807,10 +818,7 @@ w1:     .byte 0
         .include "ldres.inc"    ; ldtool.py: ct, cs (the chain: block k's track, sector), perm, qframe, name
 ; run: A/X the end; BASIC's pointers as LOAD sets them, BASIC back in, RUN (or READY for a file not at $0801).
 ; Last, above $C000: the store to $01 puts BASIC's ROM back over RBASE..$BFFF
-run:    sta $2d
-        sta $ae
-        stx $2e
-        stx $af
+run:    jsr ptrs
         lda s01
         sta $01
 .if FILE_L = $0801
@@ -819,6 +827,11 @@ run:    sta $2d
 .else
         jmp ($a002)
 .endif
+ptrs:   sta $2d                 ; BASIC's end pointers as LOAD sets them, A/X the end
+        sta $ae
+        stx $2e
+        stx $af
+        rts
 ready:  lda s01
         sta $01
         jmp ($a002)             ; READY
