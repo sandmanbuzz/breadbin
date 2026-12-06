@@ -119,7 +119,7 @@ class LdBoot(unittest.TestCase):
         self.ldtool, self.ldboot = ldtool, ldboot
         self.il = int(os.environ.get("BREADBIN_LDB_IL", self.IL))
 
-    def timed(self, d64, tag, labels):
+    def timed(self, d64, tag, labels, rcv=None):
         """LOAD to X's RUN: {t_stage (the first stage's start at 2061), t_ld (LD/LD2 clears $03FC), t_x}."""
         img = os.path.join(ROOT, "build", "ldb_%s.d64" % tag)
         os.makedirs(os.path.dirname(img), exist_ok=True)
@@ -137,6 +137,11 @@ class LdBoot(unittest.TestCase):
             self.step(m, 120, "the stage's start")
             t = {"t_stage": m.sw()}
             m.cmd("del")
+            if rcv is not None:     # the stage's receiver starts: the M-W and M-E are done
+                m.cmd("break exec %04x" % rcv)
+                self.step(m, 60, "the receiver's start")
+                t["t_rcv"] = m.sw()
+                m.cmd("del")
             print("ldboot watch: %r" % m.cmd("watch store 03fc")[-100:], file=sys.stderr)
             self.step(m, self.WAIT, "LD's start")
             t["t_ld"] = m.sw()
@@ -184,7 +189,8 @@ class LdBoot(unittest.TestCase):
         sec = lambda c: c / self.HZ  # noqa: E731
         res = {}
         for tag, r in (("new", new), ("old", old)):
-            t = self.timed(r["d64"], "%s%s" % (tag, self.__class__.__name__.lower()), r["labels"])
+            t = self.timed(r["d64"], "%s%s" % (tag, self.__class__.__name__.lower()), r["labels"],
+                           r["stage_labels"]["rcv"] if tag == "new" else None)
             mem = t.pop("mem")
             print("ldboot %s %s: %s" % (self.__class__.__name__, tag, {k: v for k, v in t.items() if k != "a"}),
                   file=sys.stderr)
@@ -196,6 +202,9 @@ class LdBoot(unittest.TestCase):
         print("ldboot %s: LD %d blocks (%d B), LD2 %d blocks at interleave %d, X %d blocks" % (
             self.__class__.__name__, new["stage_blocks"], len(new["stage"]), len(new["ld2_chain"]), self.il,
             self.BLOCKS), file=sys.stderr)
+        print("ldboot %s two-stage: stage start to receiver (M-W, M-E) %.3f s, receiver to LD2 %.3f s (%.1f ms a block)" % (
+            self.__class__.__name__, sec(n["t_rcv"] - n["t_stage"]), sec(n["t_ld"] - n["t_rcv"]),
+            sec(n["t_ld"] - n["t_rcv"]) * 1000 / len(new["ld2_chain"])), file=sys.stderr)
         for tag, t in (("two-stage", n), ("one-stage", o)):
             print("ldboot %s %s: LOAD to stage %.3f s, to LD(2) %.3f s, to X running %.3f s" % (
                 self.__class__.__name__, tag, sec(t["t_stage"]), sec(t["t_ld"]), sec(t["t_x"])), file=sys.stderr)
@@ -207,6 +216,11 @@ class LdBoot(unittest.TestCase):
 class LdBootNtsc(LdBoot):
     EXTRA = ("-ntsc",)
     HZ = 1022727.0
+
+
+# The interleave sweep (run.sh passes no environment through): LD2's blocks at 5 .. 10.
+for _k in (5, 6, 7, 8, 10):
+    globals()["LdBootIl%d" % _k] = type("LdBootIl%d" % _k, (LdBoot,), {"IL": _k})
 
 
 if __name__ == "__main__":
