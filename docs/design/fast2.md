@@ -786,3 +786,78 @@ Against the 40-block table: a block rewritten costs 0.58 s on std (3.5 s before)
 **Under VICE** (`BREADBIN_FAST_BENCH=1 tests.fast2_vice.Fast2D81`, PAL, emulated s): `cp /mnt/as /mnt/b` with fast2, 112.5 s before the merge, 55.3 s after. Both `cp` to `/dev/null` rows are about 4 s slower after the merge (std 40.7 to 44.8, fast2 20.6 to 24.6): the same amount on both paths, so per command, not per block; not yet explained.
 
 **Against the outside yardstick** (informal: a different measure). 57.6 ms a block of 254 data bytes is about 4,400 B/s through `cp` and c64fs; std is about 1,500. The table above has the 1581 with JiffyDOS at 6,515 B/s for a KERNAL `LOAD` of a 177-block file, which c64fs cannot hold (140 blocks at most). Not a like-for-like row until a `LOAD`-shaped measure exists.
+
+## Chain read (loader lane A, 2026-12-06)
+
+**The question.** How fast can a whole file, a T/S chain, be loaded through srv5 as it is (a set of sectors on one track, read in arrival order; no drive change)? The target is a `LOAD"X",8,1:RUN` loader on a stock KERNAL. Lab: `experiments/gcr/chainload.py` (the algorithm, written for a 6502 port), `d64lay.py` (a D64 laid out by the DOS's rule at any interleave), `test_chain.py` (host tests; one VICE class an interleave, `ChainK3`, `ChainK4`, `ChainK5`, `ChainK10`).
+
+**The layout tool.** `d64lay.Disk.add(name, data, k)` allocates as the 1541 DOS does, the way VICE's `c1541` writes it:
+- The first block goes on the free track nearest 18 (17 before 19), at its first free sector.
+- On the same track the next sector is s + k. When that passes the end it wraps, less the track's sector count and then one more if the result is above 0. If that sector is taken, the next free one upward.
+- A full track moves one further from 18 with the sector carried; past track 1 or 35, the other side starts next to 18 at 0 + k.
+- At k = 10 its chains equal `c1541`'s on nine multi-file cases (`D64LayC1541`): track and side changes, shared tracks, a full disk. Other interleaves use the same rule; no tool here writes them for a cross-check (cc1541 is not installed).
+
+**The algorithm** (`chainload.ChainLoad`; its state is about 100 bytes, listed in the module's header):
+1. **Learn.** The first command asks for the file's first block alone (the directory's T/S). Its load address fixes where every block goes: block j's 254 bytes at LOAD − 2 + 254 j, no buffer.
+2. **Predict.** From the anchor (the chain's next T/S, known by a link) and its index J, run the DOS's rule at interleave K over the sectors already accepted and the ones known to be another file's. That gives up to min(free sectors, N − J) predicted sectors, each with an index. Ask for all of them in one command. K starts at 10 and is learnt from the first pair of blocks on one track (the smallest k that takes the DOS from the first to the second).
+3. **Place.** Each delivered block goes straight to its predicted index; nothing is accepted yet. The guards:
+   - Only the file's last block (link track 0) may go at index N − 1, and nothing goes past it, so no byte is ever written past the file's end. The exception is the anchor itself: its identity is the chain's, and a directory count that is too short grows from it, one block a command.
+   - A rescued block (no sector id of its own: the identity contract under "R measured") is placed only when its own link agrees with the prediction: the next predicted sector, another track when it is the track's last predicted block, or the end when it is the file's last.
+4. **Walk.** From the anchor: accept the block at the walk's index only if its sector is the one the previous block's link named. Then follow its link. A loop on a track, a link off the track, more blocks on a track than sectors, or a chain running past the top of memory is a failure. On a track the file shares, the walk marks what the DOS skipped between two links (with K known) as another file's, and the next prediction leaves it out.
+5. **Re-ask.** What the walk did not reach is predicted again from the walk's anchor and asked again, keeping the blocks that are already in their right place. A link to another track starts that track. MAXCMD = 6 commands a track, then failure (the product falls back to the DOS).
+
+The host tests (`ChainUnit`, against `chainload.FakeDrive`, a rotation model) cover:
+- Every interleave from 1 to 11 is byte-exact, at one command a track plus the learning one.
+- Rescued blocks that are really the next sector are dropped by their links and asked again, and the file is still exact.
+- A directory count 30 short, 1 short, 1 long and 40 long: the file is exact, and not a byte is written before or after it.
+- A loop on one track, and one across tracks, fail.
+- A track shared with another file is learnt.
+
+**Measured.** VICE PAL, stock ROMs, screen on (`ChainK*` on c1d699c, 210 to 218 s each, three at once).
+- Timing: emulated cycles by the monitor's stopwatch, from h4's `prd` (the session start, the command) to a breakpoint at `dn`, summed over the commands.
+- The emulator stands still between commands, so the host's planning counts as nothing (about 21 `dos_next` steps a track: a few thousand cycles on the 6502, at most a slot).
+- The drive is booted once (DOS read of 18, boot, the streams, a session; not timed).
+- Each file: the directory block (18/1) by one command, then the file.
+- The disk: a one-block stub at 35/16 (VICE autostarts it), then BIG (177 blocks, tracks 17 to 9), SMALL (40, tracks 19 to 21) and MIX (60, from SMALL's last track 21 to 24, so track 21 is shared), at interleave k.
+- Every byte compared. Bytes a second count the PRG's bytes, the load address included (BIG 44,958, SMALL 10,160, MIX 15,140).
+
+| k | BIG: ms a block / B/s | SMALL | MIX (shared track) | commands BIG / SMALL / MIX |
+|---|---|---|---|---|
+| 3 | 43.9 / 5,782 | 45.8 / 5,542 | 52.4 / 4,819 | 10 / 4 / 7 |
+| 4 | 43.3 / 5,862 | 46.1 / 5,513 | 45.7 / 5,523 | 10 / 4 / 6 |
+| 5 | **43.2 / 5,883** | 46.3 / 5,480 | 47.1 / 5,355 | 10 / 4 / 6 |
+| 10 (stock) | 43.9 / 5,782 | **45.0 / 5,640** | 47.3 / 5,336 | 10 / 4 / 5 |
+
+- **Whole tracks do not depend on the interleave.** BIG's eight full tracks took the same time to the tenth of a millisecond at every k: 838 ms for the first track's 20 blocks, 860 to 910 for 21. The set read takes the sectors in the drive's own order whatever the chain's order is. SMALL's and MIX's full tracks did the same (631 and 681 ms).
+- **The interleave shows only on partial tracks.** These are a file's last track (BIG's 9 blocks on track 9: 615 ms at k 3 and 10, 509 at 4, 481 at 5) and shared ones.
+  - In zone 3 the drive steps 4 slots a block ("R measured"). k = 3 puts the file's sectors 3 apart, so every other one is missed and waits; k ≥ 4 fits.
+  - MIX's shared track 21 at k = 3 took three commands: the prediction ran into SMALL's sectors twice before the walk had marked them. At k 4 and 5 it took two, at k = 10 one, because SMALL's two sectors there come after MIX's 17 in the predicted order.
+- **Best interleave: 4 or 5,** the drive's step in zone 3 (3 would suit zones 0 to 2 when the rescue holds). It is worth 1 to 2% on a 177-block file. Stock 10 costs little: the loader does not need a re-laid disk.
+- **Against the session's ceiling.** Zone 3 at 4 slots a block is 38.1 ms a block (21 blocks in 4 revolutions), 6,050 B/s ("Acceptance", the lab line). BIG reaches 43.2 to 43.9, 87 to 88% of it. Where the rest goes, per full track (60 to 110 ms over the 800 of 4 revolutions):
+  - srv5's seek, about 61 ms a track: two 10 ms half-steps and 41 ms to settle (`srv5.s` `seek`).
+  - The wait for the first wanted header, up to a slot.
+  - The command, about 7 ms: the 4 ms session start (`h4` `sst`) and the 26 bytes up.
+- **With the directory block.** The first file read after boot paid 415 ms for 18/1 (head already on 18; two revolutions, not explained), the others 156 to 423 including the seek back. BIG at k 5 is then 44,958 B / 8.06 s = 5,580 B/s, and SMALL at k 10 4,566. For comparison, the outside yardstick ("Acceptance") puts the 1541-II with JiffyDOS at 3,746 and Action Replay 5 at 5,352, on hardware with the KERNAL `LOAD`. That is not like for like: VICE, no host time between commands, and a directory read of one block rather than a search.
+- The learning command (block 0 alone) took 121 to 260 ms, seek and rotational wait included. Those are paid by any scheme; its own cost is one more command, about 7 ms.
+
+**Drive-side chain walk (Q3): not worth it.** The option: srv5 reads each block's link (`$01FF`/`$01FE` in its buffer) and extends its own want, so the host sends one command a file instead of one a track.
+- A walk follows the chain in chain order. The next block is k slots on, and srv5 needs at least its step (3, or 4 in zone 3) between blocks. At the stock k = 10 that is 10 slots a block instead of 4: about 2.5 times slower than the set read. At k = step it can at best equal the set read, which already reads every sector of a track in drive order.
+- At best it saves the host's per-track work: about 7 ms of command a track, plus one learning command. For BIG that is 10 × 7 = 70 ms of 7.7 s, **about 1%**. Seek, settle and the first header's wait are paid either way.
+- That is far under the 25% bar, so it is not built.
+- The same arithmetic ranks what would pay, all on the drive side and none built here:
+  - Zone 3 at a step of 3, if the send fits 3 slots there: up to 25% on tracks 1 to 17.
+  - A faster seek: 61 ms a track, about 6% of BIG.
+
+**Host levers, not built.**
+- *Shared tracks:* the walk could move blocks already delivered to their true places, from their links, instead of asking again. It would need a 254-byte buffer for each cycle of moves, and only header-checked blocks could move (rescued ones are asked again). That would save MIX k 3's two re-asks, 650 ms of 3.1 s.
+- *The port's receive:* srv5 sends the sector first, then d254..d0, then d255. The destination is known from the first byte, but d0 and d1 (the link) arrive last in pass 1 and must go to LNK, not memory: at LOAD − 2 + 254 j they would land on the previous block's last two bytes. Block 0 goes to a scratch page (its load address is in it).
+
+**Not run.**
+- Hardware.
+- NTSC.
+- JiffyDOS ROMs.
+- A file found by name (the directory is a single block here).
+- A real 6502 port. `chainload.py` is the reference, and the time between commands is not measured.
+- `make test-host`, smoke (lab files only).
+
+Layouts at k ≠ 10 follow the rule as `c1541` applies it at 10; the 1541 ROM's own allocation was not traced.
