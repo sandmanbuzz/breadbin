@@ -1,0 +1,82 @@
+"""ldboot: the first stage of the standalone loader (loader lane D; fast2.md, "First stage (lane D)"). Lab code.
+
+  python3 experiments/gcr/ldboot.py --blocks 120 --out build/ldb.d64 [--il 4]
+
+Builds ld.s by ldtool.build (unchanged: its PRG becomes LD2) and lays out a D64 by the DOS's rule: the file
+first (the same chain ldtool embedded in LD2), then LD (ldb.s, the first stage the KERNAL loads), then LD2
+at interleave `il` (the stage's own reads; the KERNAL never reads it unless the stage falls back). LD is
+first in the directory: LOAD"*",8,1 and RUN start it."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+LAB = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(LAB))
+sys.path.insert(0, LAB)
+
+import ldtool  # noqa: E402
+
+
+def assemble(src, inc, defs=()):
+    """ca65/ld65 of src with the files in inc (name -> text) beside it; (bytes, labels)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for n, t in inc.items():
+            with open(os.path.join(tmp, n), "w") as f:
+                f.write(t)
+        obj, bin_, lbl, cfg = (os.path.join(tmp, "x." + e) for e in ("o", "bin", "lbl", "cfg"))
+        with open(cfg, "w") as f:
+            f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=rw; }\n")
+        subprocess.run(["ca65", "-g", "-I", tmp, "-I", LAB] + ["-D" + d for d in defs] + [src, "-o", obj], check=True)
+        subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
+        with open(bin_, "rb") as f:
+            return f.read(), ldtool.labels_of(lbl)
+
+
+def stage(t0, s0, ld2name):
+    cfg = "T0 = %d\nS0 = %d\nLD2N = %d\n.define LD2NAME %s\n" % (t0, s0, len(ld2name), ",".join(str(b) for b in ld2name))
+    return assemble(os.path.join(LAB, "ldb.s"), {"ldbcfg.inc": cfg})
+
+
+def build(prg, name=b"X", il=4, reserve=(), bench=False, ldname=b"LD", ld2name=b"LD2", **kw):
+    """prg: the file. Returns ldtool.build's dict with d64 replaced and: stage (LD's bytes), stage_blocks,
+    ld2 (LD2's bytes), ld2_chain, stage_labels."""
+    r = ldtool.build(prg, name, bench=bench, reserve=reserve, ldname=ld2name, **kw)
+    disk = ldtool.D64(reserve=reserve)
+    chain = disk.alloc(r["nblk"])
+    assert chain == r["chain"], "ldboot: the file's chain differs from the one LD2 embeds"
+    disk.write(name, prg, chain)
+    ld2 = r["prg"]
+    disk.IL = il
+    c2 = disk.alloc((len(ld2) + 253) // 254)
+    disk.IL = ldtool.D64.IL
+    disk.write(ld2name, ld2, c2)
+    code, lb = stage(c2[0][0], c2[0][1], ld2name)
+    nst = (len(code) + 253) // 254
+    sc = disk.alloc(nst)
+    disk.write(ldname, code, sc)
+    disk.dirs.insert(0, disk.dirs.pop())     # LD first: autostart loads it
+    r.update(d64=disk.finish(), stage=code, stage_blocks=nst, stage_chain=sc, ld2=ld2, ld2_chain=c2,
+             stage_labels=lb)
+    return r
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--blocks", type=int, default=120)
+    ap.add_argument("--il", type=int, default=4, help="LD2's interleave")
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "ldb.d64"))
+    a = ap.parse_args()
+    r = build(ldtool.test_file(a.blocks), il=a.il)
+    with open(a.out, "wb") as f:
+        f.write(r["d64"])
+    print(json.dumps({"d64": os.path.relpath(a.out, ROOT), "stage_bytes": len(r["stage"]),
+                      "stage_blocks": r["stage_blocks"], "stage_chain": r["stage_chain"],
+                      "ld2_blocks": len(r["ld2_chain"]), "ld2_chain": r["ld2_chain"],
+                      "file_tracks": sorted({t for t, _ in r["chain"]})}))
+
+
+if __name__ == "__main__":
+    main()
