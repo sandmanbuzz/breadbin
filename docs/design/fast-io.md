@@ -1,13 +1,15 @@
-# Fast disk I/O: paper design
+# Fast disk I/O
 
-Status: paper only (2026-10-31). No kernel changes. The hardware session is busy with IEC corner cases and has no VICE access yet, so everything here that depends on timing is a hypothesis to be checked, not a measurement. Companion to "Disk speed" in `docs/roadmap.md`, which holds the measured baseline (standard protocol: about 1.8 ms per byte, 0.55 s per block, boot about 70 blocks).
+Status (2026-11-26): built, and tested under VICE only. Sections 17 and 18 describe what is in the tree. Sections 1 to 16 are the research record from the paper stage (2026-10-31); they are kept as history and their "we will" and "not yet" wording is from that date. Companion to "Disk speed" in `docs/roadmap.md`, which holds the measured baseline (standard protocol: about 1.8 ms per byte, 0.55 s per block, boot about 70 blocks).
+
+Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out; 17.1), and `fast.km` (`mod load /lib/km/fast`), a block module for c64fs mounts on a stock 1541 that reads and writes whole blocks with its own drive code (17.2). Not yet proven on a physical drive, and the Ultimate's emulated 1541 has shown fallbacks to the standard path (17.3). Open: which path a JiffyDOS drive should use (18.7), and a faster raw-GCR path (18.9 to 18.11).
 
 ## 1. What we want
 
 - Faster reads **and writes** on 1541-class drives (stock and JiffyDOS), without making the core depend on either.
-- Code small enough to be worth it: the kernel has 6,079 bytes of room today, and M0-7 will squeeze it.
+- Code small enough to be worth it: `fast.km` costs the kernel no bytes (17.2); the JiffyDOS protocol's cost is in `iec.s`.
 - Everything probed at run time (platform tiers: Classic must still boot on the plain protocol).
-- Prefer code we may legally adopt and then compact over reimplementation.
+- Original or clean-room code under the licence policy (section 4).
 
 ## 2. The candidates
 
@@ -21,11 +23,15 @@ Status: paper only (2026-10-31). No kernel changes. The hardware session is busy
 | F | Cartridge fast loaders (Epyx, Action Replay...) | resident in the cartridge | their own drive code | fast | some | not adoptable |
 | G | sd2iec / SD2IEC-family fast protocols | their firmware is the *device* side; the host side is in the Jiffy/Dreamload/EPYX code of the KERNAL replacements | n/a | n/a | n/a | **GPLv2**: cannot be copied into an MIT tree without relicensing the whole kernel |
 
-Honest ranking for *this* project: E (principal, already decided) and D (cheap, fixes the hardware bench), then C (it is the only one that is adoptable code and helps stock drives), and B last and optional.
+Ranking at the paper stage: E (principal, already decided) and D (cheap, fixes the hardware bench), then C (the only adoptable code that helps stock drives), and B last and optional.
+
+As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped clean-room, 17.1), and a drive-side uploaded loader for the stock 1541 in C's role (`fast.km`, 17.2). `fastboot1541` itself was not adopted (3.1).
 
 ## 3. What is worth adopting
 
-### 3.1 `fastboot1541` (C): adopt, with credit
+### 3.1 `fastboot1541` (C): studied, not adopted
+
+Not adopted. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
 
 `start.s` is 199 lines; the whole scheme is one sector holding both the drive code and the host receive loop. Notes from reading it:
 
@@ -37,7 +43,7 @@ Honest ranking for *this* project: E (principal, already decided) and D (cheap, 
 
 Why it is the best fit: it works for stock and JiffyDOS drives alike, needs no knowledge of JiffyDOS, and its cost is almost all in the drive. Its limits: not for 1581 or Software IEC (those take other paths; NTH), and it replaces the *block* layer, not the file layer, which matches how Breadbin uses disks (`blk.s`, b-block reads).
 
-### 3.2 JiffyDOS (B): learn from, do not copy
+### 3.2 JiffyDOS (B): studied, then implemented clean-room (17.1)
 
 The ROM is proprietary. We use two clean public descriptions: Michael Steil's `cbmbus_doc` ("7 JiffyDOS.md") and the MEGA65 open-roms `Protocol-JiffyDOS.md`. The open-roms authors worked from bus logs only. Facts that matter to us (both documents agree):
 
@@ -328,7 +334,7 @@ Two pieces, both on by default and both switchable.
 For the drive without a JiffyDOS ROM. A kernel module, so it costs the kernel no bytes: three call sites in `blk.s` are named (`bread_io`, `bwrite_io`, `iclose_io`) and the module points them at itself while it is loaded.
 
 - **Licence and source.** Original work for this repo, written from the public description of the 1541 (its job queue at `$00`-`$05`, the header table at `$06`, the buffers at `$0300`-`$07FF`, VIA port B at `$1800`) and from the same byte protocol as 17.1 turned around: the drive side sends and receives the 2-bit pairs at the times the host's routines expect. No loader was copied or adapted: not Krill's, not Bitfire, not `fastboot1541` (whose idea of a drive-side job loop it shares; credit to Michael Steil for the documentation of both the protocol and the drive).
-- **Drive memory.** On a stock 1541 the kernel's `#` channel (secondary 2) gets buffer 2 (`$0500`; checked under VICE: the drive's channel table at `$022B` gives the channel, `$A7`+ its buffer). The drive code takes that buffer and its job slot (`$02`, header `$0A`/`$0B`) for the sector, and lives in buffers 0 and 1 (`$0300`-`$04FF`), which the module reserves with `#0` and `#1` on secondaries 4 and 5 so the DOS keeps them. Before uploading it checks that the drive is a 1541 (IRQ vector `$FE67`) and that the kernel's channel really has buffer 2. Any other answer and the drive is left alone (the standard path). The first layout assumed buffer 0 for the kernel's channel and never installed; the probe refused it as designed. **Hardware, 2026-11-18 (physical 1541, `experiments/iec-stall/drvdump.s`): the kernel's `#` channel got buffer 3 (`$0600`), not 2: `$A7` = 3, `$022D` = `$40`, and `U1:2 0 18 0` filled page `$0600`.** The DOS takes the highest free buffer first, so VICE's buffer 2 means 3 was busy there. A check that insists on buffer 2 refuses on this drive; derive the page from `$A7` instead (and expect `#0`..`#2` to be the free ones).
+- **Drive memory.** On a stock 1541 the kernel's `#` channel (secondary 2) gets buffer 2 (`$0500`; checked under VICE: the drive's channel table at `$022B` gives the channel, `$A7`+ its buffer). The drive code takes that buffer and its job slot (`$02`, header `$0A`/`$0B`) for the sector, and lives in buffers 0 and 1 (`$0300`-`$04FF`), which the module reserves with `#0` and `#1` on secondaries 4 and 5 so the DOS keeps them. Before uploading it checks that the drive is a 1541 (IRQ vector `$FE67`) and that the kernel's channel really has buffer 2. Any other answer and the drive is left alone (the standard path). The first layout assumed buffer 0 for the kernel's channel and never installed; the probe refused it as designed. **Hardware, 2026-11-18 (physical 1541, `tools/hw/drvdump.s`): the kernel's `#` channel got buffer 3 (`$0600`), not 2: `$A7` = 3, `$022D` = `$40`, and `U1:2 0 18 0` filled page `$0600`.** The DOS takes the highest free buffer first, so VICE's buffer 2 means 3 was busy there. A check that insists on buffer 2 refuses on this drive; derive the page from `$A7` instead (and expect `#0`..`#2` to be the free ones).
 - **Per block:** one `M-E` with the operation, track and sector behind it. The drive code runs the read job itself and sends status, 256 bytes and a checksum; for a write it takes 256 bytes and a checksum, writes only if they agree, verifies, and sends the status. No `U1`/`B-P`/`U2` command text, no status text, no second session.
 - **Failure rule.** Anything that goes wrong (the code does not answer, a job error, a checksum, a timeout) ends the fast try and the block is done again on the standard path, with the DOS's own retries and its error text. Three in a row and the drive is left alone until it is mounted again. ATN makes the drive code return to the DOS at any point.
 - **Timing.** The drive finds the host's "go" with a 7-cycle loop, so each of its port accesses lands in a window 7 cycles wide, and the clocks differ (PAL host 1.015 us per cycle, NTSC 0.978, drive 1.000). Send (the drive writes at 6, 17, 27, 38, 49 after it sees go; the host reads at its cycles 16, 26, 37, 48, 59): the previous pair is on the wire at least 1.4 us before each read and the next at least 0.28 us (PAL) after it. Line delay moves both the go and the drive's writes later, which is why the schedule sits on the early side. Receive (the host writes at 11, 24, 35, 48, 61; the drive reads at 13, 26, 37, 50): at least 1.2 us on both sides. `tools/test_fast_timing.py` checks the counts from the built module; `make MODFLAGS="-D SK2=18"` shifts a point for margin tests.

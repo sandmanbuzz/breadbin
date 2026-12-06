@@ -1,4 +1,4 @@
-"""Host tests for experiments/iec-stall/cfgdump.py against the fake Ultimate: full dump, privacy
+"""Host tests for tools/hw/cfgdump.py against the fake Ultimate: full dump, privacy
 redaction, GET-only, diff. No hardware."""
 import contextlib
 import io
@@ -10,7 +10,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "experiments", "iec-stall"))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "hw"))
 
 import cfgdump  # noqa: E402
 import fake_ultimate  # noqa: E402

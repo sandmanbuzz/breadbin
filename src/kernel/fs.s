@@ -289,7 +289,7 @@ iput_new:
         cpx ip_n
         bne @l
         ldx tmp2
-        jmp bwrite
+        jmp bdirty
 @r:     rts
 
 ; ino_off: A = ino -> Y = (ino & 3) * 64, its offset in the inode block (upstream 5f2a9ec)
@@ -419,13 +419,13 @@ balloc:
         ora tmp1
         sta (bp),y
         ldx tmp2
-        jsr bwrite
+        jsr bdirty
         bcs @r
         lda ba_dev
         ldx bm_res
         ldy bm_res+1
         jsr bget_buf
-        jsr bwrite
+        jsr bdirty
         bcs @r
         ldx bm_res
         ldy bm_res+1
@@ -490,7 +490,7 @@ bfree:
         and tmp0
         sta (bp),y
         ldx tmp2
-        jmp bwrite
+        jmp bdirty
 @r:     rts
 
 ; fs_count_free: A = dev -> X/Y = free blocks
@@ -615,7 +615,7 @@ bmap:
         lda bm_res+1
         sta (bp),y
         ldx tmp2
-        jsr bwrite
+        jsr bdirty
         bcs @r
         ldx bm_res
         ldy bm_res+1
@@ -870,7 +870,7 @@ fs_write:
         jsr bread
         bcs @err
         stx io_w
-        lda f_off           ; bp at the offset (bwrite sets it again)
+        lda f_off           ; bp at the offset (the next bread sets it again)
         sta bp
         ldy #0
 @cp:    lda (fb),y
@@ -879,7 +879,7 @@ fs_write:
         cpy io_n
         bne @cp
         ldx io_w
-        jsr bwrite
+        jsr bdirty
         bcs @err
         jsr io_advance
         ; size = max(size, off)
@@ -1000,7 +1000,7 @@ dir_put:
         cpx #15
         bne @n
         ldx io_w
-        jmp bwrite
+        jmp bdirty
 @r:     rts
 
 ; dir_add: add entry fs_name -> inode A to directory ci

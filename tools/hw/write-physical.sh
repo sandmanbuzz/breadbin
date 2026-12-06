@@ -2,7 +2,7 @@
 # Write a disk image to the physical 1541 (device 8) through the Ultimate, one command.
 #
 #   tools/with-lock -r ultimate -- ... (this script takes the lock itself; you do not need to)
-#   BREADBIN_ULTIMATE=HOST NIBBLER=PATH experiments/iec-stall/write-physical.sh IMAGE.d64
+#   BREADBIN_ULTIMATE=HOST NIBBLER=PATH tools/hw/write-physical.sh IMAGE.d64
 #
 # IMAGE.d64: a local file. Its sha256 must match IMAGE_SHA (default: the build of main 9cab610).
 # The physical disk is OVERWRITTEN with the image. Needs the owner's go for each write.

@@ -6,27 +6,27 @@ write it into a file. KIT is a directory holding the builds, each .prg with its 
 Everything runs under the machine lock. RES is a results prefix outside the repo.
 
 0. Config dump, before anything touches the machine
-   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 experiments/iec-stall/cfgdump.py RES-cfg-session-start.json
+   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 tools/hw/cfgdump.py RES-cfg-session-start.json
    (session.py also dumps at its own start and end: RES.tsv.cfg-start.json, RES.tsv.cfg-end.json)
 
 0a. Block 0, CPU-halt probe (H11), drive off or unplugged, ~5 min
-   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 experiments/iec-stall/haltprobe.py \
+   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 tools/hw/haltprobe.py \
        --idle 60 --r1 60 --r01 60 --r1000 60 --reu 60
    Gate: a gap of 150 cycles or more in any arm is reported before block 1 (protocol).
 
 0b. Config dump after block 0
-   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 experiments/iec-stall/cfgdump.py RES-cfg-after-block0.json
+   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 tools/hw/cfgdump.py RES-cfg-after-block0.json
    (list every non-default item in the log before block 1)
 
 D. Dry run (one K trial, owner watching the screen; not counted)
-   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 experiments/iec-stall/session.py \
-       experiments/iec-stall/plans/session1-dry.plan --image KIT/b8cc.prg --d64 KIT/b8cc.d64 \
+   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 tools/hw/session.py \
+       tools/hw/plans/session1-dry.plan --image KIT/b8cc.prg --d64 KIT/b8cc.d64 \
        --dma-image KIT/iostat-cache0.prg --out RES-dry.tsv --disk-id ID --control-file CTRLFILE \
        --commit "8cc3e57 disk; iostat <tip>" --drive-on-minutes-ago N
 
 1-3. Blocks 1, 2, 2b, 3 in one run (64 trials; hand actions: control disk, Breadbin disk, control disk)
-   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 experiments/iec-stall/session.py \
-       experiments/iec-stall/plans/session1.plan --image KIT/b8cc.prg --d64 KIT/b8cc.d64 \
+   BREADBIN_ULTIMATE=<ADDR> tools/with-lock -r ultimate -- python3 tools/hw/session.py \
+       tools/hw/plans/session1.plan --image KIT/b8cc.prg --d64 KIT/b8cc.d64 \
        --dma-image KIT/iostat-cache0.prg --out RES.tsv --disk-id ID --control-file CTRLFILE \
        --commit "8cc3e57 disk; iostat <tip>" --drive-on-minutes-ago N
    (--poll-mode none is the default: no reads during a trial. Preview without the network: add --dry-run.)

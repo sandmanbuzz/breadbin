@@ -6,6 +6,7 @@
 ; the process's save area, then restores another process the same way and
 ; returns (plp/rts) into *that* process's call to sched.
 .include "k.inc"
+.import bflush
 .import pbuf, p_lib, lib_unref
 
 .segment "BSS"
@@ -195,7 +196,7 @@ sched:
         lda #$ff
         sta cur
 @idle:  cli
-        nop
+        jsr bflush              ; nothing to run: write changed blocks back now (blk.s)
         sei
         ldx #MAXPROC-1
 @il:    lda p_state,x
@@ -503,6 +504,9 @@ find_pid:
 ; ---- syscalls ----
 sys_exit:
         and #$7f
+        pha
+        jsr bflush          ; a program's writes are on the disk before its parent goes on
+        pla
         jmp proc_exit
 
 ; wait(A = pid or $FF, X = flags) -> A = pid, X = exit code

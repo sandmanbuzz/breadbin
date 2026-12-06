@@ -9,8 +9,9 @@
 ; pending signals and deferred reschedules before going back to user code.
 .include "k.inc"
 .import sys_isatty, sys_conmode, sys_getuid, sys_setuid, sys_mount, sys_umount, sys_mntinfo, sys_diskio, sys_cache, sys_lseek, rgate, ejected
+.import sys_sync, bflush_due
 
-NSYS = 33               ; the page holds 3*NSYS (table) + 3*NSYS (records) + enter (about 36 bytes)
+NSYS = 34               ; the page holds 3*NSYS (table) + 3*NSYS (records) + enter (about 36 bytes)
 
 .export records
 .segment "JUMPTAB"
@@ -115,6 +116,8 @@ records:
         .byte 0
         .word sys_lseek-1
         .byte 0
+        .word sys_sync-1
+        .byte 0
 
 
 ; sys_return is reached only through the address `enter` pushes, so it need not share the
@@ -124,10 +127,16 @@ records:
 .segment "CODEHI"
 sys_return:
         php
-        sei
+        cli                     ; (the flush below needs the clock; in_kernel holds off preemption)
         pha
         txa
         pha
+        tya                     ; (Y too: the flush uses it)
+        pha
+        jsr bflush_due          ; changed blocks reach the disk within about 2 s (blk.s)
+        pla
+        tay
+        sei
         jsr check_signal
         lsr need_resched
         bcc @out

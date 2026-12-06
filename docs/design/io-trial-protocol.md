@@ -155,7 +155,7 @@ Every failure counts, including one next to a reported gate race; none is attrib
 
 ### Session 5 amendment (2026-11-11, after the scripts were built, before any session-5 trial)
 
-The scripts are `experiments/iec-stall/session5.py` (host tests `tools/test_session5.py`, VICE tests `tests/session5_vice.py`). Fixed before the first trial:
+The scripts are `tools/hw/session5.py` (host tests `tools/test_session5.py`, VICE tests `tests/session5_vice.py`). Fixed before the first trial:
 
 - **The tree.** The release tree is `fix/io-release` at `c67ec83` (kernel as `572e54a`; `c67ec83` only moves `tests/test_iec_fault.py` between shards), built clean (`build/rev.txt` without `+`; the script refuses otherwise).
 - **Disks, hands-free.** W needs a CBM disk with free blocks, since the release disk has none and W refuses on it. Each arm's disk is written onto the physical disk with the accepted imaging path (`nibsetup.sh up`, `nibcopy.py`, `nibsetup.sh down`): a blank CBM image for W, then the release image for B and R. Each write overwrites the physical disk and is announced in the log. The arms run one at a time (`session5.py w|b|r`), not as one plan, so no disk-swap prompt is needed.
@@ -181,7 +181,7 @@ The scripts are `experiments/iec-stall/session5.py` (host tests `tools/test_sess
 - **The gate race.** R cycle 1: a 1000-byte screen read at $0400 landed between two busy verdicts (busy again 0.41 s after it, sample $4F). The cycle passed. Recorded; by the rule above it changes nothing, and it is not a failure.
 - **Config.** Each arm set the session config and read it back, and restored it at the end; after R, SoftIEC was set back to Disabled (its state before session 5) and read back: Kernal ROM JiffyDOS-C64.bin, IEC Drive Disabled.
 - **Not done:** fresh media (the disk was rewritten from the image, not a new disk); a second R block with the cache off.
-- Files: `experiments/iec-stall/results/session5/` (w/b/r.tsv, session5.log.tsv, gate logs; r.gate.log gzipped). tools.d64 is not kept (`session5.py tools --tree TREE` rebuilds it).
+- Files: `experiments/io-stall-2026/results/session5/` (w/b/r.tsv, session5.log.tsv, gate logs; r.gate.log gzipped). tools.d64 is not kept (`session5.py tools --tree TREE` rebuilds it).
 
 ### Session 5, fresh media (2026-11-12, after the release landed)
 
@@ -202,4 +202,4 @@ The owner put in a new disk (contents disposable). The release image (86650ca, s
 - **Follow-up (not done; kernel change):** a single status read that starts with `'2'` ends a block read with no retry. Reading the status again before giving up, or retrying 2x on reads, would make a transient 2x, whatever its source, retried instead of fatal.
 - **B on the fresh disk** repeats the session-5 B result: 300 write-and-read-back cycles on the physical 1541, cache off, with no retry.
 - **Config.** Each arm read the config, set the session config (SoftIEC IEC Drive Disabled), read it back and restored what it had found, SoftIEC Enabled (`session5.log.tsv`, `config before` / `config after restore`). After the runs SoftIEC was turned off by hand, outside the harness; the PUT and its read-back (Kernal ROM JiffyDOS-C64.bin, IEC Drive Disabled) are `run2/config-after.txt`, copied from the session transcript.
-- Files: `experiments/iec-stall/results/session5-fresh/run1/` (R) and `run2/` (R, B, the R stall capture `r.capture.txt`, the raw stall dump `r-kernel.prg.stall` and the kernel labels `r-kernel.lbl`, both added past `.gitignore`); gate logs of R gzipped. tools.d64 and the kernel binary `r-kernel.prg` named in the capture are not kept: rebuild it from 86650ca.
+- Files: `experiments/io-stall-2026/results/session5-fresh/run1/` (R) and `run2/` (R, B, the R stall capture `r.capture.txt`, the raw stall dump `r-kernel.prg.stall` and the kernel labels `r-kernel.lbl`, both added past `.gitignore`); gate logs of R gzipped. tools.d64 and the kernel binary `r-kernel.prg` named in the capture are not kept: rebuild it from 86650ca.

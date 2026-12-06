@@ -555,7 +555,9 @@ class Format2(unittest.TestCase):
         d = Drive("1541", self.d64())
         s = BusSim({10: d})
         s.check(s.mount(10), "mount")
-        for i in range(40):
+        fs = mkimage.FS(mkimage.Image(bytearray(d.image)))
+        free = sum(1 for n in range(1, fs.lay.ninodes) if not fs.read_inode(n)["type"])
+        for i in range(min(40, free)):     # (the image's own files leave about 40 inodes)
             d.log.clear()
             s.store("/mnt/tmp/n%02d" % i, b"x")
         inode_reads = [c for c in d.log if c.startswith("U1")

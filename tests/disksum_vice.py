@@ -1,4 +1,4 @@
-"""VICE run of experiments/iec-stall/disksum/disksum.s (not discovered by the suite: no test_ prefix).
+"""VICE run of experiments/io-stall-2026/disksum/disksum.s (not discovered by the suite: no test_ prefix).
 
     tools/ci/run.sh test-only T="tests.disksum_vice"
 
@@ -15,7 +15,7 @@ import unittest
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(root, "tools"))
-sys.path.insert(0, os.path.join(root, "experiments", "iec-stall", "disksum"))
+sys.path.insert(0, os.path.join(root, "experiments", "io-stall-2026", "disksum"))
 import disksum as ds  # noqa: E402
 import vicetest  # noqa: E402
 
@@ -27,7 +27,7 @@ TIMEOUT = 900
 def assemble():
     d = tempfile.mkdtemp()
     o, b = os.path.join(d, "d.o"), os.path.join(d, "d.bin")
-    subprocess.run(["ca65", os.path.join(root, "experiments", "iec-stall", "disksum", "disksum.s"), "-o", o], check=True)
+    subprocess.run(["ca65", os.path.join(root, "experiments", "io-stall-2026", "disksum", "disksum.s"), "-o", o], check=True)
     subprocess.run(["ld65", "-t", "none", "-S", "0xC000", "-o", b, o], check=True)
     return open(b, "rb").read()
 

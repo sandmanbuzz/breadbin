@@ -1,7 +1,7 @@
 #!/bin/bash
 # Regression bisect on the physical drive: build COMMIT, write its disk image onto the physical 1541 with
 # mcdup (stock KERNAL host, clean bus), then boot its kernel N times by DMA and count the stalls.
-#   BREADBIN_ULTIMATE=host SCRATCH=dir tools/with-lock -r ultimate -- experiments/iec-stall/bisect.sh COMMIT [N]
+#   BREADBIN_ULTIMATE=host SCRATCH=dir tools/with-lock -r ultimate -- experiments/io-stall-2026/bisect.sh COMMIT [N]
 # Needs: cc65, the repository (it adds a worktree under $SCRATCH), the drive's disk already formatted.
 commit=$1; n=${2:-5}; H=$BREADBIN_ULTIMATE; here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
 S=${SCRATCH:-/tmp}; w="$S/bisect-$commit"
@@ -20,4 +20,4 @@ echo "== $commit: writing its image onto the physical disk"
 python3 "$here/mcdup.py" --dst 8 --image "$S/bis-$commit.d64" --label "BB ${commit:0:7}" || { echo "== $commit: COPY NOT CLEAN, not booting"; exit 1; }
 echo "== $commit: $n boots, stock KERNAL host, clean bus"
 rm -f "$S/bis-$commit.prg.stall"
-for i in $(seq $n); do echo -n "boot $i: "; timeout 230 python3 "$here/plainboot.py" "$S/bis-$commit.prg" 2>&1 | tail -1; done
+for i in $(seq $n); do echo -n "boot $i: "; timeout 230 python3 "$repo/tools/hw/plainboot.py" "$S/bis-$commit.prg" 2>&1 | tail -1; done

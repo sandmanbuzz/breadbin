@@ -41,6 +41,7 @@ SYS_MNTINFO  = SYS_BASE + 3*29
 SYS_DISKIO   = SYS_BASE + 3*30
 SYS_CACHE    = SYS_BASE + 3*31
 SYS_LSEEK    = SYS_BASE + 3*32   ; A = fd, X = whence, r0 + r1 lo = offset (24 bits, signed)
+SYS_SYNC     = SYS_BASE + 3*33   ; write every changed block back now; carry set (A = EIO) if a write-back failed
                                  ; -> r0 + r1 lo = the new position (r1 hi kept)
 
 ; argument registers (zero page, saved per process)

@@ -4,12 +4,12 @@
 Run every arm under the lock, with the address only in the environment:
 
     export BREADBIN_ULTIMATE=<host>      # never written to any file by this script
-    tools/with-lock -r ultimate -- python3 experiments/iec-stall/session5.py w --tree TREE --rev REV
-    tools/with-lock -r ultimate -- python3 experiments/iec-stall/session5.py b --tree TREE --rev REV
-    tools/with-lock -r ultimate -- python3 experiments/iec-stall/session5.py r --tree TREE --rev REV
-    tools/with-lock -r ultimate -- python3 experiments/iec-stall/session5.py plan experiments/iec-stall/plans/session5.plan --tree TREE --rev REV
-    python3 experiments/iec-stall/session5.py tools --tree TREE     # build the tools disk only; no network
-    python3 experiments/iec-stall/session5.py plan PLAN --tree TREE --dry-run
+    tools/with-lock -r ultimate -- python3 tools/hw/session5.py w --tree TREE --rev REV
+    tools/with-lock -r ultimate -- python3 tools/hw/session5.py b --tree TREE --rev REV
+    tools/with-lock -r ultimate -- python3 tools/hw/session5.py r --tree TREE --rev REV
+    tools/with-lock -r ultimate -- python3 tools/hw/session5.py plan tools/hw/plans/session5.plan --tree TREE --rev REV
+    python3 tools/hw/session5.py tools --tree TREE     # build the tools disk only; no network
+    python3 tools/hw/session5.py plan PLAN --tree TREE --dry-run
 
 REV must equal TREE/build/rev.txt and must not end in "+" (a dirty build): the run refuses otherwise.
 --no-prompt is refused for a plan that has W together with B or R (the disk in drive 8 changes between them);
@@ -724,7 +724,7 @@ class Arms:
         nread = labels["io_nread"]
         cmd = f"/mnt/wv {n} /home/s5b /bin/as {nread}"
         tsv.comment(f"arm B: N={n}; command {cmd!r}; wait {wait:.0f} s with no request; "
-                    f"program experiments/iec-stall/session5/wv.s, built against the release tree")
+                    f"program tools/hw/session5/wv.s, built against the release tree")
         start, t0 = now_iso(), self.clock.monotonic()
         row = dict(arm="B", start_iso=start, n=n, wait_s=f"{wait:.0f}", d64_sha=facts["d64_sha"])
         t = self.target_for_boot()
