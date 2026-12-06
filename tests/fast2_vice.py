@@ -74,7 +74,10 @@ class Fast2D81(unittest.TestCase):
                 t0 = cycles(v)
                 v.run("cp /mnt/as /dev/null", timeout=900)
                 print(f"with fast2, cp to null: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s ({len(want) / 254:.1f} data blocks)", file=sys.stderr)
+            t0 = cycles(v) if BENCH else 0
             self.assertEqual(v.run("cp /mnt/as /mnt/b", timeout=900), "")
+            if BENCH:
+                print(f"with fast2, cp to the 1581: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
             for i in range(int(os.environ.get("BREADBIN_F2_STRESS", "0"))):   # rounds of write then read (hf26's)
                 self.assertEqual(v.run("rm /mnt/c", timeout=300) if i else "", "")
                 self.assertEqual(v.run("cp /mnt/as /mnt/c", timeout=900), "")
