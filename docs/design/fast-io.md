@@ -25,13 +25,13 @@ Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out;
 
 Ranking at the paper stage: E (principal, already decided) and D (cheap, fixes the hardware bench), then C (the only adoptable code that helps stock drives), and B last and optional.
 
-As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped clean-room, 17.1), and a drive-side uploaded loader for the stock 1541 in C's role (`fast.km`, 17.2). `fastboot1541` itself was not adopted (3.1).
+As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped clean-room, 17.1), and a drive-side uploaded loader for the stock 1541 in C's role (`fast.km`, 17.2). `fastboot1541` itself was not adopted in the kernel (3.1); its wire is used, with credit, by the lab's first-stage loader (`experiments/gcr/ldb.s`, fast2.md "First stage (loader lane D)").
 
 ## 3. What is worth adopting
 
 ### 3.1 `fastboot1541` (C): studied, not adopted
 
-Not adopted. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
+Not adopted in the kernel. The lab's first-stage loader (`experiments/gcr/ldb.s`, 2026-12-06) takes its 2-bit wire verbatim (the nybble table, the VIC-bank EOR, the raster guard and both timed sequences; one cycle more on NTSC), credited to Michael Steil in the file's header. Source: `github.com/mist64/fastboot1541`, `start.s`; licence evidence: the README's "Do anything you want with it, but giving credit and emailing me about its use is very much appreciated". The email is the owner's to send. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
 
 `start.s` is 199 lines; the whole scheme is one sector holding both the drive code and the host receive loop. Notes from reading it:
 
