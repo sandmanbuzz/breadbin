@@ -2085,6 +2085,10 @@ class Ld(unittest.TestCase):
     EXTRA = ()
     RG15 = 0
     RESERVE = ()            # tracks the D64 marks used first (X in other zones)
+    K = 10                  # X's interleave (d64lay: the DOS's rule)
+    BEFORE = ()             # (name, blocks) files before X on the disk and in the directory
+    PATTERN = None          # the name LD looks for (default X)
+    RST = 0                 # test_run's expected reason (0: fast)
 
     def setUp(self):
         sys.path.insert(0, LAB)
@@ -2099,8 +2103,10 @@ class Ld(unittest.TestCase):
 
     def start(self, bench, tag, bad=None, nostart=False):
         prg = self.ldtool.test_file(self.BLOCKS)
-        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart)
-        img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
+        before = [(nm, self.ldtool.test_file(b, 7 + i)) for i, (nm, b) in enumerate(self.BEFORE)]
+        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart, k=self.K,
+                              before=before, pattern=self.PATTERN)
+        img = os.path.join(ROOT, "build", "ld_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
             f.write(r["d64"])
@@ -2130,6 +2136,9 @@ class Ld(unittest.TestCase):
         try:
             print("ld diag: regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
             print("ld diag: stack %s" % " ".join(v._cmd("m 01e0 01ff").split()), file=sys.stderr)
+            print("ld diag: %s" % {k: self.peek(v, L[k], 21).hex() for k in ("us", "pos", "own", "tu", "l0", "l1", "smap")},
+                  file=sys.stderr)
+            print("ld diag: dir pat %s" % self.peek(v, L["pat"], 16).hex(), file=sys.stderr)
             v._cmd("device 8:")
             print("ld diag: drive regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
             print("ld diag: drive zp %s" % " ".join(v._cmd("m 0000 002f").split()), file=sys.stderr)
@@ -2138,8 +2147,9 @@ class Ld(unittest.TestCase):
             v._cmd("x")
             print("ld diag: %s" % {k: self.peek(v, L[k], n).hex() for k, n in (
                 ("rst", 1), ("sesf", 1), ("res", 1), ("n", 1), ("nblk", 1), ("trk", 1), ("wcnt", 1), ("tries", 1),
-                ("ncmd", 1), ("nacc", 1), ("nrej", 1), ("nres", 1), ("hid", 6), ("idx", 1), ("rg15", 1), ("frm", 2),
-                ("tms", 16), ("ci", 1), ("s01", 1))}, file=sys.stderr)
+                ("ncmd", 1), ("nacc", 1), ("nplc", 1), ("nrej", 1), ("nres", 1), ("hid", 6), ("idx", 1), ("rg15", 1),
+                ("frm", 2), ("tms", 20), ("s01", 1), ("mode", 1), ("ftk", 1), ("fsc", 1), ("nn", 1), ("an", 1),
+                ("jj", 1), ("jb", 1), ("kil", 1), ("kkn", 1), ("lbad", 1), ("ncm", 1), ("jmx", 1))}, file=sys.stderr)
             print("ld diag: $01 %s, REC %s" % (self.peek(v, 1).hex(), self.peek(v, 0xce80, 40).hex()), file=sys.stderr)
             scr = self.peek(v, 0x0400, 1000)
             for i in range(0, 1000, 40):
@@ -2154,10 +2164,10 @@ class Ld(unittest.TestCase):
 
     def results(self, v, L):
         g = lambda name, n=1: self.peek(v, L[name], n)  # noqa: E731
-        st = {k: g(k)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nrej", "nres", "idx")}
+        st = {k: g(k)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nplc", "nrej", "nres", "idx", "kil", "kkn")}
         st["frame"] = int.from_bytes(g("frm", 2), "little")
-        tms = g("tms", 16)
-        st["t"] = [self.cycles(tms[i:i + 4]) for i in (0, 4, 8, 12)]
+        tms = g("tms", 20)
+        st["t"] = [self.cycles(tms[i:i + 4]) for i in (0, 4, 8, 12, 16)]
         return st
 
     def test_bench(self):
@@ -2176,7 +2186,7 @@ class Ld(unittest.TestCase):
             self.assertEqual(st["nacc"], r["nblk"])
             hz = 985248 if not self.RG15 else 1022727
             n = self.peek(v, L["logn"])[0] // 7
-            log = self.peek(v, L["log"], 7 * n) if n else b""
+            log = self.peek(v, L.get("log", 0x0334), 7 * n) if n else b""
             t = lambda ahi, blo: 65536 * (255 - blo) + 256 * (255 - ahi)  # noqa: E731  (h4's REC + 2, + 3)
             per = []
             for i in range(n):
@@ -2184,12 +2194,14 @@ class Ld(unittest.TestCase):
                 ms = (t(c, d) - t(a, b)) / (nr - 1) / (hz / 1000) if nr > 1 else 0
                 per.append((trk, nr, res, round(ms, 2)))
             print("ld commands (track, records, res, ms a block first to last): %s" % per, file=sys.stderr)
-            tb, tr, tq, _ = st["t"]
+            tb, tr, tq, _, td = st["t"]
             nbytes = len(prg) - 2
-            print("ld: boot %.3f s (KERNAL M-W, M-E, stream, session), read %.3f s (%d blocks: %.2f ms a block, "
-                  "%.0f B/s), QUIT and the DOS back %.3f s; total %.3f s, %.0f B/s" % (
-                      tb / hz, (tr - tb) / hz, r["nblk"], (tr - tb) / hz * 1000 / r["nblk"], nbytes / ((tr - tb) / hz),
-                      (tq - tr) / hz, tq / hz, nbytes / (tq / hz)), file=sys.stderr)
+            print("ld: K %d, boot %.3f s (KERNAL M-W, M-E, stream, session), directory %.3f s, file %.3f s (%d blocks: "
+                  "%.2f ms a block, %.0f B/s), read with the directory %.3f s (%.2f ms a block, %.0f B/s), QUIT and the "
+                  "DOS back %.3f s; total %.3f s, %.0f B/s" % (
+                      self.K, tb / hz, (td - tb) / hz, (tr - td) / hz, r["nblk"], (tr - td) / hz * 1000 / r["nblk"],
+                      nbytes / ((tr - td) / hz), (tr - tb) / hz, (tr - tb) / hz * 1000 / r["nblk"],
+                      nbytes / ((tr - tb) / hz), (tq - tr) / hz, tq / hz, nbytes / (tq / hz)), file=sys.stderr)
             v._cmd("f 0801 %04x 00" % (end - 1))
             v._cmd("> %04x 01" % L["bgo"])
             v._cmd("x")
@@ -2213,10 +2225,14 @@ class Ld(unittest.TestCase):
         v, r, prg = self.start(False, "run" + ("15" if self.RG15 else ""))
         L, end = r["labels"], r["file_end"]
         try:
-            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150, "X's RUN", L)
+            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150 if not self.RST else 400, "X's RUN", L)
             st = self.results(v, L)
             print("ld run: %s" % st, file=sys.stderr)
-            self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])
+            if st["rst"] != self.RST:
+                self.diag(v, L)
+            self.assertEqual(st["rst"], self.RST, "LD's reason (0: fast)")
+            if not self.RST:
+                self.assertEqual(st["nacc"], r["nblk"])
             self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the loaded memory")
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([end & 255, end >> 8]), "BASIC's end of program")
         finally:
@@ -2224,9 +2240,9 @@ class Ld(unittest.TestCase):
 
 
     def test_fallback(self):
-        """The loader told a wrong sector for the last block (a free one on its track): every READ of that track
-        rejects it (its link is not the chain's), MAXT commands, then QUIT, the KERNAL back, the KERNAL's LOAD
-        of the whole file and its RUN (rst 4)."""
+        """The loader never accepts the last block (BADT/BADS: a block that never reads right): MAXT commands
+        on its track without progress, then QUIT, the KERNAL back, the KERNAL's LOAD of the whole file (from
+        the cassette buffer) and its RUN (rst 4)."""
         v, r, prg = self.start(False, "fb" + ("15" if self.RG15 else ""), bad=self.BLOCKS - 1)
         L, end = r["labels"], r["file_end"]
         try:
@@ -2234,8 +2250,8 @@ class Ld(unittest.TestCase):
             st = self.results(v, L)
             print("ld fallback: %s" % st, file=sys.stderr)
             self.assertEqual(st["rst"], 4, "the fallback's reason: a track failed")
-            self.assertEqual(st["nacc"], r["nblk"] - 2, "all but the wrong block and the one linking to it")
-            self.assertGreaterEqual(st["nrej"], 8, "the wrong block rejected each command")
+            self.assertEqual(st["nacc"], r["nblk"] - 1, "the walk: all but the last block")
+            self.assertGreaterEqual(st["nrej"], 6, "the bad block rejected each command")
             self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the KERNAL-loaded memory")
         finally:
             v.close()
@@ -2275,6 +2291,64 @@ class LdZones(Ld):
 class LdNtsc(Ld):
     EXTRA = ("-ntsc",)
     RG15 = 1
+
+
+class LdK3(Ld):
+    """Lane C: X at interleave 3 (the chain predicted, K learnt from the first pair)."""
+    K = 3
+    test_fallback = None
+    test_no_session = None
+
+
+class LdK4(Ld):
+    """X at interleave 4 after nine 2-block files: X's entry is in the directory's second block, found by '?'."""
+    K = 4
+    BEFORE = tuple((b"F%d" % i, 2) for i in range(9))
+    PATTERN = b"?"
+    test_fallback = None
+    test_no_session = None
+
+
+class LdK5(Ld):
+    """X at interleave 5 after a 10-block file: X starts on that file's track (shared: the walk learns the
+    other file's sectors)."""
+    K = 5
+    BEFORE = ((b"B", 10),)
+    test_fallback = None
+    test_no_session = None
+
+
+class LdBig(Ld):
+    """X of 190 blocks: past the resident part, so after block 0 LD falls back (rst 7) and the KERNAL loads it
+    from the cassette buffer, over the resident part, and RUNs it."""
+    BLOCKS = 190
+    RST = 7
+    test_bench = None
+    test_fallback = None
+    test_no_session = None
+
+
+class LdMissing(Ld):
+    """A name not in the directory: rst 6, the KERNAL's LOAD fails too (FILE NOT FOUND): NEW, READY, no hang."""
+    PATTERN = b"NOPE"
+    test_bench = None
+    test_run = None
+    test_fallback = None
+    test_no_session = None
+
+    def test_missing(self):
+        v, r, prg = self.start(False, "miss")
+        L = r["labels"]
+        try:
+            self.wait(v, lambda: self.peek(v, L["rst"])[0] != 0 and self.peek(v, 0x2d, 2) == b"\x03\x08", 200,
+                      "LD's end", L)
+            st = self.results(v, L)
+            print("ld missing: %s" % st, file=sys.stderr)
+            self.assertEqual(st["rst"], 6)
+            self.assertEqual(self.peek(v, 0x0801, 2), b"\x00\x00", "NEW")
+            self.assertNotEqual(self.peek(v, 0x03fc)[0], 0xa5)
+        finally:
+            v.close()
 
 
 if __name__ == "__main__":

@@ -1,18 +1,19 @@
-; ld.s: the standalone loader, milestone M1a (fast2.md, "Standalone loader (lane B, 2026-12-06)"). A PRG
-; for a stock C64 KERNAL and a stock 1541: LOAD"LD",8,1 and RUN, and it loads FILE with srv5 and runs it.
-; Built by ldtool.py, which writes ldcfg.inc (the file's T/S chain, its load address, the name; RBASE).
+; ld.s: the standalone loader (fast2.md, "Standalone loader (lane B, 2026-12-06)" and "Chain loader (lane
+; C)"). A PRG for a stock C64 KERNAL and a stock 1541: LOAD"LD",8,1 and RUN, and it loads NAME with srv5 and
+; runs it. Built by ldtool.py, which writes ldcfg.inc (RBASE, the name's length), ldname.inc and ldres.inc.
 ;   1 the transient part (at $0801, overwritten by the file later): relocate the resident part to RBASE;
 ;     measure cycles a frame (RG 14 PAL, else RG 15: h4's four receive reads patched); build h4's UT
 ;     tables; by the KERNAL: OPEN 15, M-R the disk ID the DOS read from the headers, M-W boot.s to $0500
 ;     and M-E it (no CLOSE: no ATN until the session); stream srv5 and its tables (h4 pboot); a session.
-;   2 the resident part (RBASE up to $CFFF, BASIC banked out while it runs): one READ a track, the
-;     wanted set from the chain (nxw); each block checked and stored as it arrives (acc, h4's BHOOK);
-;     QUIT; the KERNAL's timer, the bus lines and its file table put back; wait for the DOS; RUN.
-;   Any failure falls back to the KERNAL's LOAD of the same file (QUIT first if a session ran).
+;   2 the resident part (RBASE up to $CFFF, BASIC banked out while it runs): the name in the directory
+;     (track 18), then the file along its T/S chain by prediction (lane A's chainload.py), each block
+;     checked and stored as it arrives (acc, h4's BHOOK); QUIT; the KERNAL's timer, the bus lines and its
+;     file table put back; wait for the DOS; RUN.
+;   Any failure falls back to the KERNAL's LOAD of the same name (QUIT first if a session ran).
 ; Contracts (fast2.md): the up-link is ATN, so every other device on the bus must be silenced or off (the
 ; VICE test has drive 8 alone; a silencer is not built in); screen on; interrupts off from the boot to QUIT.
 .setcpu "6502"
-.include "ldcfg.inc"            ; ldtool.py: RBASE, FILE_N/L/E/LB, NAMEN, SEED, BENCH
+.include "ldcfg.inc"            ; ldtool.py: RBASE, NAMEN, SEED, BENCH, BADT/BADS (a test's fault)
 LDR   = 1                       ; h4: no org, rts from the entries
 W2    = 1
 KRS   = 1
@@ -24,7 +25,7 @@ UT4   = $cd00
 REC   = $ce80                   ; h4's records, 5 a block, 21 at most a command
 DEST  = $cf                     ; the block's page (acc puts pg back after each block)
 BUFP  = DEST * 256
-MAXT  = 8                       ; commands a track before the fallback
+MAXT  = 6                       ; commands without progress (a track, the directory) before the fallback
 
 SETLFS = $ffba
 SETNAM = $ffbd
@@ -302,68 +303,317 @@ resld:
 ; ---- the resident part ----
         .org RBASE
         .include "h4.s"
-; nxw (lane A's interface, M1a's stub): the wanted set of track trk is every chain entry on trk not yet
-; read: smap[s] = its block number k, or $FF; wcnt the count. acc takes the blocks (BHOOK).
-nxw:    ldx #20
+
+; Lane C: the file is found by name in the directory and read along its T/S chain by prediction (lane A's
+; chainload.py, ported). The directory: READ 18/1 alone, then every sector of 18 not yet read, until the walk
+; from 18/1 along the links reaches a block whose entries hold the first match (dacc scans each block as it
+; comes). The file: the first command asks for its first block alone (the load address); then each command
+; asks for the blocks the DOS's rule predicts on the track from the anchor (the chain's next block, known by a
+; link) at interleave kil (10, then learnt from the first pair on one track). Each block goes straight to its
+; predicted index's place (facc); its link (d0, d1) is set aside in l0/l1, never stored. walk accepts along
+; the chain only (a block counts when the one before it names it), from the anchor; what it does not reach is
+; predicted and asked again. Per track (the arrays, by sector): pos the predicted index (from jb) or $FF;
+; own[i] the sector whose bytes sit at index jb + i, $FF none; us bit 0 accepted, bit 1 another file's (the
+; DOS skipped it); tu dos_next's used set. In the directory phase pos is the match's track ($FF a match that is
+; not a closed PRG), own its sector, tu its block count, us read.
+
+nsec:   ldx #21                 ; X: the sectors of track A
+        cmp #18
+        bcc nsx
+        ldx #19
+        cmp #25
+        bcc nsx
+        ldx #18
+        cmp #31
+        bcc nsx
+        ldx #17
+nsx:    rts
+
+; newtrk: track A, its anchor X (index jj)
+newtrk: sta trk
+        stx an
+        jsr nsec
+        stx nsc
+        lda jj
+        sta jb
+        ldx #20
+nt0:    lda #0
+        sta us,x
         lda #$ff
-nw1:    sta smap,x
+        sta own,x
         dex
-        bpl nw1
+        bpl nt0
         inx
-        stx wcnt
-nw2:    lda ct,x
-        cmp trk                 ; bit 7 (read) never matches
-        bne nw3
-        ldy cs,x
-        txa
-        sta smap,y
-        inc wcnt
-nw3:    inx
-        cpx #FILE_N
-        bne nw2
+        stx ncm
+        stx kkn                 ; the interleave learnt again on every track (a full track hides it)
         rts
 
-rmain:  lda #0
-        sta ci
-rm1:    ldx ci                  ; the next track: the first block not read yet
-rm2:    cpx #FILE_N
-        beq rm4
-        lda ct,x
-        bpl rm3
+; dnx: the DOS's next sector after A at interleave kv over the used set tu (d64lay.dos_next); carry set: none
+dnx:    sta dsv
+        ldx #0
+        ldy #0
+dx0:    lda tu,x
+        beq dx1
+        iny
+dx1:    inx
+        cpx nsc
+        bne dx0
+        cpy nsc
+        bcs dx9                 ; full
+        lda dsv
+        clc
+        adc kv
+        cmp nsc
+        bcc dx4
+        sbc nsc
+        beq dx3
+        sbc #1                  ; (carry set)
+dx3:    cmp nsc                 ; an interleave learnt on a longer track
+        bcc dx4
+        sbc nsc
+        jmp dx3
+dx4:    tax
+dx5:    lda tu,x
+        beq dx6
         inx
-        jmp rm2
-rm3:    stx ci
-        sta trk
-        jsr track
-        bcc rm1
-        lda #4                  ; a track failed MAXT commands
-        jmp fback
-rm4:    ldx #4
-        jsr snap                ; tr: every block read
-        jsr quit
-        jsr rest
-        jsr dwait
-        bcc rm5
-        lda #5                  ; the DOS did not come back: the file is in; READY with its pointers, no RUN
-        sta rst
-        lda #<FILE_E
-        ldx #>FILE_E
-        jsr ptrs
-        jmp ready
-rm5:    ldx #8
-        jsr snap                ; tq: QUIT and the DOS back
-.ifdef BENCH
-        jsr bench
-.endif
-        lda #<FILE_E
-        ldx #>FILE_E
-        jmp run
+        cpx nsc
+        bne dx5
+        ldx #0
+        beq dx5
+dx6:    txa
+        clc
+dx9:    rts
 
-; track: READs of trk until every wanted block is in (carry clear), MAXT commands at most (carry set)
-track:  jsr nxw
+; tuc: tu = us AND A (bit 0: the accepted; 3: the accepted and another file's)
+tuc:    sta dsv
+        ldx #20
+tc0:    lda us,x
+        and dsv
+        sta tu,x
+        dex
+        bpl tc0
+        rts
+
+wclr:   ldx #20                 ; nothing predicted, then (wcs) nothing wanted; the directory phase keeps pos
+        lda #$ff
+wc0:    sta pos,x
+        dex
+        bpl wc0
+wcs:    ldx #20
+        lda #$ff
+wc1:    sta smap,x
+        dex
+        bpl wc1
+        inx
+        stx wcnt
+        rts
+
+; plan (chainload.plan): smap the sectors to ask (wcnt), pos every predicted sector's index
+plan:   jsr wclr
+        lda ldk
+        bne pl1
+        ldx an                  ; the first command: block 0 alone
         lda #0
-        sta tries
-tk1:    jsr mkcmd
+        sta pos,x
+        sta smap,x
+        inc wcnt
+        rts
+pl1:    lda jj
+        cmp nn
+        bcc pl2
+        lda #1                  ; the chain is longer than the directory says: one block a command
+        sta grow
+pl2:    lda #3
+        jsr tuc
+        ldx #0
+        ldy #0
+pl3:    lda tu,x
+        beq pl4
+        iny
+pl4:    inx
+        cpx nsc
+        bne pl3
+        sty mcnt
+        lda grow
+        beq pl5
+        lda #1
+        bne pl6
+pl5:    lda nsc                 ; min(the free sectors, N - J)
+        sec
+        sbc mcnt
+        sta mcnt
+        lda nn
+        sec
+        sbc jj
+        cmp mcnt
+        bcs pl7
+pl6:    sta mcnt
+pl7:    lda jj
+        sec
+        sbc jb
+        sta pix
+        lda an
+        sta psx
+pl8:    ldx psx
+        lda pix
+        sta pos,x
+        tay
+        lda own,y
+        cmp psx
+        beq pl9                 ; in its place already
+        lda pix
+        sta smap,x
+        inc wcnt
+pl9:    lda #1
+        sta tu,x
+        inc pix
+        dec mcnt
+        beq plx
+        lda kil
+        sta kv
+        lda psx
+        jsr dnx
+        bcs plx
+        sta psx
+        jmp pl8
+plx:    rts
+
+; walk (chainload.walk): A 0 more, 1 a new track, 2 done (eb blocks, el the last one's d1); carry set: broken
+walk:   lda jj
+        sec
+        sbc jb
+        cmp nsc
+        bcs wkf                 ; more blocks on the track than sectors
+        tax
+        lda own,x
+        cmp an
+        bne wkm
+        ldx an
+        lda l0,x
+        sta lkt
+        lda l1,x
+        sta lks
+        lda us,x
+        ora #1
+        sta us,x
+        inc jj
+        beq wkf
+        inc nacc
+        lda #0
+        sta ncm                 ; progress
+        lda lkt
+        bne wk1
+        lda jj
+        sta eb
+        lda lks
+        sta el
+        lda #2
+        clc
+        rts
+wk1:    cmp trk
+        beq wk2
+        cmp #1                  ; another track
+        bcc wkf
+        cmp #36
+        bcs wkf
+        jsr nsec
+        cpx lks
+        bcc wkf
+        beq wkf
+        lda lkt
+        ldx lks
+        jsr newtrk
+        lda #1
+        clc
+        rts
+wkm:    lda #0
+        clc
+        rts
+wkf:    sec
+        rts
+wk2:    ldx lks                 ; the same track: no loop, on the track
+        cpx nsc
+        bcs wkf
+        lda us,x
+        lsr
+        bcs wkf
+        lda kkn
+        bne wk4
+        lda #1                  ; the track's first pair: the last interleave if it fits, else the smallest
+        jsr tuc
+        lda kil
+        sta kv
+        lda an
+        jsr dnx
+        bcs wk3a
+        cmp lks
+        beq wk3y
+wk3a:   lda #1
+        sta kv
+wk3:    lda an
+        jsr dnx
+        bcs wk3n
+        cmp lks
+        beq wk3y
+wk3n:   inc kv
+        lda kv
+        cmp nsc
+        bcc wk3
+        bcs wk6
+wk3y:   lda kv
+        sta kil
+        inc kkn
+        bne wk6
+wk4:    lda us,x                ; what the DOS skipped from an to lks is another file's
+        and #$fd
+        sta us,x
+        lda #3
+        jsr tuc
+        lda kil
+        sta kv
+        lda an
+        jsr dnx
+        bcs wk6
+        ldy nsc
+wk5:    cmp lks
+        beq wk6
+        tax
+        lda us,x
+        lsr
+        bcs wk5a
+        lda #2
+        sta us,x
+wk5a:   inx
+        cpx nsc
+        bcc wk5b
+        ldx #0
+wk5b:   txa
+        dey
+        bne wk5
+wk6:    lda lks
+        sta an
+        jmp walk
+
+; jbase: A the block index j; w0/w1 its page base LOAD - 4 + 254 j (byte y of the block goes to base + y)
+jbase:  sta w1
+        asl
+        sta w0
+        lda #0
+        rol
+        sta dsv
+        lda lm4l
+        sec
+        sbc w0
+        sta w0
+        lda lm4h
+        sbc dsv
+        clc
+        adc w1
+        sta w1
+        rts
+
+; cmd: one READ of trk for the smap set; ncmd counts
+cmd:    jsr mkcmd
         lda wcnt
         sta nblk
         lda #$80                ; no sector: no rescue on a first record
@@ -373,14 +623,155 @@ tk1:    jsr mkcmd
 .ifdef BENCH
         jsr blog
 .endif
-        lda wcnt
-        beq tk2
+        rts
+
+rmain:  lda #0
+        sta $0801               ; RUN only if a program lands at $0801 (run)
+        sta $0802
+        sta jj
+        sta tries
+        lda #$80
+        sta mode
+        lda #18
+        ldx #1
+        jsr newtrk
+rd1:    jsr wcs                 ; the directory: 18/1 alone first, then every sector not yet read
+        ldx #1
+rd2:    lda us,x
+        bne rd3
+        lda #0
+        sta smap,x
+        inc wcnt
+        lda tries
+        beq rd4
+rd3:    inx
+        cpx #19
+        bne rd2
+rd4:    jsr cmd
+        jsr dwk
+        bcs rdf
+        bne rf0
         inc tries
         lda tries
         cmp #MAXT
-        bcc tk1
-        rts                     ; carry set
-tk2:    clc
+        bcc rd1
+rdf:    lda #6                  ; not found, not a closed PRG, a broken directory
+        jmp fback
+rf0:    ldx #16
+        jsr snap                ; td: the directory read
+        lda #0                  ; the file
+        sta mode
+        sta grow
+        sta ldk
+        sta kkn
+        sta lbad
+        lda #10
+        sta kil
+        lda ftk
+        beq rdf
+        cmp #36
+        bcs rdf
+        jsr nsec
+        cpx fsc
+        bcc rdf
+        beq rdf
+        lda ftk
+        ldx fsc
+        jsr newtrk
+rf1:    lda lbad
+        bne r7
+        lda ldk
+        beq rf2
+        lda jmx
+        cmp nn
+        bcc r7                  ; the directory's count does not fit below the resident part
+rf2:    jsr plan
+        lda wcnt
+        beq r8
+        inc ncm
+        lda ncm
+        cmp #MAXT + 1
+        bcs r4
+        jsr cmd
+        jsr walk
+        bcs r8
+        cmp #2
+        bne rf1
+        jmp rok
+r4:     lda #4                  ; MAXT commands on a track without the walk moving
+        jmp fback
+r7:     lda #7                  ; the load address or the size: not for the fast path
+        jmp fback
+r8:     lda #8                  ; the chain is broken (a loop, a link off the disk), or nothing to ask
+        jmp fback
+
+rok:    ldx #4
+        jsr snap                ; tr: every block read
+        lda eb                  ; the end: base(eb - 1) + el + 1
+        sec
+        sbc #1
+        jsr jbase
+        lda w0
+        sec
+        adc el
+        sta fend
+        lda w1
+        adc #0
+        sta fend + 1
+        jsr quit
+        jsr rest
+        jsr dwait
+        bcc rm5
+        lda #5                  ; the DOS did not come back: the file is in; READY with its pointers, no RUN
+        sta rst
+        lda fend
+        ldx fend + 1
+        jsr ptrs
+        jmp ready
+rm5:    ldx #8
+        jsr snap                ; tq: QUIT and the DOS back
+.ifdef BENCH
+        jsr bench
+.endif
+        lda fend
+        ldx fend + 1
+        jmp run
+
+; dwk: the directory walk from 18/1: A 0 more (a block not read yet), 1 found (ftk, fsc, nn); carry set: not
+; found or the directory broken
+dwk:    lda #1
+        sta dcs
+        lda #20
+        sta dcnt
+dk0:    ldx dcs
+        lda us,x
+        beq dkm
+        lda pos,x
+        beq dk1
+        cmp #$ff
+        beq dkf
+        sta ftk
+        lda own,x
+        sta fsc
+        lda tu,x
+        sta nn
+        lda #1
+        clc
+        rts
+dk1:    lda l0,x
+        cmp #18
+        bne dkf                 ; the end (0): not found; another track: broken
+        lda l1,x
+        beq dkf
+        cmp #19
+        bcs dkf
+        sta dcs
+        dec dcnt
+        bne dk0
+dkf:    sec
+        rts
+dkm:    lda #0
+        clc
         rts
 
 ; mkcmd: a READ for trk (srv4's frame, test_gcr_write.Srv4.cmd): op $1F with the density, trk (the drive's
@@ -433,10 +824,8 @@ mc6:    eor cmdb,x
 
 ; acc (h4's BHOOK): the record just stored; the block raw at BUFP. A plain record: the header checksum
 ; (s ^ trk ^ the disk ID) must hold. A rescued one (sector | $40, srv5's late block) counts only as the
-; drive makes it: the previous record sector - 3 with the same header checksum (Srv4.parse). Then the
-; sector must be wanted, its link (d0, d1) the chain's next block (or 0, the last byte), block 0's load
-; address the file's, the XOR of the 256 bytes the drive's checksum. The data goes to its place as it is
-; decoded (the dest of a rejected block is rewritten when the block comes again: it stays wanted).
+; drive makes it: the previous record sector - 3 with the same header checksum (Srv4.parse); the directory
+; takes no rescued block. Then the directory's (dacc) or the file's (facc).
 acc:    dec pg                  ; one buffer page
         lda #0
         sta rsf
@@ -462,133 +851,312 @@ ac0a:   and #$3f
         lda s
         sta lnew                ; the mark as the drive makes it
         inc rsf
-        jmp ac2
+        bit mode
+        bmi arj
+        jmp facc
 ac1:    sta s
         eor trk
         eor idx
         cmp hkw
         bne arj
-ac2:    ldx s
-        cpx #21
-        bcs arj
-        lda smap,x
-        cmp #$ff
-        beq arj                 ; not wanted, or in already
-        sta k
-        lda #0
-        sta xs
-        ldy #2
-        lda k
-        bne ac3
-        ldy #4
-ac3:    sty off
-        ldy #0
-ac4:    ldx BUFP,y              ; the link (and block 0's load address): decoded in place
-        lda U2,x
-        sta BUFP,y
-        eor xs
-        sta xs
-        iny
-        cpy off
-        bne ac4
-        ldx k
-        inx
-        cpx #FILE_N
-        beq ac5
-        lda ct,x
-        and #$7f
-        cmp BUFP
-        bne arj
-        lda cs,x
-        cmp BUFP + 1
-        bne arj
-        jmp ac6
+        bit mode
+        bmi dacc
+        jmp facc
 arj:    inc nrej
-        jmp aex
-ac5:    lda BUFP
-        bne arj
-        lda BUFP + 1
-        cmp #FILE_LB
-        bne arj
-ac6:    lda k
-        bne ac7
-        lda BUFP + 2
-        cmp #<FILE_L
-        bne arj
-        lda BUFP + 3
-        cmp #>FILE_L
-        bne arj
-ac7:    lda k                   ; the page's base: FILE_L - 4 + 254 k
-        asl
-        sta w0
-        lda #0
-        rol
-        sta w1
-        lda #<(FILE_L - 4)
-        sec
-        sbc w0
-        sta ad1 + 1
-        sta ad2 + 1
-        lda #>(FILE_L - 4)
-        sbc w1
-        clc
-        adc k
-        sta ad1 + 2
-        sta ad2 + 2
-        ldy off
-        ldx k
-        inx
-        cpx #FILE_N
-        beq ac9
-ac8:    ldx BUFP,y              ; 24 cycles a byte
-        lda U2,x
-ad1:    sta $ffff,y
-        eor xs
-        sta xs
-        iny
-        bne ac8
-        beq acx
-ac9:    ldx BUFP,y              ; the last block: up to FILE_LB
-        lda U2,x
-ad2:    sta $ffff,y
-        eor xs
-        sta xs
-        iny
-.if FILE_LB < 255
-        cpy #FILE_LB + 1
-        bne ac9
-aca:    ldx BUFP,y              ; the rest only counts in the XOR
-        lda U2,x
-        eor xs
-        sta xs
-        iny
-        bne aca
-.else
-        bne ac9
-.endif
-acx:    lda xs
-        cmp ckw
-        beq acy
-        jmp arj
-acy:
-        ldx s
-        lda #$ff
-        sta smap,x
-        ldx k
-        lda ct,x
-        ora #$80
-        sta ct,x
-        dec wcnt
-        inc nacc
-        lda rsf
-        beq aex
-        inc nres
 aex:    lda lnew
         sta lsec
         lda hkw
         sta lhk
         lda secw
         rts
+
+; dacc: a directory block, wanted: decoded in place, the XOR checked; its link; the first entry (not
+; scratched) whose name matches pat ('?' one character, '*' the rest) into pos/own/tu
+dacc:   ldx s
+        cpx #19
+        bcs arj
+        lda smap,x
+        cmp #$ff
+        beq arj
+        ldy #0
+        sty xs
+da0:    ldx BUFP,y
+        lda U2,x
+        sta BUFP,y
+        eor xs
+        sta xs
+        iny
+        bne da0
+        cmp ckw
+        bne arj
+        ldx s
+        lda BUFP
+        sta l0,x
+        lda BUFP + 1
+        sta l1,x
+        lda #1
+        sta us,x
+        lda #0
+        sta pos,x
+        sta zp
+        lda #>BUFP
+        sta zp + 1
+de0:    ldy #2
+        lda (zp),y
+        beq de8                 ; scratched
+        ldx #0
+        ldy #5
+de1:    lda pat,x
+        cmp #'*'
+        beq de5
+        cmp #'?'
+        beq de2
+        cmp (zp),y
+        bne de8
+de2:    iny
+        inx
+        cpx #16
+        bne de1
+de5:    ldx s                   ; the first match: the DOS decides anything but a closed PRG
+        ldy #2
+        lda (zp),y
+        and #$bf
+        cmp #$82
+        bne de6
+        iny
+        lda (zp),y
+        beq de6
+        sta pos,x
+        iny
+        lda (zp),y
+        sta own,x
+        ldy #31
+        lda (zp),y
+        beq de7
+        lda #$ff                ; 256 blocks or more: past any fast load (jmx)
+        bne de9
+de7:    dey
+        lda (zp),y
+de9:    sta tu,x
+        jmp aex
+de6:    lda #$ff
+        sta pos,x
+        jmp aex
+de8:    lda zp
+        clc
+        adc #32
+        sta zp
+        bne de0
+        jmp aex
+
+; facc (chainload.take): a file block. Its sector predicted (pos: index i, j = jb + i); the link d0, d1 set
+; aside (l0/l1, never stored: at its place it would be the previous block's last two bytes); only the file's
+; last block goes at N - 1 and none past it (but the anchor: a short directory count grows from it); a
+; rescued block only when its link agrees with the prediction; block 0 checked whole before its load address
+; is believed. Then the bytes go to their place as they are decoded (24 cycles a byte), the last block's up
+; to its d1; own[i] is $FF while they are written and s once the XOR holds.
+arj1:   jmp arj
+facc:
+.ifdef BADT
+        lda trk                 ; the fallback's test: one sector never accepted
+        cmp #BADT
+        bne fa0
+        lda s
+        cmp #BADS
+        beq arj1
+fa0:
+.endif
+        ldx s
+        cpx nsc
+        bcs arj1
+        lda pos,x
+        cmp #$ff
+        beq arj1
+        sta ii
+        clc
+        adc jb
+        bcs arj2
+        sta k
+        ldy #2
+        cmp #0
+        bne fa1
+        ldy #4
+fa1:    sty off
+        ldy #0
+        sty xs
+fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded in place
+        lda U2,x
+        sta BUFP,y
+        eor xs
+        sta xs
+        iny
+        cpy off
+        bne fa2
+        lda grow                ; the overrun guard
+        bne fa4
+        lda k
+        cmp jj
+        bne fa3
+        lda s
+        cmp an
+        beq fa4                 ; the anchor: the chain's own
+fa3:    lda k
+        cmp nn
+        bcs arj2                ; past N - 1
+        clc
+        adc #1
+        cmp nn
+        bne fa4
+        lda BUFP                ; at N - 1: the last block only
+        bne arj2
+fa4:    lda rsf
+        beq fa8
+        ldx ii                  ; a rescued block: its link must agree with the prediction
+        inx
+        stx dsv
+        lda BUFP
+        bne fa5
+        lda grow                ; the end: the file's last
+        bne fa8
+        lda k
+        clc
+        adc #1
+        cmp nn
+        beq fa8
+arj2:   jmp arj
+fa5:    cmp trk
+        bne fa6
+        ldx BUFP + 1            ; the same track: the sector predicted next
+        cpx nsc
+        bcs arj2
+        lda pos,x
+        cmp dsv
+        beq fa8
+        bne arj2
+fa6:    ldx nsc                 ; another track: nothing predicted after it here
+        dex
+fa7:    lda pos,x
+        cmp dsv
+        beq arj2
+        dex
+        bpl fa7
+fa8:    lda k
+        bne fb0
+        ldy #4                  ; block 0: the whole XOR first, then the load address
+        lda xs
+fa9:    ldx BUFP,y
+        eor U2,x
+        iny
+        bne fa9
+        cmp ckw
+        bne arj2
+        lda BUFP + 3
+        cmp #$04
+        bcc fbad                ; below $0400: the KERNAL's tables, the stack, zero page
+        lda BUFP + 2
+        clc
+        adc #<252
+        tax
+        lda BUFP + 3
+        adc #0
+        cmp #>RBASE
+        bcs fbad                ; block 0 must fit below the resident part
+        lda BUFP + 2
+        sta ldl
+        sec
+        sbc #4
+        sta lm4l
+        lda BUFP + 3
+        sta ldh
+        sbc #0
+        sta lm4h
+        lda #<(RBASE + 2)       ; jmx: blocks j < jmx fit whole (LOAD - 2 + 254 (j + 1) <= RBASE)
+        sec
+        sbc ldl
+        sta w0
+        lda #>(RBASE + 2)
+        sbc ldh
+        sta w1
+        ldx #0
+fa10:   lda w0
+        sec
+        sbc #254
+        sta w0
+        lda w1
+        sbc #0
+        sta w1
+        bcc fa11
+        inx
+        bne fa10
+fa11:   stx jmx
+        inc ldk
+        bne fb1
+fbad:   lda #1
+        sta lbad
+arjc:   jmp arj
+fb0:    cmp jmx
+        bcs arjc                ; past the resident part
+fb1:    ldx ii
+        lda #$ff
+        sta own,x
+        lda k
+        jsr jbase
+        lda w0
+        sta ad1 + 1
+        sta ad2 + 1
+        lda w1
+        sta ad1 + 2
+        sta ad2 + 2
+        ldy off
+        lda BUFP
+        beq fb3
+fb2:    ldx BUFP,y              ; 24 cycles a byte
+        lda U2,x
+ad1:    sta $ffff,y
+        eor xs
+        sta xs
+        iny
+        bne fb2
+        beq fb6
+fb3:    ldx BUFP + 1            ; the last block: up to d1
+        inx
+        stx dsv
+        beq fb4                 ; d1 255: all of it
+        cpx off
+        bcc fb5
+        beq fb5
+fb4:    ldx BUFP,y
+        lda U2,x
+ad2:    sta $ffff,y
+        eor xs
+        sta xs
+        iny
+        cpy dsv
+        bne fb4
+        tya
+        beq fb6
+fb5:    ldx BUFP,y              ; the rest only counts in the XOR
+        lda U2,x
+        eor xs
+        sta xs
+        iny
+        bne fb5
+fb6:    lda xs
+        cmp ckw
+        bne arjc
+        ldx s
+        lda BUFP
+        sta l0,x
+        lda BUFP + 1
+        sta l1,x
+        txa
+        ldx ii
+        sta own,x
+        inc nplc
+        lda rsf
+        beq fb7
+        inc nres
+fb7:    jmp aex
 
 quit:   ldx #CMDN - 1
 qu1:    lda qframe,x
@@ -663,31 +1231,76 @@ dw6:    lda $dd00
         sta $dd00
         rts
 
-; fback: the fallback, A the reason: QUIT if a session ran, the KERNAL back, LOAD"FILE",8,1 by the ROM
+; fback: the fallback, A the reason: QUIT if a session ran, the KERNAL back, then LOAD"NAME",8,1 by the ROM
+; from the cassette buffer (tramp): the file may be loaded over the resident part (too big for the fast path)
 fback:  sta rst
         lda sesf
-        beq fb1
+        beq fb8
         jsr quit
-fb1:    jsr rest
+fb8:    jsr rest
         jsr dwait
-        bcs fb3                 ; no DOS: the KERNAL's handshake would wait for ever, so no LOAD
-        jsr kload
-        bcc fb2
-fb3:    lda #0                  ; the LOAD failed or never ran: NEW (LD's stub at $0801 is gone), READY
+        bcs fb9                 ; no DOS: the KERNAL's handshake would wait for ever, so no LOAD
+        ldx #0
+fbt:    lda tsrc,x
+        sta tramp,x
+        inx
+        cpx #TRN
+        bne fbt
+        lda s01
+        sta ts01
+        jmp tramp
+fb9:    lda #0                  ; NEW (LD's stub at $0801 is gone), READY; rst says why
         sta $0801
         sta $0802
         lda #<$0803
         ldx #>$0803
         jsr ptrs
-        jmp ready               ; rst says why
-fb2:    txa
-        pha
-        tya
-        tax
-        pla
-        jmp run                 ; A/X the end
+        jmp ready
 
-; kload: the KERNAL's LOAD"FILE",8,1; carry set on an error, else X/Y the end
+; tramp: at $033C (the cassette buffer: the KERNAL's disk LOAD does not use it). LOAD"NAME",8,1; on an error
+; NEW and READY; else BASIC's end pointers, BASIC back, and RUN if a program landed at $0801 ($0801/2 were
+; zeroed), else READY
+tsrc:
+        .org $033c
+tramp:  lda #0
+        sta $0801
+        sta $0802
+        lda #1
+        ldx #8
+        ldy #1
+        jsr SETLFS
+        lda #NAMEN
+        ldx #<tnm
+        ldy #>tnm
+        jsr SETNAM
+        lda #0
+        jsr LOAD
+        bcc tr1
+        lda #0
+        sta $0801
+        sta $0802
+        ldx #<$0803
+        ldy #>$0803
+tr1:    stx $2d
+        stx $ae
+        sty $2e
+        sty $af
+ts0:    lda #$37
+ts01    = ts0 + 1
+        sta $01
+        lda $0801
+        ora $0802
+        beq tr2
+        jsr $a659               ; CLR and the text pointer to the start
+        jmp $a7ae               ; NEWSTT: RUN
+tr2:    jmp ($a002)             ; READY
+tnm:    .include "ldname.inc"
+trend:
+TRN     = trend - tramp
+        .org tsrc + TRN
+.assert trend <= $03fc, error, "ld: tramp runs into $03FC"
+
+; kload: the KERNAL's LOAD"NAME",8,1; carry set on an error, else X/Y the end (BENCH)
 kload:  lda #1
         ldx #8
         ldy #1
@@ -698,9 +1311,9 @@ kload:  lda #1
         jsr SETNAM
         lda #0
         jmp LOAD
+name:   .include "ldname.inc"
 
-
-; snap: the 32-bit cycle count (CIA 2's timers, t0go) into tms + X (X 0, 4, 8, 12), little-endian, counting
+; snap: the 32-bit cycle count (CIA 2's timers, t0go) into tms + X (X 0, 4, 8, 12, 16), little-endian, counting
 ; down from $FFFFFFFF; stopped while it is read, a few cycles lost a snap
 snap:   lda #$00
         sta $dd0e
@@ -777,22 +1390,24 @@ bl8:    txa
         adc #7
         sta logn
 bl9:    rts
-LOGMAX  = 32
+LOGMAX  = 28
+log     = $0334                 ; the cassette buffer up to $03F7: the file loads at $0400 or above
 bst:    .byte 0
 bgo:    .byte 0
 kend:   .word 0
 lerr:   .byte 0
 logn:   .byte 0
-log:    .res LOGMAX * 7
 .endif
 
 ; the results (the test reads them by label)
-rst:    .byte 0                 ; 0 fast; else the fallback's reason (1 KERNAL/ID, 2 boot, 3 session, 4 a track, 5 the DOS)
+rst:    .byte 0                 ; 0 fast; else the fallback's reason (1 KERNAL/ID, 2 boot, 3 session, 4 a track,
+                                ; 5 the DOS, 6 the directory, 7 the load address or size, 8 the chain)
 rg15:   .byte 0
 frm:    .word 0
-tms:    .res 16                 ; tb, tr, tq, tk (BENCH)
+tms:    .res 20                 ; tb, tr, tq, tk (BENCH), td
 ncmd:   .byte 0
-nacc:   .byte 0
+nacc:   .byte 0                 ; blocks the walk accepted
+nplc:   .byte 0                 ; blocks placed (a block asked again counts again)
 nrej:   .byte 0
 nres:   .byte 0
 sesf:   .byte 0
@@ -802,7 +1417,6 @@ sdd02:  .byte 0
 hid:    .res 6
 idx:    .byte 0
 trk:    .byte 0
-ci:     .byte 0
 wcnt:   .byte 0
 tries:  .byte 0
 smap:   .res 21
@@ -815,18 +1429,57 @@ k:      .byte 0
 off:    .byte 0
 w0:     .byte 0
 w1:     .byte 0
-        .include "ldres.inc"    ; ldtool.py: ct, cs (the chain: block k's track, sector), perm, qframe, name
-; run: A/X the end; BASIC's pointers as LOAD sets them, BASIC back in, RUN (or READY for a file not at $0801).
-; Last, above $C000: the store to $01 puts BASIC's ROM back over RBASE..$BFFF
+mode:   .byte 0                 ; $80 the directory, 0 the file
+ftk:    .byte 0                 ; the directory's match: first T/S
+fsc:    .byte 0
+nn:     .byte 0                 ; the directory's block count (255: 255 or more)
+an:     .byte 0                 ; the anchor: the chain's next sector on trk, its index jj
+jj:     .byte 0
+jb:     .byte 0                 ; the index of trk's first block
+nsc:    .byte 0                 ; trk's sectors
+kil:    .byte 0                 ; the interleave, kkn: learnt
+kkn:    .byte 0
+grow:   .byte 0
+ldk:    .byte 0                 ; the load address known (block 0 checked)
+ldl:    .byte 0
+ldh:    .byte 0
+lm4l:   .byte 0                 ; LOAD - 4
+lm4h:   .byte 0
+jmx:    .byte 0                 ; blocks that fit below RBASE
+lbad:   .byte 0
+eb:     .byte 0
+el:     .byte 0
+fend:   .word 0
+ncm:    .byte 0                 ; commands on trk since the walk last moved
+kv:     .byte 0
+dsv:    .byte 0
+mcnt:   .byte 0
+pix:    .byte 0
+psx:    .byte 0
+ii:     .byte 0
+lkt:    .byte 0
+lks:    .byte 0
+dcs:    .byte 0
+dcnt:   .byte 0
+pos:    .res 21
+own:    .res 21
+us:     .res 21
+tu:     .res 21
+l0:     .res 21
+l1:     .res 21
+        .include "ldres.inc"    ; ldtool.py: perm, qframe, pat (the name, 16 bytes, $A0 padded)
+; run: A/X the end; BASIC's pointers as LOAD sets them, BASIC back in, RUN if a program landed at $0801
+; (zeroed before the read), else READY. Last, above $C000: the store to $01 puts BASIC's ROM back over
+; RBASE..$BFFF
 run:    jsr ptrs
         lda s01
         sta $01
-.if FILE_L = $0801
+        lda $0801
+        ora $0802
+        beq rn1
         jsr $a659               ; CLR and the text pointer to the start
         jmp $a7ae               ; NEWSTT: RUN
-.else
-        jmp ($a002)
-.endif
+rn1:    jmp ($a002)
 ptrs:   sta $2d                 ; BASIC's end pointers as LOAD sets them, A/X the end
         sta $ae
         stx $2e
@@ -842,4 +1495,3 @@ rend:
 .assert rend <= UT1, error, "ld: the resident part runs into UT1"
 .assert (RBASE & $ff) = 0 .and RBASE + ((rend - RBASE + 255) & $ff00) <= UT1, error, "ld: relocation's pages"
 .endif
-.assert FILE_N > 0 .and FILE_N < 256, error, "ld: the file's blocks"

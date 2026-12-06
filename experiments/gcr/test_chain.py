@@ -110,6 +110,20 @@ class ChainUnit(unittest.TestCase):
         self.assertEqual(bytes(L.mem[a:e]), data["MIX"][2:])
         self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 3, L.log)
 
+    def test_full_first_track_hides_the_interleave(self):
+        """Nine 2-block files at k 4 fill track 17 but 17-19: the file's first pair (17 -> 18) fits K 1.
+        Learnt again on the next track, the file costs one command a track and the learning ones."""
+        d = d64lay.Disk()
+        for i in range(9):
+            d.add(b"F%d" % i, d64lay.rand_prg(2, 7 + i), 4)
+        data = d64lay.rand_prg(120, 1)
+        d.add(b"X", data, 4)
+        L, fd, a, e, _, ch = self.load(d.img, b"X")
+        self.assertEqual([s for t, s in ch if t == 17], [17, 18, 19])
+        self.assertEqual(bytes(L.mem[a:e]), data[2:])
+        self.assertEqual(L.K, 4)
+        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 2, L.log)
+
     def test_rescued_mislabel_is_never_accepted(self):
         """A rescued block that is really another sector (the window off by one): dropped by its link,
         asked again, the file exact."""

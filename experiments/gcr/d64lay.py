@@ -51,7 +51,7 @@ class Disk:
         self.img = bytearray(offset(tracks + 1, 0))
         self.used = {t: set() for t in range(1, tracks + 1)}
         self.used[DIRT] |= {0, 1}
-        self.name, self.ident, self.ents = name, ident, []
+        self.name, self.ident, self.ents, self.dsec = name, ident, [], [1]
         self._bam()
         o = offset(DIRT, 1)
         self.img[o:o + 2] = b"\x00\xff"
@@ -111,18 +111,33 @@ class Disk:
             else:
                 self.img[o:o + 2] = bytes([0, len(part) + 1])
             self.img[o + 2:o + 2 + len(part)] = part
-        if len(self.ents) >= 8:
-            raise OSError("lab directory: 8 entries")
         e = bytearray(32)
         e[2] = 0x82
         e[3:5] = bytes(chain[0])
         e[5:21] = name.ljust(16, b"\xa0")
         e[30:32] = bytes([n & 255, n >> 8])
-        o = offset(DIRT, 1) + 32 * len(self.ents)
-        self.img[o + 2:o + 32] = e[2:]
+        self.entry(e)
         self.ents.append(name)
         self._bam()
         return chain
+
+    def entry(self, e):
+        """The next directory entry (32 bytes, its first two ignored); a new directory block when the last
+        is full, on track 18 by the DOS's rule at interleave 3 (1, 4, 7, ...), linked from the last."""
+        i = len(self.ents)
+        if i and i % 8 == 0:
+            last = self.dsec[-1]
+            s = dos_next(last, 3, gcr.sectors(DIRT), self.used[DIRT])
+            if s is None:
+                raise OSError("directory full")
+            self.used[DIRT].add(s)
+            o = offset(DIRT, last)
+            self.img[o:o + 2] = bytes([DIRT, s])
+            o = offset(DIRT, s)
+            self.img[o:o + 2] = b"\x00\xff"
+            self.dsec.append(s)
+        o = offset(DIRT, self.dsec[-1]) + 32 * (i % 8)
+        self.img[o + 2:o + 32] = e[2:]
 
 
 def chain_of(img, name):

@@ -20,7 +20,7 @@ State, as a 6502 port keeps it (bytes):
   T, NS    the track being read and its sector count (2)
   A, J     the anchor: the chain's next sector on T, its index in the file (1, 2)
   JB       the index of T's first block in the file (2)
-  K        the interleave (1): learnt from the first pair of blocks on one track
+  K        the interleave (1): learnt from each track's first pair of blocks (the last K if it fits)
   ACC      the sectors of T the walk accepted (3, a bit mask)
   FOR      sectors of T the DOS skipped while writing this file: another file's (3)
   POS[s]   the predicted index on T (index - JB) of sector s, $FF none (21)
@@ -44,8 +44,12 @@ class Fail(Exception):
     pass
 
 
-def learn_k(p, s, ns, used):
-    """The smallest interleave under which the DOS goes from p to s (used: taken before s); None."""
+def learn_k(p, s, ns, used, last=None):
+    """The interleave under which the DOS goes from p to s (used: taken before s): the last one if it fits,
+    else the smallest; None. A nearly full track hides the interleave (17 -> 18 fits every K whose step lands
+    on used sectors), so it is learnt again on every track."""
+    if last and dos_next(p, last, ns, used) == s:
+        return last
     for k in range(1, ns):
         if dos_next(p, k, ns, used) == s:
             return k
@@ -58,7 +62,6 @@ class ChainLoad:
         self.mem = mem if mem is not None else bytearray(65536)
         self.LOAD = None
         self.J, self.end, self.endlen, self.cmds, self.log = 0, None, 0, 0, []
-        self.k_known = False
         self.track(t0, s0)
 
     def track(self, t, s):
@@ -67,6 +70,7 @@ class ChainLoad:
         self.ACC = self.FOR = 0
         self.POS, self.OWN, self.LNK = [FF] * 21, [FF] * 21, [None] * 21
         self.ncmd = 0
+        self.k_known = False
 
     # -- the want set ------------------------------------------------------------------------------
     def plan(self):
@@ -141,7 +145,7 @@ class ChainLoad:
                 raise Fail("more blocks on track %d than sectors" % self.T)
             used = {x for x in range(self.NS) if self.ACC >> x & 1}
             if not self.k_known:        # the first pair on one track: the interleave
-                k = learn_k(self.A, ls, self.NS, used)
+                k = learn_k(self.A, ls, self.NS, used, self.K)
                 if k:
                     self.K, self.k_known = k, True
             else:                       # the DOS went from A to ls: what it skipped was another file's
