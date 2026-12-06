@@ -140,8 +140,9 @@ def drive_side():
     return c["boot"], c["imga"] + c["imgb"]
 
 
-def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD"):
-    """prg: the file (load address first). Returns {prg, d64, labels, chain, rbase, ...}."""
+def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None):
+    """prg: the file (load address first). bad: a block whose sector the loader is told wrong (a free
+    sector on its track: the fallback's test). Returns {prg, d64, labels, chain, rbase, ...}."""
     load = prg[0] | prg[1] << 8
     nblk = (len(prg) + 253) // 254
     lastb = len(prg) - 254 * (nblk - 1) + 1          # the last block's last used index (its link's sector)
@@ -164,7 +165,11 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD"):
             f.write(img)
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("ct: .byte %s\n" % ",".join(str(t) for t, _ in chain))
-            f.write("cs: .byte %s\n" % ",".join(str(s) for _, s in chain))
+            cs = [s for _, s in chain]
+            if bad is not None:
+                t = chain[bad][0]
+                cs[bad] = min(disk.free[t])
+            f.write("cs: .byte %s\n" % ",".join(str(s) for s in cs))
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
             f.write("name: .byte %s\n" % ",".join(str(b) for b in name))

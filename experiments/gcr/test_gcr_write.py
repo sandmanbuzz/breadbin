@@ -2096,9 +2096,9 @@ class Ld(unittest.TestCase):
         a, b = b4[0] | b4[1] << 8, b4[2] | b4[3] << 8
         return (0xFFFF - b) * 65536 + (0xFFFF - a)
 
-    def start(self, bench, tag):
+    def start(self, bench, tag, bad=None):
         prg = self.ldtool.test_file(self.BLOCKS)
-        r = self.ldtool.build(prg, b"X", bench=bench)
+        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad)
         img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2173,18 +2173,18 @@ class Ld(unittest.TestCase):
             got = self.peek(v, 0x0801, end - 0x0801)
             self.assertEqual(got, prg[2:], "the fast-loaded memory")
             self.assertEqual(st["nacc"], r["nblk"])
+            hz = 985248 if not self.RG15 else 1022727
             n = self.peek(v, L["logn"])[0] // 7
             log = self.peek(v, L["log"], 7 * n) if n else b""
-            t = lambda lo, hi: 65536 * (255 - lo) + 256 * (255 - hi)  # noqa: E731
+            t = lambda ahi, blo: 65536 * (255 - blo) + 256 * (255 - ahi)  # noqa: E731  (h4's REC + 2, + 3)
             per = []
             for i in range(n):
                 trk, nr, res, a, b, c, d = log[7 * i:7 * i + 7]
-                ms = (t(c, d) - t(a, b)) / (nr - 1) / 985.248 if nr > 1 else 0
+                ms = (t(c, d) - t(a, b)) / (nr - 1) / (hz / 1000) if nr > 1 else 0
                 per.append((trk, nr, res, round(ms, 2)))
             print("ld commands (track, records, res, ms a block first to last): %s" % per, file=sys.stderr)
             tb, tr, tq, _ = st["t"]
             nbytes = len(prg) - 2
-            hz = 985248 if not self.RG15 else 1022727
             print("ld: boot %.3f s (KERNAL M-W, M-E, stream, session), read %.3f s (%d blocks: %.2f ms a block, "
                   "%.0f B/s), QUIT and the DOS back %.3f s; total %.3f s, %.0f B/s" % (
                       tb / hz, (tr - tb) / hz, r["nblk"], (tr - tb) / hz * 1000 / r["nblk"], nbytes / ((tr - tb) / hz),
@@ -2218,6 +2218,24 @@ class Ld(unittest.TestCase):
             self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])
             self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the loaded memory")
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([end & 255, end >> 8]), "BASIC's end of program")
+        finally:
+            v.close()
+
+
+    def test_fallback(self):
+        """The loader told a wrong sector for the last block (a free one on its track): every READ of that track
+        rejects it (its link is not the chain's), MAXT commands, then QUIT, the KERNAL back, the KERNAL's LOAD
+        of the whole file and its RUN (rst 4)."""
+        v, r, prg = self.start(False, "fb" + ("15" if self.RG15 else ""), bad=self.BLOCKS - 1)
+        L, end = r["labels"], r["file_end"]
+        try:
+            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 300, "X's RUN", L)
+            st = self.results(v, L)
+            print("ld fallback: %s" % st, file=sys.stderr)
+            self.assertEqual(st["rst"], 4, "the fallback's reason: a track failed")
+            self.assertEqual(st["nacc"], r["nblk"] - 2, "all but the wrong block and the one linking to it")
+            self.assertGreaterEqual(st["nrej"], 8, "the wrong block rejected each command")
+            self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the KERNAL-loaded memory")
         finally:
             v.close()
 
