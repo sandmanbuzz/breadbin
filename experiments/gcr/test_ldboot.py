@@ -12,6 +12,7 @@ Diagnostics: LdBootProbe (send against read per block), LdBootDrive (the DOS's j
 LdBootIl<k> (LD2 at interleave k; run.sh passes no environment, so the sweep is by class)."""
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -36,6 +37,7 @@ class Mon:
         self.port = vicetest._free_port()
         args = [vicetest.X64, "-default", "+sound", "-minimized", "-remotemonitor",
                 "-remotemonitoraddress", "ip4://127.0.0.1:%d" % self.port] + list(extra)
+        args += shlex.split(os.environ.get("BREADBIN_VICE_ARGS", ""))     # run.sh: BREADBIN_CI_JIFFY
         args += ["-autostart", img]
         self.log = tempfile.NamedTemporaryFile(prefix="vice", suffix=".log", delete=False)
         self.proc = subprocess.Popen(args, stdout=self.log, stderr=subprocess.STDOUT)
@@ -211,7 +213,8 @@ class LdBoot(unittest.TestCase):
                 self.__class__.__name__, tag, sec(t["t_stage"]), sec(t["t_ld"]), sec(t["t_x"])), file=sys.stderr)
         print("ldboot %s: saved %.3f s (%.2fx)" % (self.__class__.__name__, sec(o["t_x"] - n["t_x"]),
                                                   o["t_x"] / n["t_x"]), file=sys.stderr)
-        self.assertLess(n["t_x"], o["t_x"])
+        if "jiffy" not in os.environ.get("BREADBIN_VICE_ARGS", "").lower():
+            self.assertLess(n["t_x"], o["t_x"])     # a JiffyDOS KERNAL loads LD fast itself: timed only
 
 
 class LdBootNtsc(LdBoot):
