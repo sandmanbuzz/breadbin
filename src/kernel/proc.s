@@ -505,9 +505,12 @@ find_pid:
 sys_exit:
         and #$7f
         pha
-        jsr bflush          ; a program's writes are on the disk before its parent goes on
+        jsr bflush_all      ; a program's writes are on the disk before its parent goes on
         pla
-        jmp proc_exit
+        bcc @x              ; a write-back failed: exit 0 becomes 1, so the loss is not silent
+        bne @x
+        lda #1
+@x:     jmp proc_exit
 
 ; wait(A = pid or $FF, X = flags) -> A = pid, X = exit code
 sys_wait:

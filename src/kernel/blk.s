@@ -8,6 +8,12 @@
 ; (close of a written file, sync, umount, eject), or at a system call's return once a block
 ; has been changed for 2 seconds. A write-back that fails loses its block and leaves wb_err
 ; set, which the next bflush_all reports (close, sync) as EIO.
+; exit is a bflush_all too: a failure turns exit 0 into 1. Known limits (accepted): wb_err is
+; one flag, so the error goes to whoever asks next (another process's close, or one umount,
+; which then succeeds when tried again); a failed block may carry 2 s of several files'
+; changes (a bitmap block: the disk's bitmap then misses allocations its inodes hold), with
+; no retry here (a refused write fails again; the IEC driver retries a lost one); a power-off
+; or a process making no system calls loses up to 2 s; nothing orders writes between blocks.
 .include "k.inc"
 .import io_dirty
 .ifndef IOSTAT
