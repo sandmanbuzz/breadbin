@@ -2074,5 +2074,128 @@ def d64_offset(t, s):
     return (n + s) * 256
 
 
+class Ld(unittest.TestCase):
+    """ld.s, the standalone loader (fast2.md, "Standalone loader (lane B, 2026-12-06)"), on the stock
+    KERNAL and a stock 1541: VICE autostarts LD from a D64 (ldtool.py) that holds it and X, a PRG of BLOCKS
+    blocks; LD boots srv5 by the KERNAL's M-W and M-E, reads X by its embedded sector list and RUNs it.
+    The BENCH build stops before the RUN: the test compares X's memory with the file, zeroes it, lets LD
+    time the KERNAL's LOAD of the same file, compares again, lets it RUN (X sets $03FC to $A5). Times are
+    CIA 2's 32-bit cycle count, not the jiffy clock. EXTRA: emulator options (-ntsc: RG 15 from the clock)."""
+    BLOCKS = 120
+    EXTRA = ()
+    RG15 = 0
+
+    def setUp(self):
+        sys.path.insert(0, LAB)
+        import ldtool
+        self.ldtool = ldtool
+
+    @staticmethod
+    def cycles(b4):
+        """A snap (CIA 2 timer A, B from $FFFF each, B counting A's underflows) -> cycles since t0go."""
+        a, b = b4[0] | b4[1] << 8, b4[2] | b4[3] << 8
+        return (0xFFFF - b) * 65536 + (0xFFFF - a)
+
+    def start(self, bench, tag):
+        prg = self.ldtool.test_file(self.BLOCKS)
+        r = self.ldtool.build(prg, b"X", bench=bench)
+        img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
+        os.makedirs(os.path.dirname(img), exist_ok=True)
+        with open(img, "wb") as f:
+            f.write(r["d64"])
+        print("ld: %d bytes (%d blocks), resident $%04x+%d, X %d blocks to $%04x on tracks %s" % (
+            len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"], r["file_end"],
+            sorted({t for t, _ in r["chain"]})), file=sys.stderr)
+        v = Vice(img, warp=True, extra=self.EXTRA)
+        v._cmd("bank ram")
+        return v, r, prg
+
+    def wait(self, v, pred, secs, what):
+        end = time.time() + secs
+        while time.time() < end:
+            if pred():
+                return
+            time.sleep(0.5)
+        self.fail("timed out: " + what)
+
+    def peek(self, v, a, n=1):
+        return bytes(v.mem(a, a + n - 1))
+
+    def results(self, v, L):
+        g = lambda name, n=1: self.peek(v, L[name], n)  # noqa: E731
+        st = {k: g(k)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nrej", "nres", "idx")}
+        st["frame"] = int.from_bytes(g("frm", 2), "little")
+        tms = g("tms", 16)
+        st["t"] = [self.cycles(tms[i:i + 4]) for i in (0, 4, 8, 12)]
+        return st
+
+    def test_bench(self):
+        v, r, prg = self.start(True, "bench" + ("15" if self.RG15 else ""))
+        L, end = r["labels"], r["file_end"]
+        try:
+            self.wait(v, lambda: self.peek(v, L["bst"])[0] == 1 or self.peek(v, 0x03fc)[0] == 0xa5, 240,
+                      "LD's fast load")
+            st = self.results(v, L)
+            print("ld: %s" % st, file=sys.stderr)
+            self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])
+            self.assertEqual(self.peek(v, L["bst"])[0], 1)
+            self.assertEqual(st["rg15"], self.RG15, "the clock's RG (frame %d cycles)" % st["frame"])
+            got = self.peek(v, 0x0801, end - 0x0801)
+            self.assertEqual(got, prg[2:], "the fast-loaded memory")
+            self.assertEqual(st["nacc"], r["nblk"])
+            n = self.peek(v, L["logn"])[0] // 7
+            log = self.peek(v, L["log"], 7 * n) if n else b""
+            t = lambda lo, hi: 65536 * (255 - lo) + 256 * (255 - hi)  # noqa: E731
+            per = []
+            for i in range(n):
+                trk, nr, res, a, b, c, d = log[7 * i:7 * i + 7]
+                ms = (t(c, d) - t(a, b)) / (nr - 1) / 985.248 if nr > 1 else 0
+                per.append((trk, nr, res, round(ms, 2)))
+            print("ld commands (track, records, res, ms a block first to last): %s" % per, file=sys.stderr)
+            tb, tr, tq, _ = st["t"]
+            nbytes = len(prg) - 2
+            hz = 985248 if not self.RG15 else 1022727
+            print("ld: boot %.3f s (KERNAL M-W, M-E, stream, session), read %.3f s (%d blocks: %.2f ms a block, "
+                  "%.0f B/s), QUIT and the DOS back %.3f s; total %.3f s, %.0f B/s" % (
+                      tb / hz, (tr - tb) / hz, r["nblk"], (tr - tb) / hz * 1000 / r["nblk"], nbytes / ((tr - tb) / hz),
+                      (tq - tr) / hz, tq / hz, nbytes / (tq / hz)), file=sys.stderr)
+            v._cmd("f 0801 %04x 00" % (end - 1))
+            v._cmd("> %04x 01" % L["bgo"])
+            v._cmd("x")
+            self.wait(v, lambda: self.peek(v, L["bst"])[0] == 2, 600, "the KERNAL's LOAD")
+            st = self.results(v, L)
+            ke = self.peek(v, L["kend"], 2)
+            self.assertEqual(self.peek(v, L["lerr"])[0], 0, "the KERNAL's LOAD: an error")
+            self.assertEqual(ke[0] | ke[1] << 8, end, "the KERNAL's LOAD: its end")
+            self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the KERNAL-loaded memory")
+            tk = st["t"][3]
+            print("stock KERNAL LOAD: %.3f s, %.0f B/s; LD's read %.1fx, LD's total %.1fx" % (
+                tk / hz, nbytes / (tk / hz), tk / (tr - tb), tk / tq), file=sys.stderr)
+            v._cmd("> %04x 02" % L["bgo"])
+            v._cmd("x")
+            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 60, "X's RUN")
+        finally:
+            v.close()
+
+    def test_run(self):
+        """The product build: autostart to X's RUN with nothing poked."""
+        v, r, prg = self.start(False, "run" + ("15" if self.RG15 else ""))
+        L, end = r["labels"], r["file_end"]
+        try:
+            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 240, "X's RUN")
+            st = self.results(v, L)
+            print("ld run: %s" % st, file=sys.stderr)
+            self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])
+            self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the loaded memory")
+            self.assertEqual(self.peek(v, 0x2d, 2), bytes([end & 255, end >> 8]), "BASIC's end of program")
+        finally:
+            v.close()
+
+
+class LdNtsc(Ld):
+    EXTRA = ("-ntsc",)
+    RG15 = 1
+
+
 if __name__ == "__main__":
     unittest.main()
