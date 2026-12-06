@@ -2106,7 +2106,7 @@ class Ld(unittest.TestCase):
         before = [(nm, self.ldtool.test_file(b, 7 + i)) for i, (nm, b) in enumerate(self.BEFORE)]
         r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart, k=self.K,
                               before=before, pattern=self.PATTERN)
-        img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
+        img = os.path.join(ROOT, "build", "ld_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
             f.write(r["d64"])
