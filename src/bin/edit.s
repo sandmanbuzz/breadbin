@@ -258,7 +258,9 @@ save:   lda fname+1
         php
         lda fd
         jsr SYS_CLOSE
-        plp
+        pla                     ; the write's P (C kept: the close's)
+        bcs @err                ; the close failed: a buffered write is lost
+        lsr                     ; the write's carry
         bcs @err
         lda #0
         sta dirty

@@ -3,7 +3,17 @@
 ; dev 0: 1541 on IEC device 8, raw 256-byte sectors via "U1"/"U2"/"B-P"
 ; dev 1: REU RAM disk (block b = REU bank b>>8, page b&$ff)
 ; dev 2-4: drives 9-11 (mounted with mount()), same sector commands
-; Cache is write-through: bwrite writes the buffer to its device at once.
+; The buffer cache is write-back (after upstream 6d45c40): bdirty marks a buffer changed, and
+; it reaches its device when it is evicted, when the system goes idle (sched), on bflush_all
+; (close of a written file, sync, umount, eject), or at a system call's return once a block
+; has been changed for 2 seconds. A write-back that fails loses its block and leaves wb_err
+; set, which the next bflush_all reports (close, sync) as EIO.
+; exit is a bflush_all too: a failure turns exit 0 into 1. Known limits (accepted): wb_err is
+; one flag, so the error goes to whoever asks next (another process's close, or one umount,
+; which then succeeds when tried again); a failed block may carry 2 s of several files'
+; changes (a bitmap block: the disk's bitmap then misses allocations its inodes hold), with
+; no retry here (a refused write fails again; the IEC driver retries a lost one); a power-off
+; or a process making no system calls loses up to 2 s; nothing orders writes between blocks.
 .include "k.inc"
 .import io_dirty
 .ifndef IOSTAT
@@ -54,6 +64,11 @@ b_dev:   .res NBUF
 b_lo:    .res NBUF
 b_hi:    .res NBUF
 b_age:   .res NBUF
+b_dirty: .res NBUF       ; changed since it was read or written
+dirty_on: .res 1         ; some buffer is changed, since jiffy dirty_t
+dirty_t: .res 2
+wb_err:  .res 1          ; a write-back failed since the last bflush_all
+fl_x:    .res 1
 b_clock: .res 1
 b_idx:   .res 1
 rq_dev:  .res 1
@@ -100,7 +115,7 @@ cd_ctl:  .res 1
 ep_done: .res 1          ; this boot has given the disk a new build id (it is being written)
 ep_x:    .res 1
 
-.export bwrite, buf_idx_ptr, cache_attach, sys_cache, ejv, ejected, rgate
+.export bwrite, buf_idx_ptr, cache_attach, sys_cache, ejv, ejected, rgate, bflush, bflush_due, sys_sync
 .import records, fd_get, f_type, f_dev, set_pp_r0, nameiparent, nm_dev, block_on
 .import mod_load, mod_unload, mod_list, p_uid, magic, con_puts_ax, cbm_none
 
@@ -421,23 +436,38 @@ bget_buf:
         clc
         rts
 
-; bwrite: X = buffer index. Write it to its device.
-bwrite:
+; ep_chk: X = buffer index (-> b_idx; X and, on the epoch path, bp kept). Before the boot disk's
+; first change reaches its buffer or the drive: carry set if it is ejected, or if its new build
+; id (cache_epoch) could not be written. bdirty calls it too, so no block of dev 0 is ever
+; dirty before the epoch: the superblock read cannot evict one onto the disk ahead of the id.
+ep_chk:
         stx b_idx
         lda b_dev,x
-        bne @go
+        bne @ok
         lda ejected             ; the boot disk is out: nothing may reach the drive as its block
-        bne @ej
+        bne @e
         lda cache_ok
-        beq @go
+        beq @ok
         lda ep_done
-        bne @go
+        bne @ok
         lda b_clock             ; keep this buffer from being the victim of the superblock read
         sta b_age,x
         stx ep_x
         jsr cache_epoch
         ldx ep_x
         stx b_idx
+        php
+        jsr buf_idx_ptr
+        plp
+        rts
+@ok:    clc
+        rts
+@e:     sec
+        rts
+
+; bwrite: X = buffer index. Write it to its device.
+bwrite:
+        jsr ep_chk
         bcs @r
 @go:    lda b_dev,x
         sta rq_dev
@@ -459,23 +489,87 @@ bwrite:
         jmp @r
 @we:    jsr cache_err
         jsr cache_inval
-@ej:    sec
+        sec
         jmp @r
 @reu:   jsr reu_write
 @r:     ldx b_idx
+        lda #0              ; clean either way: a block that failed is dropped, so a bad disk
+        sta b_dirty,x       ; cannot make every later flush retry it
         bcc @ok
-        lda #0              ; not written: the buffer no longer stands for the disk
-        sta b_valid,x
+        sta b_valid,x       ; not written: the buffer no longer stands for the disk
         lda #EIO
 @ok:    rts
 bwrite_io := @io
-bdirty = bwrite
 
+; bdirty: X = buffer index. Mark it changed: it is written back later. Carry set and A = EIO
+; (the buffer dropped) if the change may not be made (ep_chk).
+bdirty:
+        jsr ep_chk
+        bcc @m
+        lda #0              ; refused: dropped, as a failed bwrite drops it
+        sta b_valid,x
+        sta b_dirty,x
+        lda #EIO
+        rts
+@m:     lda #1
+        sta b_dirty,x
+        lda dirty_on
+        bne @r
+        inc dirty_on
+        lda ticks
+        sta dirty_t
+        lda ticks+1
+        sta dirty_t+1
+@r:     clc
+        rts
+
+; bflush_due: at every system call's return. Writes back once a block has been changed
+; for 120 jiffies.
+bflush_due:
+        lda dirty_on
+        beq bf_r
+        lda ticks
+        sec
+        sbc dirty_t
+        tax
+        lda ticks+1
+        sbc dirty_t+1
+        bne bflush
+        cpx #120
+        bcc bf_r
+; bflush: write every changed buffer back (sched, when nothing is ready to run). A failure
+; is kept in wb_err for bflush_all to report.
+bflush:
+        ldx #NBUF-1
+@l:     lda b_dirty,x
+        beq @n
+        stx fl_x
+        jsr bwrite
+        bcc @k
+        sta wb_err
+@k:     ldx fl_x
+@n:     dex
+        bpl @l
+        inx
+        stx dirty_on
+bf_r:   rts
+
+; bflush_all: bflush, then carry set (A = EIO) if a write-back failed since the last call.
+; sync() is this.
 bflush_all:
+sys_sync:
+        jsr bflush
+        lda wb_err
+        beq @ok
+        ldx #0
+        stx wb_err
+        sec
+        rts
+@ok:    clc
         rts
 
 ; binval: A = dev. Forget its cached blocks (after the drive's own DOS
-; changed the disk behind our back).
+; changed the disk behind our back). Changed ones too: umount writes them back first.
 binval:
         ldx #NBUF-1
         sta tmp0
@@ -484,6 +578,7 @@ binval:
         bne @n
         lda #0
         sta b_valid,x
+        sta b_dirty,x
 @n:     dex
         bpl @l
         rts
@@ -540,7 +635,10 @@ cache_victim:
         bpl @l
         ldx b_idx
 @got:   stx b_idx
-        lda #0
+        lda b_dirty,x
+        beq @clean
+        jsr victim_flush
+@clean: lda #0
         sta b_valid,x
         lda rq_dev
         sta b_dev,x
@@ -551,6 +649,31 @@ cache_victim:
         lda b_clock
         sta b_age,x
         jmp buf_idx_ptr
+
+; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first.
+; Keeps the request (rq_dev, rq_lo, rq_hi, trk) and tmp0-tmp3 for the bread or bget_buf
+; under way. A failure loses the block (wb_err).
+victim_flush:
+        ldy #3
+@s:     lda rq_dev,y
+        pha
+        lda tmp0,y
+        pha
+        dey
+        bpl @s
+        jsr bwrite
+        bcc @k
+        sta wb_err
+@k:     ldy #0
+@r:     pla
+        sta tmp0,y
+        pla
+        sta rq_dev,y
+        iny
+        cpy #4
+        bne @r
+        ldx b_idx
+        rts
 
 ; ---- IEC (1541) ----
 ; blk_to_ts: rq_lo/hi -> trk/sct. Uses tmp0/tmp1 (a block read or write already does,
@@ -1275,7 +1398,13 @@ sys_cache:
         bcs @inval
         jsr su_check
         bcs @su
+        pha
+        jsr bflush_all          ; nothing changed may be left for a disk that goes out
+        pla
+        bcs @eio
         jmp ejv
+@eio:   lda #EIO
+        rts
 @cache: cmp #0
         beq @stat
         ldx ejected             ; the cache is the root while the disk is out: no off, no flush
