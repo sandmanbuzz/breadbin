@@ -52,7 +52,10 @@ out = $24
         jsr perr
         lda #1
         jmp SYS_EXIT
-@done:  rts
+@done:  lda out
+        jsr SYS_CLOSE          ; a buffered write fails here
+        bcs @err
+        rts
 .segment "RODATA"
 usage: .byte "usage: cp from to", 10, 0
 .segment "BSS"

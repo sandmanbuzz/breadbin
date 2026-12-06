@@ -450,12 +450,24 @@ sys_close:
         lda p_fd,x
         cmp #$ff
         beq @bad
-        pha
+        tay
         lda #$ff
         sta p_fd,x
-        pla
+        ldx #0                  ; a file written through this fd: its blocks go out now
+        lda f_type,y
+        cmp #FT_FILE
+        bne @nf
+        lda f_flags,y
+        and #(O_WRONLY | O_RDWR)
+        tax
+@nf:    txa
+        pha
+        tya
         jsr oft_unref
-        clc
+        pla
+        beq @ok
+        jmp bflush_all          ; carry set (A = EIO) if a write-back failed
+@ok:    clc
         rts
 @bad:   lda #EBADF
         sec
