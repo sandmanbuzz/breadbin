@@ -2,9 +2,9 @@
 
   python3 experiments/gcr/ldboot.py --blocks 120 --out build/ldb.d64 [--il 13]
 
-Builds ld.s by ldtool.build (unchanged: its PRG becomes LD2) and lays out a D64 by the DOS's rule: the file
-first (the same chain ldtool embedded in LD2), then LD (ldb.s, the first stage the KERNAL loads), then LD2
-at interleave `il` (the stage's own reads; the KERNAL never reads it unless the stage falls back). LD is
+Builds ld.s by ldtool.build (unchanged: its PRG becomes LD2; it finds the file by name) and lays out a D64
+by the DOS's rule (d64lay): the file first, then LD2 at interleave `il` (the stage's own reads; the KERNAL
+never reads it unless the stage falls back), then LD (ldb.s, the first stage the KERNAL loads). LD is
 first in the directory: LOAD"*",8,1 and RUN start it."""
 import argparse
 import json
@@ -17,6 +17,8 @@ LAB = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(LAB))
 sys.path.insert(0, LAB)
 
+import d64lay  # noqa: E402
+import gcr  # noqa: E402
 import ldtool  # noqa: E402
 
 
@@ -47,26 +49,24 @@ def stage(t0, s0, ld2name):
 IL = 13
 
 
-def build(prg, name=b"X", il=IL, reserve=(), bench=False, ldname=b"LD", ld2name=b"LD2", **kw):
-    """prg: the file. Returns ldtool.build's dict with d64 replaced and: stage (LD's bytes), stage_blocks,
-    ld2 (LD2's bytes), ld2_chain, stage_labels."""
-    r = ldtool.build(prg, name, bench=bench, reserve=reserve, ldname=ld2name, **kw)
-    disk = ldtool.D64(reserve=reserve)
-    chain = disk.alloc(r["nblk"])
-    assert chain == r["chain"], "ldboot: the file's chain differs from the one LD2 embeds"
-    disk.write(name, prg, chain)
+def build(prg, name=b"X", il=IL, reserve=(), k=10, before=(), ldname=b"LD", ld2name=b"LD2", **kw):
+    """prg: the file, at interleave k after the files in before (as ldtool.build). Returns ldtool.build's
+    dict (LD2 is its LD, built for the same name) with d64 replaced and: stage (LD's bytes), stage_blocks,
+    stage_chain, ld2 (LD2's bytes), ld2_chain, stage_labels."""
+    r = ldtool.build(prg, name, reserve=reserve, k=k, before=before, ldname=ld2name, **kw)
+    disk = d64lay.Disk(name=b"LDLAB", ident=ldtool.ID)
+    for t in reserve:
+        disk.used[t] = set(range(gcr.sectors(t)))
+    for nm, data in before:
+        disk.add(nm, data, k)
+    chain = disk.add(name, prg, k)
     ld2 = r["prg"]
-    disk.IL = il
-    c2 = disk.alloc((len(ld2) + 253) // 254)
-    disk.IL = ldtool.D64.IL
-    disk.write(ld2name, ld2, c2)
+    c2 = disk.add(ld2name, ld2, il)
     code, lb = stage(c2[0][0], c2[0][1], ld2name)
-    nst = (len(code) + 253) // 254
-    sc = disk.alloc(nst)
-    disk.write(ldname, code, sc)
-    disk.dirs.insert(0, disk.dirs.pop())     # LD first: autostart loads it
-    r.update(d64=disk.finish(), stage=code, stage_blocks=nst, stage_chain=sc, ld2=ld2, ld2_chain=c2,
-             stage_labels=lb)
+    sc = disk.add(ldname, code, 10)
+    ldtool.dir_first(disk, ldname)          # LD first: autostart loads it
+    r.update(d64=bytes(disk.img), chain=chain, stage=code, stage_blocks=len(sc), stage_chain=sc, ld2=ld2,
+             ld2_chain=c2, stage_labels=lb)
     return r
 
 
