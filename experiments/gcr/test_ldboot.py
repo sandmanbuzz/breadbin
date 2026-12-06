@@ -7,8 +7,9 @@ autostart typed LOAD"*",8,1) to the store of $A5 to $03FC by X's program (its RU
 after READY): the second store to $03FC after the LOAD (LD2 or LD clears it first). The emulator starts
 without warp so the breakpoint is set before the autostart's LOAD; warp is switched on from there.
 
-  tools/ci/run.sh test-only T="experiments.gcr.test_ldboot"
-BREADBIN_LDB_IL=k sets LD2's interleave (default IL)."""
+  tools/ci/run.sh test-only T="experiments.gcr.test_ldboot.LdBoot experiments.gcr.test_ldboot.LdBootNtsc"
+Diagnostics: LdBootProbe (send against read per block), LdBootDrive (the DOS's job loop per read),
+LdBootIl<k> (LD2 at interleave k; run.sh passes no environment, so the sweep is by class)."""
 import os
 import re
 import socket
@@ -110,14 +111,14 @@ class LdBoot(unittest.TestCase):
     BLOCKS = 120
     EXTRA = ()
     HZ = 985248.0
-    IL = 4
+    IL = 13                 # ldboot.IL: see fast2.md, the job loop's lookahead
     RESERVE = ()
 
     def setUp(self):
         import ldtool
         import ldboot
         self.ldtool, self.ldboot = ldtool, ldboot
-        self.il = int(os.environ.get("BREADBIN_LDB_IL", self.IL))
+        self.il = self.IL
 
     def timed(self, d64, tag, labels, rcv=None):
         """LOAD to X's RUN: {t_stage (the first stage's start at 2061), t_ld (LD/LD2 clears $03FC), t_x}."""
@@ -253,6 +254,7 @@ class LdBootDrive(LdBoot):
     header it has read ($F423: $19 the header's sector), leaves with no job near ($F48A), the job returns
     (DRV + $15). Drive cycles (1 MHz), for a few blocks."""
     IL = 10
+    EVENTS = 60
 
     def test_vs_ld(self):
         r = self.ldboot.build(self.ldtool.test_file(self.BLOCKS), b"X", il=self.il)
@@ -270,7 +272,7 @@ class LdBootDrive(LdBoot):
             for a in names:
                 m.cmd("break exec %04x" % a)
             ev = []
-            for _ in range(60):
+            for _ in range(self.EVENTS):
                 out = self.step(m, 30, "the drive")
                 pc = int(PROMPT.search(out).group(1), 16)
                 z = m.mem(0x0006, 2) + m.mem(0x0019, 1)
@@ -284,8 +286,13 @@ class LdBootDrive4(LdBootDrive):
     IL = 4
 
 
-# The interleave sweep (run.sh passes no environment through): LD2's blocks at 5 .. 15.
-for _k in (5, 6, 7, 8, 10, 12, 13, 14, 15):
+class LdBootDrive12(LdBootDrive):
+    IL = 12
+    EVENTS = 100
+
+
+# The interleave sweep (run.sh passes no environment through): LD2's blocks at 4 .. 15.
+for _k in (4, 5, 6, 7, 8, 10, 11, 12, 14, 15):
     globals()["LdBootIl%d" % _k] = type("LdBootIl%d" % _k, (LdBoot,), {"IL": _k})
 
 

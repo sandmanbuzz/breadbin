@@ -38,7 +38,12 @@ fl     = $fc                    ; the block's link track: 0 on the last block
         .byte $9e, "2061", 0
 bl1:    .word 0
 .assert * = 2061, error, "ldb: the SYS address"
-        ldx #RCVN
+        lda $02a6               ; the KERNAL's PAL flag: 0 on NTSC
+        bne pal
+        lda #$ea                ; NTSC: the first read 15 cycles after the go, not 14 (see rb)
+        sta rcvi + (rbd - RCV)
+        sta rcvi + (rbd - RCV) + 1
+pal:    ldx #RCVN
 cp:     lda rcvi - 1,x
         sta RCV - 1,x
         dex
@@ -167,7 +172,10 @@ r2:     lda #$03                ; DATA released: go
         sta $dd00
         pha                     ; 3
         pla                     ; 4
-        bit $00                 ; 3
+rbd:    bit $00                 ; 3; NOP NOP (4) on NTSC: the C64's 8 cycles are 7.82 us there against the
+                                ; drive's 8, and the drive's first write comes 7..14 us after the go (its
+                                ; 7-cycle poll), so the reads must start in 14..15 us (PAL 14 cycles 14.21,
+                                ; NTSC 15 cycles 14.67; under VICE 14 on NTSC read one pair early)
         lda $dd00               ; bits 7, 6
         lsr
         lsr

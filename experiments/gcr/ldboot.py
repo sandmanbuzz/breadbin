@@ -1,6 +1,6 @@
 """ldboot: the first stage of the standalone loader (loader lane D; fast2.md, "First stage (lane D)"). Lab code.
 
-  python3 experiments/gcr/ldboot.py --blocks 120 --out build/ldb.d64 [--il 4]
+  python3 experiments/gcr/ldboot.py --blocks 120 --out build/ldb.d64 [--il 13]
 
 Builds ld.s by ldtool.build (unchanged: its PRG becomes LD2) and lays out a D64 by the DOS's rule: the file
 first (the same chain ldtool embedded in LD2), then LD (ldb.s, the first stage the KERNAL loads), then LD2
@@ -40,7 +40,14 @@ def stage(t0, s0, ld2name):
     return assemble(os.path.join(LAB, "ldb.s"), {"ldbcfg.inc": cfg})
 
 
-def build(prg, name=b"X", il=4, reserve=(), bench=False, ldname=b"LD", ld2name=b"LD2", **kw):
+# LD2's interleave. The DOS's job loop (on its ~20 ms timer IRQ) reads a header and starts a read only
+# when the target sector is 2..7 sectors past it; a read returns ~36 ms after its data passed (GCR decode)
+# and the send takes ~38 ms: under 12 sectors the next block misses a revolution (VICE: IL 11 218 ms a
+# block, 12 150, 13 160; 4 252). 13 is one sector of margin past the edge.
+IL = 13
+
+
+def build(prg, name=b"X", il=IL, reserve=(), bench=False, ldname=b"LD", ld2name=b"LD2", **kw):
     """prg: the file. Returns ldtool.build's dict with d64 replaced and: stage (LD's bytes), stage_blocks,
     ld2 (LD2's bytes), ld2_chain, stage_labels."""
     r = ldtool.build(prg, name, bench=bench, reserve=reserve, ldname=ld2name, **kw)
@@ -66,7 +73,7 @@ def build(prg, name=b"X", il=4, reserve=(), bench=False, ldname=b"LD", ld2name=b
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--blocks", type=int, default=120)
-    ap.add_argument("--il", type=int, default=4, help="LD2's interleave")
+    ap.add_argument("--il", type=int, default=IL, help="LD2's interleave")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ldb.d64"))
     a = ap.parse_args()
     r = build(ldtool.test_file(a.blocks), il=a.il)
