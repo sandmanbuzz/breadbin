@@ -1,0 +1,213 @@
+"""The first stage (loader lane D; fast2.md, "First stage (lane D)") under VICE: time from the KERNAL's LOAD
+to the file's program running, the two-stage loader (ldboot.py: LD of 2 blocks, LD2 = ld.s's PRG) against
+the one-stage LD (ldtool.py), on the same file, PAL and NTSC, stock ROMs, screen on.
+
+Timing: emulated cycles by the monitor's stopwatch, from BASIC's call of the KERNAL's LOAD ($FFD5, VICE's
+autostart typed LOAD"*",8,1) to the store of $A5 to $03FC by X's program (its RUN, typed by the autostart
+after READY): the second store to $03FC after the LOAD (LD2 or LD clears it first). The emulator starts
+without warp so the breakpoint is set before the autostart's LOAD; warp is switched on from there.
+
+  tools/ci/run.sh test-only T="experiments.gcr.test_ldboot"
+BREADBIN_LDB_IL=k sets LD2's interleave (default IL)."""
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+LAB = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(LAB))
+sys.path.insert(0, LAB)
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+
+import vicetest  # noqa: E402
+
+PROMPT = re.compile(r"\([C0-9]+:\$([0-9a-f]{4})\) $")
+
+
+class Mon:
+    """VICE started by us (no warp, the autostart), its remote monitor driven line by line."""
+
+    def __init__(self, img, extra=()):
+        self.port = vicetest._free_port()
+        args = [vicetest.X64, "-default", "+sound", "-minimized", "-remotemonitor",
+                "-remotemonitoraddress", "ip4://127.0.0.1:%d" % self.port] + list(extra)
+        args += ["-autostart", img]
+        self.log = tempfile.NamedTemporaryFile(prefix="vice", suffix=".log", delete=False)
+        self.proc = subprocess.Popen(args, stdout=self.log, stderr=subprocess.STDOUT)
+        self.s = None
+        end = time.time() + 20
+        while time.time() < end:
+            try:
+                self.s = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+                break
+            except OSError:
+                time.sleep(0.1)
+        if not self.s:
+            raise RuntimeError("no VICE monitor")
+        self.buf = ""
+
+    def read(self, timeout):
+        """Until the output ends in a prompt and stays quiet for a moment."""
+        end = time.time() + timeout
+        out = ""
+        while time.time() < end:
+            self.s.settimeout(0.1)
+            try:
+                d = self.s.recv(65536)
+            except socket.timeout:
+                if PROMPT.search(out):
+                    return out
+                continue
+            if not d:
+                raise RuntimeError("monitor closed")
+            out += d.decode(errors="replace")
+        raise TimeoutError("no prompt: %r" % out[-300:])
+
+    def cmd(self, c, timeout=30):
+        self.s.sendall((c + "\n").encode())
+        return self.read(timeout)
+
+    def go(self, timeout):
+        """x, then the next stop (a breakpoint): its output."""
+        self.s.sendall(b"x\n")
+        return self.read(timeout)
+
+    def sw(self):
+        out = self.cmd("sw")
+        m = re.search(r"(\d{4,})", out.split("(C:")[0] if "(C:" in out else out)
+        if not m:
+            m = re.search(r"(\d{4,})", out)
+        assert m, "no stopwatch in %r" % out
+        return int(m.group(1))
+
+    def mem(self, a, n):
+        out = self.cmd("m %04x %04x" % (a, a + n - 1))
+        data = []
+        for ln in out.splitlines():
+            m = re.search(r">C:([0-9a-f]{4})  ", ln)
+            if m:
+                data += [int(t, 16) for t in ln[m.end():].split()[:16] if re.fullmatch(r"[0-9a-f]{2}", t)]
+        return bytes(data[:n])
+
+    def close(self):
+        try:
+            self.s.sendall(b"quit\n")
+            time.sleep(0.3)
+            self.s.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+class LdBoot(unittest.TestCase):
+    BLOCKS = 120
+    EXTRA = ()
+    HZ = 985248.0
+    IL = 4
+    RESERVE = ()
+
+    def setUp(self):
+        import ldtool
+        import ldboot
+        self.ldtool, self.ldboot = ldtool, ldboot
+        self.il = int(os.environ.get("BREADBIN_LDB_IL", self.IL))
+
+    def timed(self, d64, tag, labels):
+        """LOAD to X's RUN: {t_stage (the first stage's start at 2061), t_ld (LD/LD2 clears $03FC), t_x}."""
+        img = os.path.join(ROOT, "build", "ldb_%s.d64" % tag)
+        os.makedirs(os.path.dirname(img), exist_ok=True)
+        with open(img, "wb") as f:
+            f.write(d64)
+        m = Mon(img, self.EXTRA)
+        try:
+            m.cmd("break exec ffd5")
+            out = m.go(120)
+            self.assertIn("ffd5", out.lower(), "not stopped at the LOAD: %r" % out[-200:])
+            m.cmd("del")
+            m.cmd("sw reset")
+            m.cmd("resourceset WarpMode 1")
+            m.cmd("break exec 080d")
+            self.step(m, 120, "the stage's start")
+            t = {"t_stage": m.sw()}
+            m.cmd("del")
+            print("ldboot watch: %r" % m.cmd("watch store 03fc")[-100:], file=sys.stderr)
+            self.step(m, self.WAIT, "LD's start")
+            t["t_ld"] = m.sw()
+            out = self.step(m, self.WAIT, "X's RUN")
+            t["t_x"] = m.sw()
+            a = m.mem(0x03fc, 1)
+            m.cmd("del")
+            m.cmd("bank ram")
+            st = {k: m.mem(labels[k], 1)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nrej", "nres")}
+            t.update(st)
+            t["mem"] = m.mem(0x0801, self.end - 0x0801)
+            m.cmd("bank cpu")
+            t["after"] = out[-120:]
+            t["a"] = a
+            return t
+        finally:
+            m.close()
+
+    WAIT = 90
+
+    def step(self, m, secs, what):
+        try:
+            return m.go(secs)
+        except TimeoutError:
+            pass
+        try:
+            print("ldboot diag (%s): c64 %s" % (what, " ".join(m.cmd("r").split()[-14:])), file=sys.stderr)
+            for a, b in ((0x0334, 0x03ff), (0x0801, 0x0840), (0x00f8, 0x00ff)):
+                print("ldboot diag: c64 %04x: %s" % (a, m.mem(a, b - a + 1).hex()), file=sys.stderr)
+            m.cmd("device 8:")
+            print("ldboot diag: drive %s" % " ".join(m.cmd("r").split()[-14:]), file=sys.stderr)
+            for a, b in ((0x0000, 0x002f), (0x0500, 0x0580), (0x1800, 0x180f), (0x0300, 0x0310)):
+                print("ldboot diag: drive %04x: %s" % (a, m.mem(a, b - a + 1).hex()), file=sys.stderr)
+            m.cmd("device c:")
+        except Exception as e:     # diagnostics only
+            print("ldboot diag failed: %r" % e, file=sys.stderr)
+        self.fail("timed out: " + what)
+
+    def test_vs_ld(self):
+        prg = self.ldtool.test_file(self.BLOCKS)
+        old = self.ldtool.build(prg, b"X", reserve=self.RESERVE)
+        new = self.ldboot.build(prg, b"X", il=self.il, reserve=self.RESERVE)
+        self.end = old["file_end"]
+        self.assertEqual(old["prg"], new["ld2"], "LD2 is LD")
+        sec = lambda c: c / self.HZ  # noqa: E731
+        res = {}
+        for tag, r in (("new", new), ("old", old)):
+            t = self.timed(r["d64"], "%s%s" % (tag, self.__class__.__name__.lower()), r["labels"])
+            mem = t.pop("mem")
+            print("ldboot %s %s: %s" % (self.__class__.__name__, tag, {k: v for k, v in t.items() if k != "a"}),
+                  file=sys.stderr)
+            self.assertEqual(t["a"], b"\xa5", "%s: X did not run" % tag)
+            self.assertEqual(t["rst"], 0, "%s: LD fell back (reason %d)" % (tag, t["rst"]))
+            self.assertEqual(mem, prg[2:], "%s: the loaded memory" % tag)
+            res[tag] = t
+        n, o = res["new"], res["old"]
+        print("ldboot %s: LD %d blocks (%d B), LD2 %d blocks at interleave %d, X %d blocks" % (
+            self.__class__.__name__, new["stage_blocks"], len(new["stage"]), len(new["ld2_chain"]), self.il,
+            self.BLOCKS), file=sys.stderr)
+        for tag, t in (("two-stage", n), ("one-stage", o)):
+            print("ldboot %s %s: LOAD to stage %.3f s, to LD(2) %.3f s, to X running %.3f s" % (
+                self.__class__.__name__, tag, sec(t["t_stage"]), sec(t["t_ld"]), sec(t["t_x"])), file=sys.stderr)
+        print("ldboot %s: saved %.3f s (%.2fx)" % (self.__class__.__name__, sec(o["t_x"] - n["t_x"]),
+                                                  o["t_x"] / n["t_x"]), file=sys.stderr)
+        self.assertLess(n["t_x"], o["t_x"])
+
+
+class LdBootNtsc(LdBoot):
+    EXTRA = ("-ntsc",)
+    HZ = 1022727.0
+
+
+if __name__ == "__main__":
+    unittest.main()

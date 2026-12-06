@@ -106,7 +106,7 @@ blk:    jsr rb                  ; the link track first
         sta fl
         ldy #0
 bl:     jsr rb
-ds:     sta $0801,y
+ds:     sta $07ff,y             ; block 0 starts with LD2's load address
         iny
         cpy #254
         bne bl
@@ -118,6 +118,7 @@ ds:     sta $0801,y
         inc ds + 2
 b2:     lda fl
         bne blk
+        sta $0800               ; 0 again (the load address's high byte went there)
         pla
         sta $dd00
         cli
