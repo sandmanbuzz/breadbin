@@ -2084,6 +2084,7 @@ class Ld(unittest.TestCase):
     BLOCKS = 120
     EXTRA = ()
     RG15 = 0
+    RESERVE = ()            # tracks the D64 marks used first (X in other zones)
 
     def setUp(self):
         sys.path.insert(0, LAB)
@@ -2098,7 +2099,7 @@ class Ld(unittest.TestCase):
 
     def start(self, bench, tag, bad=None):
         prg = self.ldtool.test_file(self.BLOCKS)
-        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad)
+        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE)
         img = os.path.join(ROOT, "build", "ld_%s.d64" % tag)
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2238,6 +2239,13 @@ class Ld(unittest.TestCase):
             self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the KERNAL-loaded memory")
         finally:
             v.close()
+
+
+class LdZones(Ld):
+    """X of 177 blocks (the triage's size) from track 24 out: zones 2, 1 and 0 (tracks 24 to 34)."""
+    BLOCKS = 177
+    RESERVE = tuple(range(1, 18)) + tuple(range(19, 24))
+    test_fallback = None
 
 
 class LdNtsc(Ld):

@@ -38,10 +38,12 @@ class D64:
     (17, 19, 16, 20, ...), then keeps the direction; interleave 10 with the DOS's wrap (less one)."""
     IL = 10
 
-    def __init__(self, name=b"LDLAB", ident=ID):
+    def __init__(self, name=b"LDLAB", ident=ID, reserve=()):
+        """reserve: tracks marked used (empty) first, to place a file in other zones."""
         from test_gcr_write import blank_d64
         self.img = bytearray(blank_d64(name, ident))
-        self.free = {t: set(range(gcr.sectors(t))) - ({0, 1} if t == 18 else set()) for t in range(1, 36)}
+        self.free = {t: set() if t in reserve else set(range(gcr.sectors(t))) - ({0, 1} if t == 18 else set())
+                     for t in range(1, 36)}
         self.dirs = []
 
     def _next_track(self, t, down):
@@ -140,14 +142,14 @@ def drive_side():
     return c["boot"], c["imga"] + c["imgb"]
 
 
-def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None):
+def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=()):
     """prg: the file (load address first). bad: a block whose sector the loader is told wrong (a free
-    sector on its track: the fallback's test). Returns {prg, d64, labels, chain, rbase, ...}."""
+    sector on its track: the fallback's test). reserve: tracks the D64 marks used first. Returns {prg, d64, labels, chain, rbase, ...}."""
     load = prg[0] | prg[1] << 8
     nblk = (len(prg) + 253) // 254
     lastb = len(prg) - 254 * (nblk - 1) + 1          # the last block's last used index (its link's sector)
     end = load + len(prg) - 2
-    disk = D64()
+    disk = D64(reserve=reserve)
     chain = disk.alloc(nblk)
     disk.write(name, prg, chain)
     boot, img = drive_side()
