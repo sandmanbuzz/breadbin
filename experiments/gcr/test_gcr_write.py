@@ -2107,16 +2107,46 @@ class Ld(unittest.TestCase):
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"], r["file_end"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
         v = Vice(img, warp=True, extra=self.EXTRA)
-        v._cmd("bank ram")
+        try:
+            v._cmd("r", timeout=5)          # into the monitor; just after the start only the entry prompt comes
+        except TimeoutError:
+            pass
+        v._cmd("bank ram")                  # RAM under BASIC's ROM: the resident part sits partly there
+        v._cmd("x")
         return v, r, prg
 
-    def wait(self, v, pred, secs, what):
+    def wait(self, v, pred, secs, what, L=None):
         end = time.time() + secs
         while time.time() < end:
             if pred():
                 return
             time.sleep(0.5)
+        if L:
+            self.diag(v, L)
         self.fail("timed out: " + what)
+
+    def diag(self, v, L):
+        try:
+            print("ld diag: regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
+            print("ld diag: stack %s" % " ".join(v._cmd("m 01e0 01ff").split()), file=sys.stderr)
+            v._cmd("device 8:")
+            print("ld diag: drive regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
+            print("ld diag: drive zp %s" % " ".join(v._cmd("m 0000 002f").split()), file=sys.stderr)
+            print("ld diag: drive via1 %s" % " ".join(v._cmd("m 1800 180f").split()), file=sys.stderr)
+            v._cmd("device c:")
+            v._cmd("x")
+            print("ld diag: %s" % {k: self.peek(v, L[k], n).hex() for k, n in (
+                ("rst", 1), ("sesf", 1), ("res", 1), ("n", 1), ("nblk", 1), ("trk", 1), ("wcnt", 1), ("tries", 1),
+                ("ncmd", 1), ("nacc", 1), ("nrej", 1), ("nres", 1), ("hid", 6), ("idx", 1), ("rg15", 1), ("frm", 2),
+                ("tms", 16), ("ci", 1), ("s01", 1))}, file=sys.stderr)
+            print("ld diag: $01 %s, REC %s" % (self.peek(v, 1).hex(), self.peek(v, 0xce80, 40).hex()), file=sys.stderr)
+            scr = self.peek(v, 0x0400, 1000)
+            for i in range(0, 1000, 40):
+                ln = "".join(chr(c + 64) if 1 <= c <= 26 else chr(c) if 32 <= c < 64 else "." if c else " " for c in scr[i:i + 40])
+                if ln.strip():
+                    print("ld screen: %s" % ln, file=sys.stderr)
+        except Exception as e:      # diagnostics only
+            print("ld diag failed: %r" % e, file=sys.stderr)
 
     def peek(self, v, a, n=1):
         return bytes(v.mem(a, a + n - 1))
@@ -2134,7 +2164,7 @@ class Ld(unittest.TestCase):
         L, end = r["labels"], r["file_end"]
         try:
             self.wait(v, lambda: self.peek(v, L["bst"])[0] == 1 or self.peek(v, 0x03fc)[0] == 0xa5, 240,
-                      "LD's fast load")
+                      "LD's fast load", L)
             st = self.results(v, L)
             print("ld: %s" % st, file=sys.stderr)
             self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])
@@ -2162,7 +2192,7 @@ class Ld(unittest.TestCase):
             v._cmd("f 0801 %04x 00" % (end - 1))
             v._cmd("> %04x 01" % L["bgo"])
             v._cmd("x")
-            self.wait(v, lambda: self.peek(v, L["bst"])[0] == 2, 600, "the KERNAL's LOAD")
+            self.wait(v, lambda: self.peek(v, L["bst"])[0] == 2, 600, "the KERNAL's LOAD", L)
             st = self.results(v, L)
             ke = self.peek(v, L["kend"], 2)
             self.assertEqual(self.peek(v, L["lerr"])[0], 0, "the KERNAL's LOAD: an error")
@@ -2182,7 +2212,7 @@ class Ld(unittest.TestCase):
         v, r, prg = self.start(False, "run" + ("15" if self.RG15 else ""))
         L, end = r["labels"], r["file_end"]
         try:
-            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 240, "X's RUN")
+            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150, "X's RUN", L)
             st = self.results(v, L)
             print("ld run: %s" % st, file=sys.stderr)
             self.assertEqual(st["rst"], 0, "LD fell back (reason %d)" % st["rst"])

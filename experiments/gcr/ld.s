@@ -36,8 +36,6 @@ CHRIN  = $ffcf
 CHROUT = $ffd2
 LOAD   = $ffd5
 CLALL  = $ffe7
-LISTEN = $ffb1
-UNLSN  = $ffae
 STATUS = $90
 xs     = $02                    ; acc's running XOR
 src    = $fb                    ; h4's ip
@@ -619,27 +617,46 @@ re2:    sta $dc04
         cli
         jmp CLALL
 
-; dwait: the DOS back after QUIT (its reset): LISTEN 8 until the device answers, about 5 s at most
+; dwait: the DOS back after QUIT (its reset). Not the KERNAL's LISTEN: an ATN that falls while the drive
+; resets is an edge its DOS never sees, the 1541's ATN acknowledge holds DATA in hardware, and the KERNAL waits
+; for DATA with no timeout (seen under VICE). So: ATN and CLK held 1 ms, DATA must be held; CLK released, the
+; DOS's ATN service releases DATA within about 6 ms; ATN released either way (a fresh edge each try, and a DOS
+; that served it sees an ATN sequence with no byte). 250 tries, about 7 s.
 dwait:  lda #250
         sta tries
-dw1:    lda #0
-        sta STATUS
-        lda #8
-        jsr LISTEN
-        jsr UNLSN
-        lda STATUS
-        bpl dw3
-        ldx #20                 ; about 20 ms
-        ldy #0
-dw2:    dey
-        bne dw2
+dw1:    lda $dd00
+        ora #$18                ; ATN and CLK held
+        sta $dd00
+        ldx #1
+        jsr dms
+        bit $dd00
+        bmi dw4                 ; DATA released: no acknowledge
+        lda $dd00
+        and #$ef                ; CLK released
+        sta $dd00
+        ldx #0
+        ldy #2
+dw2:    bit $dd00
+        bmi dw5                 ; DATA released: the DOS serves ATN
         dex
         bne dw2
+        dey
+        bne dw2
+dw4:    jsr dw6
+        ldx #20
+        jsr dms
         dec tries
         bne dw1
         sec
         rts
-dw3:    clc
+dw5:    jsr dw6
+        ldx #10
+        jsr dms
+        clc
+        rts
+dw6:    lda $dd00
+        and #$e7                ; ATN and CLK released
+        sta $dd00
         rts
 
 ; fback: the fallback, A the reason: QUIT if a session ran, the KERNAL back, LOAD"FILE",8,1 by the ROM
