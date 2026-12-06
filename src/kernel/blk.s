@@ -430,23 +430,38 @@ bget_buf:
         clc
         rts
 
-; bwrite: X = buffer index. Write it to its device.
-bwrite:
+; ep_chk: X = buffer index (-> b_idx; X and, on the epoch path, bp kept). Before the boot disk's
+; first change reaches its buffer or the drive: carry set if it is ejected, or if its new build
+; id (cache_epoch) could not be written. bdirty calls it too, so no block of dev 0 is ever
+; dirty before the epoch: the superblock read cannot evict one onto the disk ahead of the id.
+ep_chk:
         stx b_idx
         lda b_dev,x
-        bne @go
+        bne @ok
         lda ejected             ; the boot disk is out: nothing may reach the drive as its block
-        bne @ej
+        bne @e
         lda cache_ok
-        beq @go
+        beq @ok
         lda ep_done
-        bne @go
+        bne @ok
         lda b_clock             ; keep this buffer from being the victim of the superblock read
         sta b_age,x
         stx ep_x
         jsr cache_epoch
         ldx ep_x
         stx b_idx
+        php
+        jsr buf_idx_ptr
+        plp
+        rts
+@ok:    clc
+        rts
+@e:     sec
+        rts
+
+; bwrite: X = buffer index. Write it to its device.
+bwrite:
+        jsr ep_chk
         bcs @r
 @go:    lda b_dev,x
         sta rq_dev
@@ -468,7 +483,7 @@ bwrite:
         jmp @r
 @we:    jsr cache_err
         jsr cache_inval
-@ej:    sec
+        sec
         jmp @r
 @reu:   jsr reu_write
 @r:     ldx b_idx
@@ -480,9 +495,17 @@ bwrite:
 @ok:    rts
 bwrite_io := @io
 
-; bdirty: X = buffer index. Mark it changed: it is written back later. Carry clear.
+; bdirty: X = buffer index. Mark it changed: it is written back later. Carry set and A = EIO
+; (the buffer dropped) if the change may not be made (ep_chk).
 bdirty:
-        lda #1
+        jsr ep_chk
+        bcc @m
+        lda #0              ; refused: dropped, as a failed bwrite drops it
+        sta b_valid,x
+        sta b_dirty,x
+        lda #EIO
+        rts
+@m:     lda #1
         sta b_dirty,x
         lda dirty_on
         bne @r

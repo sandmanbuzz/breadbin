@@ -504,6 +504,9 @@ find_pid:
 ; ---- syscalls ----
 sys_exit:
         and #$7f
+        pha
+        jsr bflush          ; a program's writes are on the disk before its parent goes on
+        pla
         jmp proc_exit
 
 ; wait(A = pid or $FF, X = flags) -> A = pid, X = exit code
