@@ -768,3 +768,21 @@ Every read-back right (sum 40163 on both paths); hf41: 654 blocks through fast2,
 - A drive reset alone (not the C64's) leaves the module's state for that drive stale until the next failure falls back.
 - The probe takes a 1581 by `$A6E9` reading `'8'` (as Krill's installer asks) and then wants d81.km's mapping (block 39 to track 1 sector 39); anything else keeps the kernel's path. A drive that answers `'8'` there and is not a 1581 is not handled.
 - 18 pages of the pool while loaded.
+
+## With the write-back cache (2026-12-06)
+
+The kernel's write-back block cache (`feat/writeback`, a port of upstream 6d45c40 with an epoch guard and a flush at exit; merged into this branch at 47c2467) changes the write numbers above for both paths: a dirty block is written once, on eviction, idle, close of a written file, exit, `sync` or umount, so c64fs's bitmap and inode blocks stop going to the disk on every data block. `fast2.km` itself is unchanged (3,174 bytes).
+
+**Hardware** (the same rig and kernel build as above; `tests/fast2_hw.py --wr --stream`, 136-block `/z`, `--reps 2`, tip 814562f; wire times):
+
+| | std (kernel, JiffyDOS) | fast2 |
+|---|---|---|
+| sequential read, ms a block (136-block file less a 1-block file) | 169.6 | 57.6 |
+| rewrite of the 136-block file | 79.4 s (0.58 s a block) | 55.5 s (0.41 s a block) |
+| `cp /bin/as /mnt/as2` (30 blocks, from the boot drive) | 55.1 s | 52.5 s |
+
+Against the 40-block table: a block rewritten costs 0.58 s on std (3.5 s before) and 0.41 s on fast2 (3.9 to 4.2 s before); fast2 now writes faster than std. Every read-back right (sum 40163); 667 blocks through fast2, none fell back (an earlier run of the same build without `--stream`: 669, 1 fell back on a read's checksum, as in hf41). The `cp` is now bound by reading `/bin/as` from the boot drive (std on both rows), not by the 1581. Std's read is 170 ms a block here against 237 above (a different file length; not explained further).
+
+**Under VICE** (`BREADBIN_FAST_BENCH=1 tests.fast2_vice.Fast2D81`, PAL, emulated s): `cp /mnt/as /mnt/b` with fast2, 112.5 s before the merge, 55.3 s after. Both `cp` to `/dev/null` rows are about 4 s slower after the merge (std 40.7 to 44.8, fast2 20.6 to 24.6): the same amount on both paths, so per command, not per block; not yet explained.
+
+**Against the outside yardstick** (informal: a different measure). 57.6 ms a block of 254 data bytes is about 4,400 B/s through `cp` and c64fs; std is about 1,500. The table above has the 1581 with JiffyDOS at 6,515 B/s for a KERNAL `LOAD` of a 177-block file, which c64fs cannot hold (140 blocks at most). Not a like-for-like row until a `LOAD`-shaped measure exists.
