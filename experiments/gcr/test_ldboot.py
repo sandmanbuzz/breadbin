@@ -88,7 +88,7 @@ class Mon:
         out = self.cmd("m %04x %04x" % (a, a + n - 1))
         data = []
         for ln in out.splitlines():
-            m = re.search(r">C:([0-9a-f]{4})  ", ln)
+            m = re.search(r">[C0-9]+:([0-9a-f]{4})  ", ln)
             if m:
                 data += [int(t, 16) for t in ln[m.end():].split()[:16] if re.fullmatch(r"[0-9a-f]{2}", t)]
         return bytes(data[:n])
@@ -218,8 +218,74 @@ class LdBootNtsc(LdBoot):
     HZ = 1022727.0
 
 
-# The interleave sweep (run.sh passes no environment through): LD2's blocks at 5 .. 10.
-for _k in (5, 6, 7, 8, 10):
+class LdBootProbe(LdBoot):
+    """Where a block's time goes: the stopwatch after a block's link byte (blk + 5: the drive's read is done)
+    and at its end (b2), 8 blocks."""
+
+    def test_vs_ld(self):
+        r = self.ldboot.build(self.ldtool.test_file(self.BLOCKS), b"X", il=self.il)
+        img = os.path.join(ROOT, "build", "ldb_probe.d64")
+        with open(img, "wb") as f:
+            f.write(r["d64"])
+        lb = r["stage_labels"]
+        m = Mon(img, self.EXTRA)
+        try:
+            m.cmd("break exec %04x" % lb["rcv"])
+            self.step(m, 120, "the receiver")
+            m.cmd("del")
+            m.cmd("sw reset")
+            m.cmd("break exec %04x" % (lb["blk"] + 5))
+            m.cmd("break exec %04x" % lb["b2"])
+            ts = []
+            for _ in range(16):
+                self.step(m, 30, "a block")
+                ts.append(m.sw())
+            ms = lambda c: c * 1000 / self.HZ  # noqa: E731
+            print("ldboot probe: per block (254 bytes sent ms, the next read ms): %s" % " ".join(
+                "%.1f/%.1f" % (ms(ts[i + 1] - ts[i]), ms(ts[i + 2] - ts[i + 1])) for i in range(0, 14, 2)),
+                file=sys.stderr)
+        finally:
+            m.close()
+
+
+class LdBootDrive(LdBoot):
+    """The drive's job loop per read: the drive part posts the job (DRV + $12), the controller decides on a
+    header it has read ($F423: $19 the header's sector), leaves with no job near ($F48A), the job returns
+    (DRV + $15). Drive cycles (1 MHz), for a few blocks."""
+    IL = 10
+
+    def test_vs_ld(self):
+        r = self.ldboot.build(self.ldtool.test_file(self.BLOCKS), b"X", il=self.il)
+        img = os.path.join(ROOT, "build", "ldb_drive.d64")
+        with open(img, "wb") as f:
+            f.write(r["d64"])
+        m = Mon(img, self.EXTRA)
+        names = {0x0512: "post", 0xf423: "hdr", 0xf48a: "none", 0x0515: "done"}
+        try:
+            m.cmd("break exec %04x" % r["stage_labels"]["rcv"])
+            self.step(m, 120, "the receiver")
+            m.cmd("del")
+            m.cmd("device 8:")
+            m.cmd("sw reset")
+            for a in names:
+                m.cmd("break exec %04x" % a)
+            ev = []
+            for _ in range(60):
+                out = self.step(m, 30, "the drive")
+                pc = int(PROMPT.search(out).group(1), 16)
+                z = m.mem(0x0006, 2) + m.mem(0x0019, 1)
+                ev.append("%s@%d(t%d s%d h%d)" % (names.get(pc, "%04x" % pc), m.sw() // 1000, z[0], z[1], z[2]))
+            print("ldboot drive IL %d (ms): %s" % (self.il, " ".join(ev)), file=sys.stderr)
+        finally:
+            m.close()
+
+
+class LdBootDrive4(LdBootDrive):
+    IL = 4
+
+
+# The interleave sweep (run.sh passes no environment through): LD2's blocks at 5 .. 15.
+for _k in (5, 6, 7, 8, 10, 12, 13, 14, 15):
     globals()["LdBootIl%d" % _k] = type("LdBootIl%d" % _k, (LdBoot,), {"IL": _k})
 
 
