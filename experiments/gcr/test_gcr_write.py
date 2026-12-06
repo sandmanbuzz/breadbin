@@ -2136,6 +2136,9 @@ class Ld(unittest.TestCase):
         try:
             print("ld diag: regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
             print("ld diag: stack %s" % " ".join(v._cmd("m 01e0 01ff").split()), file=sys.stderr)
+            print("ld diag: %s" % {k: self.peek(v, L[k], 21).hex() for k in ("us", "pos", "own", "tu", "l0", "l1", "smap")},
+                  file=sys.stderr)
+            print("ld diag: dir pat %s" % self.peek(v, L["pat"], 16).hex(), file=sys.stderr)
             v._cmd("device 8:")
             print("ld diag: drive regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
             print("ld diag: drive zp %s" % " ".join(v._cmd("m 0000 002f").split()), file=sys.stderr)
@@ -2225,6 +2228,8 @@ class Ld(unittest.TestCase):
             self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150 if not self.RST else 400, "X's RUN", L)
             st = self.results(v, L)
             print("ld run: %s" % st, file=sys.stderr)
+            if st["rst"] != self.RST:
+                self.diag(v, L)
             self.assertEqual(st["rst"], self.RST, "LD's reason (0: fast)")
             if not self.RST:
                 self.assertEqual(st["nacc"], r["nblk"])

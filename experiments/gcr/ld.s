@@ -345,6 +345,7 @@ nt0:    lda #0
         bpl nt0
         inx
         stx ncm
+        stx kkn                 ; the interleave learnt again on every track (a full track hides it)
         rts
 
 ; dnx: the DOS's next sector after A at interleave kv over the used set tu (d64lay.dos_next); carry set: none
@@ -393,12 +394,16 @@ tc0:    lda us,x
         bpl tc0
         rts
 
-wclr:   ldx #20                 ; nothing wanted, nothing predicted
+wclr:   ldx #20                 ; nothing predicted, then (wcs) nothing wanted; the directory phase keeps pos
         lda #$ff
-wc0:    sta smap,x
-        sta pos,x
+wc0:    sta pos,x
         dex
         bpl wc0
+wcs:    ldx #20
+        lda #$ff
+wc1:    sta smap,x
+        dex
+        bpl wc1
         inx
         stx wcnt
         rts
@@ -534,9 +539,16 @@ wk2:    ldx lks                 ; the same track: no loop, on the track
         bcs wkf
         lda kkn
         bne wk4
-        lda #1                  ; the first pair: the smallest interleave from an to lks
+        lda #1                  ; the track's first pair: the last interleave if it fits, else the smallest
         jsr tuc
-        lda #1
+        lda kil
+        sta kv
+        lda an
+        jsr dnx
+        bcs wk3a
+        cmp lks
+        beq wk3y
+wk3a:   lda #1
         sta kv
 wk3:    lda an
         jsr dnx
@@ -623,7 +635,7 @@ rmain:  lda #0
         lda #18
         ldx #1
         jsr newtrk
-rd1:    jsr wclr                ; the directory: 18/1 alone first, then every sector not yet read
+rd1:    jsr wcs                 ; the directory: 18/1 alone first, then every sector not yet read
         ldx #1
 rd2:    lda us,x
         bne rd3
