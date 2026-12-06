@@ -15,6 +15,10 @@
 ; res: 0 done; 1 no up / no DATA held / no ready in about 7 s; 2 DATA not released; 3 (HW) a KERNAL call.
 ; -D HW: a PRG with a BASIC stub for the real machine (hw4.py): a dispatcher (disp) instead of jmp *, and
 ; pscr, a KERNAL script interpreter for the DOS side (patterns, mute81, the boot's M-W and M-E).
+; LDR (ld.s, the standalone loader, includes this file): no .org and no stub (ld.s places us), each entry
+; ends in rts (jsr it), UT1..UT4, REC and DEST may be set first. BHOOK (KRS only): no in-place U2 pass;
+; the block stays raw in its page (d0..d255 at 0..255, d255 raw too) and jsr BHOOK runs after each record
+; is stored (n not yet counted, A free; it returns A = secw).
 .include "rxtab.inc"
 .include "wait.inc"
 .ifndef UP1
@@ -29,16 +33,22 @@ UP3 = 18
 .ifndef UP4
 UP4 = 24
 .endif
+.ifndef UT1
 UT1 = $c400                     ; sn's tables (W2): not under the patterns (hw4.py) or REC
 UT2 = $c500
 UT3 = $c600
 UT4 = $c700
+.endif
 PORT = $dd00
 DDRA = $dd02
 REL  = $3f
 ASR  = $37
+.ifndef DEST
 DEST = $20
+.endif
+.ifndef REC
 REC  = $1800
+.endif
 ip   = $fb
 CMDN = 26
 FFSEC = 103                     ; rd_unperm($FF)
@@ -86,7 +96,7 @@ hwst:   lda PORT
         jmp disp
 .assert hwst = 2061, error, "h4: the SYS address"
         .res $0900 - *
-.else
+.elseif .not .defined(LDR)
         .org $0900
 .endif
 start:
@@ -113,6 +123,8 @@ dn:     lda base
         inc done
 .ifdef HW
         jmp disp
+.elseif .defined(LDR)
+        rts
 .else
         jmp *
 .endif
@@ -538,7 +550,7 @@ WSW = 4                         ; pass 1 end: F1 to F2 is 58 + WSW (the drive sw
 .endif
 blk:
         lda pg
-.ifndef RAW
+.if .not (.defined(RAW) .or .defined(BHOOK))
         sta pp + 2
         sta pps + 2
 .endif
@@ -608,13 +620,13 @@ dly:    dey
 .endmacro
 lp:     sta a:$0000,y           ; the previous byte, raw
         ldx #ASR
-        rdp lda, ASR            ; r1: b1, b3
+rg1:    rdp lda, ASR            ; r1: b1, b3
         stx DDRA                ; F2
         lsr
         lsr
         ldx #REL
         wait 4
-        rdp eor, REL            ; r2: b0, b2
+rg2:    rdp eor, REL            ; r2: b0, b2
         stx DDRA                ; F3
         lsr
         lsr
@@ -625,14 +637,14 @@ kx:     eor #0                  ; iob << 2 (urel): the two lsr below put it in b
 .else
         wait 4
 .endif
-        rdp eor, ASR            ; r3: b5, b4
+rg3:    rdp eor, ASR            ; r3: b5, b4
         stx DDRA                ; F4
         lsr
         lsr
         ldx #REL
         dey
         cpy #1                  ; C: Y not 0
-        rdp eor, REL            ; r4: b7, b6
+rg4:    rdp eor, REL            ; r4: b7, b6
 en:     stx DDRA                ; F1
         bcs lp
         ldx ps                  ; pass 1 or 2?
@@ -663,6 +675,10 @@ d5:     sta a:$00ff             ; d255
         lda hr
         sta hkw
 .else
+.ifdef BHOOK                    ; the block stays raw: the hook decodes it
+        lda hr + 2
+d5:     sta a:$00ff             ; d255, raw
+.else
         ldy #0
 pp:     ldx a:$0000,y
         lda U2,x
@@ -672,6 +688,7 @@ pps:    sta a:$0000,y
         ldx hr + 2
         lda U2,x
 d5:     sta a:$00ff             ; d255
+.endif
         ldx hr + 1
         lda U2,x
         sta ckw
@@ -697,6 +714,9 @@ d5:     sta a:$00ff             ; d255
         sta REC+1,x
         lda secw
         sta REC,x
+.ifdef BHOOK
+        jsr BHOOK
+.endif
         inc pg
         inc n
         cmp #FFSEC
