@@ -892,3 +892,42 @@ The host tests (`ChainUnit`, against `chainload.FakeDrive`, a rotation model) co
 - `make test-host`, smoke (lab files only).
 
 Layouts at k ≠ 10 follow the rule as `c1541` applies it at 10; the 1541 ROM's own allocation was not traced.
+
+## Chain loader (lane C, 2026-12-06)
+
+Lane A's algorithm ported into lane B's loader: `experiments/gcr/ld.s` now finds the file by name in the directory and reads its T/S chain by prediction; ldtool no longer embeds the chain. Lab code only; nothing in the kernel or the module changed.
+
+**What changed against lane B.**
+- *The directory.* The resident part reads 18/1 alone, then every directory sector not yet read, by srv5's set read (`mode` $80; up to 6 commands). The hook decodes each block in place, checks its XOR, keeps its link, and compares the 8 entries with the name (`pat`, 16 bytes, `$A0` padded; `?` one character, `*` the rest). Scratched entries are skipped. The first match wins; anything but a closed PRG (`type & $BF = $82`) goes to the DOS (rst 6), as does a name not found or a broken directory chain (a link off track 18, a sector past 18, more than 20 blocks).
+- *The file.* `chainload.ChainLoad` as described under "Chain read": block 0 alone first (its load address; it is checked whole before it is believed), then a predicted set a track, placed by index, accepted by the walk only where the previous block's link names it, re-asked otherwise. The link bytes d0, d1 go to `l0`/`l1`, never to memory: at their place they would be the previous block's last two bytes. Only the last block goes at N − 1, and nothing past it but from the anchor (a short directory count grows one block a command).
+- *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
+- *The fallback* grows: 6 the directory (not found, not a closed PRG, broken), 7 the load address below `$0400` or the directory's count past the resident part, 8 a broken chain (a loop, a link off the disk, more blocks on a track than sectors). 4 is now 6 commands without the walk moving. The KERNAL's `LOAD` runs from a trampoline at `$033C` (the cassette buffer), so a file too big for the fast path may overwrite the resident part; `$0801`/`$0802` are zeroed first and RUN follows only if a program landed at `$0801` (else READY).
+
+**Measured** (VICE in the container, stock ROMs, warp, screen on; emulated seconds from CIA 2's cycle count; every byte compared after the fast load and again after the KERNAL's `LOAD`; c050e3c):
+
+| | X 120, K 10, tracks 17-12, PAL | the same, NTSC | X 177, K 10, tracks 24-33, PAL | X 120, K 3 | X 120, K 4, 2-block directory, `?` | X 120, K 5, starts on B's track 17 |
+|---|---|---|---|---|---|---|
+| boot | 2.23 s | 2.17 s | 2.23 s | 2.23 s | 2.23 s | 2.23 s |
+| directory | 0.64 s | 0.51 s | 0.78 s | 0.64 s | 1.27 s (2 commands) | 0.64 s |
+| file | 5.55 s: 46.2 ms a block, 5,478 B/s | 5.55 s: 46.2 ms, 5,479 B/s | 7.66 s: 43.3 ms, 5,857 B/s | 5.60 s: 46.7 ms, 5,421 B/s | 7.12 s: 59.3 ms, 4,267 B/s | 7.41 s: 61.7 ms, 4,102 B/s |
+| read with the directory | 6.19 s: 51.6 ms, 4,910 B/s | 6.05 s: 50.4 ms, 5,021 B/s | 8.44 s: 47.7 ms, 5,316 B/s | 6.25 s | 8.39 s | 8.05 s |
+| QUIT and the DOS back | 1.16 s | 1.15 s | 1.59 s | 1.16 s | 1.13 s | 1.13 s |
+| total, boot to RUN | 9.58 s, 3,173 B/s | 9.37 s, 3,241 B/s | 12.26 s, 3,658 B/s | 9.63 s | 11.75 s | 11.41 s |
+| commands (directory + file) | 1 + 7 | 1 + 7 | 1 + 11 | 1 + 7 | 2 + 9 | 1 + 10 |
+| the KERNAL's `LOAD` / LD's read, total against it | 77.0 s / 12.5×, 8.0× | 76.8 s / 12.7×, 8.2× | 117.0 s / 13.9×, 9.5× | 77.3 s / 12.4×, 8.0× | 77.9 s / 9.3×, 6.6× | 78.8 s / 9.8×, 6.9× |
+
+- A file alone on its tracks costs what lane B's tool-made sector list cost: one command a track and the learning one (block 0), steady 38.6 ms a block in zone 3 and 34 to 35 in zones 2 to 0. Against lane B the price is the directory: 0.5 to 0.8 s for one block (the seek to 18 and back, the rotational wait).
+- `LdK4`: the second directory block costs a second command that asks for all 17 unread sectors (0.6 s). Track 16 takes two commands: its first is planned with track 17's K 1. `LdK5`: track 17, shared with B, takes three commands (20, 14, 9 records) before the walk has marked B's sectors. Both are lane A's shared-track cost, not new.
+- `LdBig` (190 blocks, past the resident part): rst 7 after block 0, the KERNAL's `LOAD` from the trampoline over the resident part, RUN, memory exact. `LdMissing` (a name not on the disk): rst 6, NEW, READY. `Ld.test_fallback` (the last block never accepted): rst 4 after 119 blocks and 7 rejects, the KERNAL's `LOAD`, RUN, memory exact. `test_no_session`: rst 3, as lane B.
+
+**Footprint.** LD is 28 blocks (6,874 bytes). Resident part 4,413 bytes (4,535 with the bench log) at `RBASE`, which ldtool picks (`$C000` if it fits below `UT1`, else page-aligned below it; `$B800` now); h4's up-link tables `$CA00`-`$CDFF` (`UT1`-`UT4`), the records at `$CE80`, the raw block at `$CF00`; the trampoline at `$033C`-`$03FC`; the bench build's log at `$0334`. These are lab addresses: a resident `ILOAD` hook has to move all of it out of `$BB00`-`$CFFF` (under the KERNAL, under I/O, `$11A0`-`$1FFF`, stubs in `$02A7`-`$03FF`).
+
+**Review (hostile, by the author) and what stands.**
+- *Bytes past the file's end.* A directory count longer than the chain lets predicted blocks land at indexes below the count but past the real end (bounded below `RBASE` by `jmx`; never accepted). A stock `LOAD` never writes there. Harmless for a standalone loader that RUNs what it loaded; a resident hook must cap at the chain's end (or buffer the last track). Open; the count is the DOS's own, so it takes a damaged directory.
+- *Name semantics.* The first entry matching the pattern decides, as the DOS's search does; anything but a closed PRG goes to the DOS, so its error (or its load of a non-PRG) is the DOS's own. Not handled by us: `*` alone meaning the last file loaded (no file has been loaded at boot), drive numbers (`0:X`), `@`, and the DOS's `,P`-style suffixes, which would just not match and fall back.
+- *A wrong K never loads a wrong byte:* the walk accepts a block only by its predecessor's link and its XOR; a wrong K costs commands (`LdK4` before the fix: 115 commands, memory exact).
+- *Per-track relearn on a shared track* may take a K that fits only that track; the next track's first command is then mispredicted once (track 16 in `LdK4`). Not fixed: it costs one command.
+- *Disk swap* between `LOAD"LD"` and its run: caught only through the DOS's ID in its own memory (lane B's limit).
+- *The hook's time:* the directory hook decodes 256 bytes and scans 8 entries per record; 17 records in one command arrived without a reject (`LdK4`). Not measured against a slot.
+
+**Not run.** Hardware (the physical 1541, drive A), JiffyDOS ROMs, NTSC for the K, big and missing cases, a second device on the bus, a directory longer than two blocks, `*` patterns under VICE (host-free: only `?` and exact names ran), files loading elsewhere than `$0801`. `make test-host` ran on the lab change (no failure), smoke did not (lab files only).
