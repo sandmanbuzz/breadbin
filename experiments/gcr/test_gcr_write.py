@@ -2498,7 +2498,7 @@ class Quit5(unittest.TestCase):
         """ld.s's QUIT frame: a LOAD (op 2) of quit5 to KR_PAGE that jumps there, with its check byte."""
         sys.path.insert(0, LAB)
         import ldtool
-        _, _, frame, q = ldtool.drive_side()
+        _, _, frame, q, _ = ldtool.drive_side()
         s5 = Srv5("test_boot_and_read")
         self.assertEqual(len(frame), 26)
         self.assertEqual(frame[0] & 1, 0)
