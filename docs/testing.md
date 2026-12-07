@@ -89,6 +89,27 @@ When you add a test, put it in a shard (`tools/ci/shards.txt`, by cost) and run 
 
 Classes: `tests/test_system.py` has `Boot` (28 tests, split in two halves for the shards), `Persistence`, `REU`, `REURoot` (the REU as root device, no drive: `mkimage.py reu`, `make run-reu-root`), `Cache` (9: warm boot, new disk or label discards, write-through, pristine image after writes), `Pool`, `Modules`, `Exec`, `Drives` (mount and format CBM disks, the module-is-not-a-program case), `Pipes` (tee, tail, sort), `Touch`; `tests/test_console.py`, `tests/test_keyboard.py`, and `tests/test_compiled.py` (`Compiled`: programs written in C, compiled on the host by `tools/cc.py`, assembled and run on the machine), and `tests/test_pvm_machine.py` (`PCode`: bytecode programs linked against the p-code VM's shared library on the host and run on the machine; `SharedVM`: one `/lib/pvm` for every p-code process, freed with the last, wrong library refused; `CompiledC`: C compiled to p-code by `tools/cc.py --pcode`, run on the machine; `Basic`: `/bin/bas`, the compiled BASIC, typed at the shell).
 
+## Disk Transfer Benchmark (DTB)
+
+The KERNAL-native loader's end-to-end acceptance test is DTB 1.1. It measures
+ordinary KERNAL `LOAD`/`SAVE` of the same 177-block file used by the public
+leaderboard, and the local harness verifies the transferred bytes as well as
+the displayed score. Fetch the benchmark archive (its licence is not stated)
+locally and run the PAL/NTSC VICE regression with:
+
+```sh
+python3 tools/dtb.py fetch
+tools/ci/run.sh dtb
+tools/ci/run.sh dtb DTB_LOADER=.dtb/loader.prg
+# Add explicit throughput floors for a release-gate run:
+tools/ci/run.sh dtb DTB_LOADER=.dtb/loader.prg \
+  DTB_ARGS='--min-load-bps 7000 --min-save-bps 2800'
+```
+
+See [`docs/dtb.md`](dtb.md) for the measurement method, resident-memory
+constraints, loader-install options, reference baselines, and the distinction
+between VICE regression numbers and physical leaderboard results.
+
 ## Which tests for which change
 
 By test name; refine this as we learn what actually catches what.

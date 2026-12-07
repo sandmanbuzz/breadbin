@@ -14,6 +14,9 @@ Trimmed 2026-11-23. The earlier text (the lanes and roster, the 2026-10/11 sessi
 
 ## Open items
 
+- **DTB harness** (`docs/dtb.md`, `tools/dtb.py`; branch `test/dtb-benchmark`). Next: point it at the
+  resident loader PRG when that exists; DTB fills `$2000-$CFFF`, so the loader cannot live there.
+
 - **Backlog (owner, 2026-11-26): naming and branding strategy.** Working rule, not final: **breadbox** is this project (the published repo and this body of work); **breadbin** is the upstream it is a variant of. Applied in README and CLAUDE.md; file and command names keep `breadbin` until renamed. Open: whether `breadbox` becomes the product name, the clone URL (`sandmanbuzz/breadbin.git`), and whether to say "ecosystem" at all. Other docs have not been swept.
 - **con80 glyphs (owner 2026-11-23).** Done: `{ | } ~` (glyphs `$65-$68`, 2026-11-24), `@` (glyph `$00` was blank; drawn 2026-11-24). Still open, see `docs/design/glyph-survey.md`: the backtick (no glyph; needs an 8th page or 6 bytes of driver code saved), and typing `{ } ~` and the backtick from the keyboard (no key on the C64 layout; a chord is the owner's decision). The new shapes are hand-drawn and need an eyes-on check.
 - **Story: `test_tab_no_match_does_not_fire` (keyboard test; owner-promoted from known issue, 2026-11-07).** Green in the full sharded stock-ROM suite at 421930a (2026-11-24, 175 of 175, keyboard shard 33 of 33), so a harness fix (`2c42747`) made it pass; the lost RETURN is still not root-caused (`docs/testing.md`, "Known issues"). Done when the cause is named and its positive control shows Return ran; until then watch for recurrence.
