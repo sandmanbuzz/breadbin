@@ -2126,7 +2126,8 @@ class Ld(unittest.TestCase):
             pass
         v._cmd("bank ram")                  # RAM under BASIC's ROM: the resident part sits partly there
         lo, hi = self.free(r)
-        v._cmd("f %04x %04x ee" % (lo, hi - 1))     # nothing but X's bytes may land outside [load, end)
+        if lo < hi:                                 # nothing but X's bytes may land outside [load, end)
+            v._cmd("f %04x %04x ee" % (lo, hi - 1))
         v._cmd("x")
         return v, r, prg
 
@@ -2255,8 +2256,8 @@ class Ld(unittest.TestCase):
             self.assertEqual(self.peek(v, self.LOAD, end - self.LOAD), prg[2:], "the loaded memory")
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([end & 255, end >> 8]), "BASIC's end of program")
             lo, hi = self.free(r)
-            out = self.peek(v, lo, hi - lo)
-            self.assertEqual(out.count(0xee), hi - lo, "bytes written outside the file, first at $%04x" % (
+            out = self.peek(v, lo, hi - lo) if lo < hi else b""
+            self.assertEqual(out.count(0xee), len(out), "bytes written outside the file, first at $%04x" % (
                 lo + next((i for i, c in enumerate(out) if c != 0xee), 0)))
         finally:
             v.close()
