@@ -58,7 +58,7 @@ def learn_k(p, s, ns, used, last=None):
 
 class ChainLoad:
     def __init__(self, t0, s0, n, k=10, mem=None):
-        self.N, self.K, self.grow = n, k, False
+        self.N, self.K = n, k
         self.mem = mem if mem is not None else bytearray(65536)
         self.LOAD = None
         self.J, self.end, self.endlen, self.cmds, self.log = 0, None, 0, 0, []
@@ -79,11 +79,11 @@ class ChainLoad:
         if self.LOAD is None:           # the first command: block 0 alone (the load address, then K)
             self.POS[self.A] = 0
             return [self.A]
-        if self.J >= self.N:            # the chain is longer than the directory says: one block a command
-            self.grow = True
         used = self.ACC | self.FOR
         i, s, want = self.J - self.JB, self.A, []
-        m = 1 if self.grow else min(self.NS - bin(used).count("1"), self.N - self.J)
+        # the last block (N - 1) only as the walk's anchor: its identity proven by the link to it, so no
+        # other file's last block is ever stored there up to its own d1 (past this file's end)
+        m = 1 if self.J == self.N - 1 else min(self.NS - bin(used).count("1"), self.N - 1 - self.J)
         while m and s is not None:
             self.POS[s] = i
             if self.OWN[i] != s:
@@ -101,18 +101,10 @@ class ChainLoad:
         if i == FF:
             return "unpredicted"
         j, last = self.JB + i, d[0] == 0
-        if not self.grow and (j, s) != (self.J, self.A) and (j > self.N - 1 or (j == self.N - 1 and not last)):
-            return "overrun"            # only the last block goes at N - 1: no block writes past the file
-                                        # (but the anchor, the chain's own: a short count grows from it)
-        if rescued:                     # no id of its own: its link must agree with the prediction
-            nxt = i + 1 in self.POS
-            if last:
-                ok = self.grow or j == self.N - 1
-            elif d[0] == self.T:
-                ok = d[1] < self.NS and self.POS[d[1]] == i + 1
-            else:
-                ok = not nxt
-            if not ok:
+        if j > self.N - 1 or (j == self.N - 1 and (j, s) != (self.J, self.A)) or (last and j < self.N - 1):
+            return "overrun"            # N - 1 only as the anchor, nothing past it, no end before it
+        if rescued:                     # no id of its own: only inside a track, its link the prediction's next
+            if j == self.N - 1 or d[0] != self.T or d[1] >= self.NS or self.POS[d[1]] != i + 1:
                 return "rescue-link"
         if j == 0:
             self.LOAD = d[2] | d[3] << 8
@@ -132,8 +124,12 @@ class ChainLoad:
             self.ACC |= 1 << self.A
             self.J += 1
             if lt == 0:
+                if self.J != self.N:
+                    raise Fail("the chain ends at %d blocks, the directory says %d" % (self.J, self.N))
                 self.end, self.endlen = self.J, ls - 1
                 return "done"
+            if self.J == self.N:
+                raise Fail("the chain is longer than the directory's %d blocks" % self.N)
             if lt != self.T:
                 if not 1 <= lt <= 35 or ls >= gcr.sectors(lt):
                     raise Fail("link %d/%d" % (lt, ls))
@@ -170,7 +166,7 @@ class ChainLoad:
                 raise Fail("nothing to ask on track %d at block %d" % (self.T, self.J))
             self.ncmd += 1
             self.cmds += 1
-            if self.ncmd > MAXCMD and not self.grow:    # grow: a block a command, each the chain's
+            if self.ncmd > MAXCMD:
                 raise Fail("track %d: %d commands" % (self.T, MAXCMD))
             if self.LOAD is not None and self.LOAD - 2 + 254 * (self.J + 1) > 0x10000:
                 raise Fail("past the top of memory: a chain longer than any file")

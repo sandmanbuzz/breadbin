@@ -30,9 +30,12 @@ UT1 = 0xCA00
 ID = b"LD"
 
 
-def test_file(blocks, seed=1):
+def test_file(blocks, seed=1, load=0x0801):
     """A PRG at $0801 of exactly `blocks` blocks: 10 SYS2061, code that sets $03FC to $A5 and returns
-    (RUN of it ends at READY), then seeded random bytes."""
+    (RUN of it ends at READY), then seeded random bytes. Another load address: random bytes only."""
+    if load != 0x0801:
+        rnd = random.Random(seed)
+        return bytes([load & 255, load >> 8]) + bytes(rnd.randrange(256) for _ in range(blocks * 254 - 2 - 100))
     stub = bytes([0x0b, 0x08, 0x0a, 0x00, 0x9e]) + b"2061" + bytes([0, 0, 0])
     code = bytes([0xa9, 0xa5, 0x8d, 0xfc, 0x03, 0x60])
     body = stub + code
@@ -85,11 +88,12 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, hook=False, test=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
-    reserve: tracks the D64 marks used first. nostart: drop the stream's last record (JSR srv5's start):
+    after: files added after it (in the directory after its entry). fault: {"RSCT": t, "MISS": s, "MISSL": s}
+    (ld.s's rescue fault on track t). reserve: tracks the D64 marks used first. nostart: drop the stream's last record (JSR srv5's start):
     boot.s waits for more, no session (the test of reason 3). LD's directory entry goes first (autostart).
     hook: the resident ILOAD hook instead (ld.s with HOOK: hookins.s, hookres.s; fast2.md, "Resident LOAD
     (loader lane F)"), at $E000 under the KERNAL; test: with the VICE tests' driver (hookdrv.s). The hook finds
@@ -109,6 +113,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     for nm, data in before:
         disk.add(nm, data, k)
     chain = disk.add(name, prg, k)
+    for nm, data in after:
+        disk.add(nm, data, k)
     boot, img = drive_side()
     if nostart:
         assert img[-3:] == bytes([1, 0, 0]), "ld: the stream's last record is not JSR $0100"
@@ -139,6 +145,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
                     f.write("BENCH = 1\n")
                 if bad is not None:
                     f.write("BADT = %d\nBADS = %d\n" % chain[bad])
+                for kk, vv in (fault or {}).items():
+                    f.write("%s = %d\n" % (kk, vv))
         if hook:
             rbase = 0xE000
         else:

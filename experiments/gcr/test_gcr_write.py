@@ -2090,6 +2090,11 @@ class Ld(unittest.TestCase):
     BEFORE = ()             # (name, blocks) files before X on the disk and in the directory
     PATTERN = None          # the name LD looks for (default X)
     RST = 0                 # test_run's expected reason (0: fast)
+    NAME = b"X"             # X's name in the directory
+    AFTER = ()              # (name, blocks) files after X
+    FAULT = None            # ld.s's rescue fault (ldtool.build's fault)
+    NRES = 0                # test_run: at least this many rescued blocks placed
+    LOAD = 0x0801           # X's load address (not $0801: no RUN, READY)
 
     def setUp(self):
         sys.path.insert(0, LAB)
@@ -2103,10 +2108,11 @@ class Ld(unittest.TestCase):
         return (0xFFFF - b) * 65536 + (0xFFFF - a)
 
     def start(self, bench, tag, bad=None, nostart=False):
-        prg = self.ldtool.test_file(self.BLOCKS)
+        prg = self.ldtool.test_file(self.BLOCKS, load=self.LOAD)
         before = [(nm, self.ldtool.test_file(b, 7 + i)) for i, (nm, b) in enumerate(self.BEFORE)]
-        r = self.ldtool.build(prg, b"X", bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart, k=self.K,
-                              before=before, pattern=self.PATTERN)
+        after = [(nm, self.ldtool.test_file(b, 17 + i)) for i, (nm, b) in enumerate(self.AFTER)]
+        r = self.ldtool.build(prg, self.NAME, bench=bench, bad=bad, reserve=self.RESERVE, nostart=nostart, k=self.K,
+                              before=before, pattern=self.PATTERN or self.NAME, after=after, fault=self.FAULT)
         img = os.path.join(ROOT, "build", "ld_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2120,8 +2126,14 @@ class Ld(unittest.TestCase):
         except TimeoutError:
             pass
         v._cmd("bank ram")                  # RAM under BASIC's ROM: the resident part sits partly there
+        lo, hi = self.free(r)
+        v._cmd("f %04x %04x ee" % (lo, hi - 1))     # nothing but X's bytes may land outside [load, end)
         v._cmd("x")
         return v, r, prg
+
+    def free(self, r):
+        """The RAM LD must leave alone: from above LD and X to below the resident part."""
+        return max(r["file_end"], 0x0801 + len(r["prg"]) - 2), r["rbase"]
 
     def wait(self, v, pred, secs, what, L=None):
         end = time.time() + secs
@@ -2226,7 +2238,13 @@ class Ld(unittest.TestCase):
         v, r, prg = self.start(False, "run" + ("15" if self.RG15 else ""))
         L, end = r["labels"], r["file_end"]
         try:
-            self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150 if not self.RST else 400, "X's RUN", L)
+            if self.LOAD == 0x0801:
+                self.wait(v, lambda: self.peek(v, 0x03fc)[0] == 0xa5, 150 if not self.RST else 400, "X's RUN", L)
+            else:
+                self.wait(v, lambda: self.peek(v, 0x2d, 2) == bytes([end & 255, end >> 8]), 150, "X's end", L)
+                time.sleep(2)
+                self.assertNotEqual(self.peek(v, 0x03fc)[0], 0xa5, "no RUN")
+                self.assertEqual(self.peek(v, 0x0801, 2), b"\0\0", "no program at $0801")
             st = self.results(v, L)
             print("ld run: %s" % st, file=sys.stderr)
             if st["rst"] != self.RST:
@@ -2234,8 +2252,13 @@ class Ld(unittest.TestCase):
             self.assertEqual(st["rst"], self.RST, "LD's reason (0: fast)")
             if not self.RST:
                 self.assertEqual(st["nacc"], r["nblk"])
-            self.assertEqual(self.peek(v, 0x0801, end - 0x0801), prg[2:], "the loaded memory")
+            self.assertGreaterEqual(st["nres"], self.NRES, "rescued blocks placed")
+            self.assertEqual(self.peek(v, self.LOAD, end - self.LOAD), prg[2:], "the loaded memory")
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([end & 255, end >> 8]), "BASIC's end of program")
+            lo, hi = self.free(r)
+            out = self.peek(v, lo, hi - lo)
+            self.assertEqual(out.count(0xee), hi - lo, "bytes written outside the file, first at $%04x" % (
+                lo + next((i for i, c in enumerate(out) if c != 0xee), 0)))
         finally:
             v.close()
 
@@ -2319,6 +2342,36 @@ class LdK5(Ld):
     test_no_session = None
 
 
+class LdRescue(LdK5):
+    """The rescue path on the 6502 (ld.s's RSCT fault): on track 17, shared with B, every other record arrives
+    marked rescued and sector 12 (X's block 2) once labelled 7 (block 1's; its link is not block 2's, so it is
+    re-asked). The load must be exact with rescued blocks placed."""
+    FAULT = {"RSCT": 17, "MISS": 12, "MISSL": 7}
+    NRES = 1
+    test_bench = None
+
+
+class LdName(Ld):
+    """The DOS's name rule: X is stored as 'X<A0>,8,1' (the 1541 matches LOAD"X": the pattern ends where the
+    name has $A0) and a decoy named X follows it; LD must take the first, as the KERNAL's LOAD in the bench
+    does (its memory compared with X's)."""
+    BLOCKS = 40
+    NAME = b"X\xa0,8,1"
+    PATTERN = b"X"
+    AFTER = ((b"X", 30),)
+    test_fallback = None
+    test_no_session = None
+
+
+class LdHigh(Ld):
+    """X loads at $3000, not $0801: LD places it there, sets BASIC's end pointers as LOAD does, no RUN."""
+    BLOCKS = 40
+    LOAD = 0x3000
+    test_bench = None
+    test_fallback = None
+    test_no_session = None
+
+
 class LdBig(Ld):
     """X of 190 blocks: past the resident part, so after block 0 LD falls back (rst 7) and the KERNAL loads it
     from the cassette buffer, over the resident part, and RUNs it."""
@@ -2348,6 +2401,9 @@ class LdMissing(Ld):
             self.assertEqual(st["rst"], 6)
             self.assertEqual(self.peek(v, 0x0801, 2), b"\x00\x00", "NEW")
             self.assertNotEqual(self.peek(v, 0x03fc)[0], 0xa5)
+            scr = lambda: "".join(chr(c + 64) if 1 <= c <= 26 else chr(c) if 32 <= c < 64 else " "  # noqa: E731
+                                  for c in self.peek(v, 0x0400, 1000))
+            self.wait(v, lambda: "?FILE NOT FOUND  ERROR" in scr() and "READY." in scr(), 20, "BASIC's error", L)
         finally:
             v.close()
 
