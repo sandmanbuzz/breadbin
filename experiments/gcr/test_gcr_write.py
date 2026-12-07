@@ -2121,7 +2121,7 @@ class Ld(unittest.TestCase):
         print("ld: %d bytes (%d blocks), resident $%04x+%d, X %d blocks to $%04x on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"], r["file_end"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
-        v = Vice(img, warp=True, extra=self.EXTRA + tuple(extra))
+        v = Vice(img, warp=True, extra=self.EXTRA)
         try:
             v._cmd("r", timeout=5)          # into the monitor; just after the start only the entry prompt comes
         except TimeoutError:
