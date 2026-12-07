@@ -942,3 +942,94 @@ On the fixed tip (68a7e9b; VICE, stock ROMs, PAL unless said): `Ld` file 5.51 s,
 What stands: a rescued foreign block whose link stays on its track and names the sector predicted next, on a mispredicted shared track, followed by a foreign chain that ends exactly at N − 1, would still load a wrong program; it needs the drive's window to be wrong and two coincidences. The identity of a rescued block is the drive's (fast2.md "R measured").
 
 **Not run.** Hardware (the physical 1541, drive A), JiffyDOS ROMs, a second device on the bus, a directory longer than two blocks, `*` patterns under VICE (host-free: only `?` and exact names ran), a real rescue under VICE (VICE sends none; `RSCT` fakes the mark). `make test-host` ran (no failure), smoke did not (lab files only).
+
+**Not run.** Hardware (the physical 1541, drive A), JiffyDOS ROMs, NTSC for the K, big and missing cases, a second device on the bus, a directory longer than two blocks, `*` patterns under VICE (host-free: only `?` and exact names ran), files loading elsewhere than `$0801`. `make test-host` ran on the lab change (no failure), smoke did not (lab files only).
+
+## First stage (loader lane D, 2026-12-06)
+
+**The question.** LD is a 28-block PRG since lane C (23 before it), and the stock KERNAL loads it at about 390 B/s: 15 to 19 s before LD's first instruction. Can a first stage of 1 to 3 blocks, loaded by the KERNAL, bring LD in faster? Lab: `experiments/gcr/ldb.s` (the stage), `ldboot.py` (the disk), `test_ldboot.py` (VICE timing against LD on the same file). `ld.s`, `h4.s` and `ldtool.py` are unchanged; the stage loads ldtool's LD, renamed LD2, byte for byte.
+
+**What it does.** `LOAD"LD",8,1` and `RUN` load a 3-block stage (635 bytes; ldboot.py builds in LD2's first T/S, its block count LD2B, the XOR CK of its blocks' 254 data bytes each, and the 1541 ROM's 3 bytes at `$D586`). At 2061 it copies its receiver (237 bytes) to `$C000` (LD2 uses `$C000` on only after its start), then:
+- **Checks.** PAL or not by the cycles of one frame (CIA 2 timer A between two passes of raster line 48: `$4Cxx` is PAL; NTSC, old NTSC and PAL-N all run the C64 at 1.02 MHz and take the NTSC read timing below). `$BA` must be 8. Through the KERNAL: `OPEN 15,8,15` (no name, no bus traffic), `M-R $D586,3` must read `A9 80 D0` (stock 1541, 1541-II and the JiffyDOS 1541-II ROM; a 1581, an FNX or anything else does not), and every `OPEN`, `CHKOUT` and `CHKIN` must succeed.
+- **Upload.** `M-W` of a 149-byte drive part to `$0500` in 32-byte pieces, `M-E`, `CLRCHN`, and from there no ATN.
+- **Transfer.** The drive part checks its device-number jumpers read 0 (else it returns to the DOS without touching the lines), reads LD2 through the DOS's own job (`$D586`: job `$80` on buffer 0 at `$0300`, its retries included), follows the T/S chain itself for at most LD2B blocks, and sends each block's link track and its 254 data bytes two bits at a time. After each read it gives up if ATN is asserted (the C64 has fallen back). The C64 stores the bytes from `$07FF` (block 0's load address lands under `$0801`) and XORs them as it goes.
+- **The end.** After LD2B blocks the last link must be 0 and the XOR must be CK. Then `$0800` = 0, `$DD00` back, `CLALL`, `JMP 2061`: LD2 starts exactly as RUN would start it. The drive part ends with an RTS back to the DOS; LD2's own `OPEN 15` and `M-W` then work as in lane B.
+- **Timeouts.** 0.73 s for the drive part to start; 8.8 s for each block's link byte (the drive's read comes first: a spin-up after the motor stopped, retries); 0.73 s for each data byte.
+- **Fallback.** On any failed check, a timeout, a chain that ends before LD2B blocks or goes on after them, or a wrong XOR: `$DD00` back, `$0800` = 0, `$02A7` = 1 (the flag the tests read; 0 on the fast path), `CLALL`, the KERNAL's `LOAD"LD2",$BA,1`, `JMP 2061`. If that LOAD fails: NEW and READY.
+
+**The wire is Michael Steil's fastboot1541** (`start.s`). Its licence, the README's whole text on it: "Do anything you want with it, but giving credit and emailing me about its use is very much appreciated". That is adoptable under the policy with credit, and the credit is in `ldb.s`'s header; the email is the owner's call (fast-io.md 4).
+- **Taken from it:** the nybble table, the VIC-bank EOR, the raster guard (not on a line 2 mod 8 from 50 on), and both timed sequences, cycle for cycle.
+- **Not taken:** its stack-overwrite autostart, its fixed track-18 sector table, and running the drive code in place from the loaded sector. The stage is a plain BASIC stub and an M-W.
+- **Added:** the chain walk, the link byte ahead of each block, the checks, the timeouts and the fallback, and the NTSC delay below.
+
+**NTSC: one cycle more.** fastboot1541 has a single timing path, and its first `$DD00` read is 14 C64 cycles after the go. Under VICE NTSC every read came one bit pair early: LD2's BASIC line number arrived as `$24` instead of `$0A`, which a model of the wire reproduces exactly for reads one slot early. The C64's 8-cycle read spacing is 8.12 µs on PAL and 7.82 µs on NTSC, against the drive's 8 µs.
+- **The fit.** Taking the drive's first pair as valid from 7 to 14 µs after the go (its 7-cycle poll), the reads must start in [14, 15) µs. PAL's 14 cycles are 14.21 µs. NTSC's 14 cycles are 13.69 µs (early); 15 cycles are 14.67 µs.
+- **The fix.** Unless the frame measures PAL, the stage turns the 3-cycle `BIT $00` into `NOP NOP` (4 cycles). The fourth read's drift leaves NTSC a margin of about 0.1 to 0.3 µs in this model, against about 0.2 to 0.8 µs on PAL. That model is fitted to VICE; it is not a hardware measurement.
+
+**LD2's interleave: 13, set by the DOS's job loop.** The send is not what limits the rate: the DOS's read latency is.
+- **Where a block's time goes** (`LdBootProbe`, `LdBootDrive`):
+  - Sending 254 bytes takes 38 ms.
+  - The job loop runs on the drive's timer IRQ (every 14.85 ms). It reads the next header that passes and starts a read only when the target sector is 2 to 7 sectors past that header (`$F423`-`$F481`); otherwise it leaves and tries again on the next IRQ.
+  - A read returns about 36 ms after its data passed (the GCR decode).
+  - So the next sector must be more than about 115 ms after the last, or a revolution is lost.
+- **The sweep** (`LdBootIl<k>`, PAL, 23-block LD2, ms a block): IL 4 252, 5 263, 6 272, 7 274, 8 283, 10 313, 11 218, **12 150**, 13 160, 14 170, 15 180. The default is 13, one sector past the edge.
+- **A disk whose LD2 is laid out at 10** (the DOS's own interleave, as a disk written by the 1541 itself would have it) misses a revolution every block: 313 ms a block, 8.8 s for 28 blocks, against 4.4 s. The stage still works there, only slower; the image tool must lay LD2 at 13, and `ldboot.py` does. The stage reads LD2 by the T/S built into it, so a disk whose LD2 was rewritten or moved after the build gives a wrong chain or a wrong XOR, and the stage falls back to the KERNAL.
+
+**Measured** (VICE in the container, warp, screen on, 120-block X on tracks 12-17, the same file and the same LD2 in both cases).
+- **Timing:** the monitor's stopwatch, from BASIC's call of the KERNAL's `LOAD` (`$FFD5`, the autostart's `LOAD"*",8,1`) to X's store to `$03FC` after RUN. LD2's own times (boot, read, QUIT) are lane B's and lane C's and are the same in both columns.
+- **Every case was checked:** LD2 is LD byte for byte; at LD2's entry (`$080D`) the memory from `$0801` is LD2's bytes; the stage's fallback flag is 0; the memory equals the file; LD's fallback reason is 0; no block was rejected.
+- **Runs** at a5576ce (LD2 28 blocks): `LdBoot` and `LdBootNtsc` on stock ROMs and in both `BREADBIN_CI_JIFFY` modes; `LdBootDrean` (PAL-N) on stock ROMs.
+
+| ROMs | LOAD to the stage's start | checks, M-W, M-E | LD2's 28 blocks | LOAD to X running | LD alone (the KERNAL's LOAD of LD) | |
+|---|---|---|---|---|---|---|
+| stock, PAL | 3.48 s | 0.36 s | 4.41 s (157 ms a block) | **17.83 s** | 28.82 s (LD from 19.22) | 1.62× |
+| stock, NTSC | 3.48 s | 0.35 s | 4.42 s | **17.82 s** | 28.82 s | 1.62× |
+| stock, PAL-N | 3.47 s | | | 17.80 s | not run | |
+| JiffyDOS drive, stock KERNAL, PAL | 2.16 s | 0.36 s | 4.15 s | **16.27 s** | 24.46 s | 1.50× |
+| the same, NTSC | 2.14 s | 0.36 s | 4.17 s | 16.25 s | 24.45 s | 1.50× |
+| JiffyDOS KERNAL and drive, PAL | 1.15 s | 0.21 s | 4.12 s | 14.87 s | **13.46 s** (LD from 3.97) | 0.91× |
+| the same, NTSC | 1.15 s | 0.21 s | 4.11 s | 14.86 s | **13.46 s** | 0.91× |
+
+The 2-block stage before the review's fixes (456 bytes, no checks) did 17.23 s on stock PAL; the checks cost 0.60 s (a third block's KERNAL LOAD 0.45 s, the frame measure, the `M-R` and the longer `M-W` 0.12 s). Before lane C (LD2 23 blocks) the 2-block stage did 16.07 s against 25.16 s. On the stock KERNAL the stage turns about 19.3 s of KERNAL loading (LD's start) into 8.2 s: 3.5 for its own 3 blocks (most of that is the directory search), 0.36 for the checks and the upload, 4.4 for LD2.
+
+**The paths, each run once under VICE (PAL, stock ROMs, at a5576ce):**
+- `LdBootIdle`: RUN 5.3 s after the stage's LOAD (a delay loop entered at the stage's start), so the drive's motor is off: the fast path (flag 0), 0.9 s slower (the spin-up). With the earlier 0.72 s wait for every byte, this case would time out during the spin-up, and the KERNAL's LOAD would then meet a drive part about to send (the review's first blocker; argued from the timings, not run against the old stage).
+- `LdBootBadCk` (CK built wrong): the whole fast transfer, then the fallback (flag 1); X loads, 35.8 s.
+- `LdBootSig` (the expected ROM bytes built wrong): the fallback before any `M-W` (flag 1); X loads, 31.2 s.
+
+**Under a JiffyDOS KERNAL the stage loses about 1.4 s.** JiffyDOS loads LD's 28 blocks at about 140 ms a block, the same rate as the DOS-job-bound transfer here. The stage's own LOAD, checks and upload (1.4 s) come on top. The owner's hardware is JiffyDOS on both sides. Ways out, none built:
+- **The stage notices JiffyDOS and LOADs LD2 with the KERNAL.** That saves nothing over LD alone: the stage's 1.4 s is still paid.
+- **A distribution with both** (`LD` for stock, `LDJ` = LD itself for JiffyDOS). A user choice.
+- **A faster LD2 transfer.** Its own GCR read in the drive part (srv5's job) instead of the DOS's job and decode: lane B's 47 ms a block would make LD2 about 1.3 s and win under JiffyDOS too. But that means uploading a reader, which is what LD2 is for.
+
+**Levers not pulled.**
+- **A smaller stage.** Each block of it is about 0.45 s of KERNAL LOAD. One block (254 bytes, 635 now) would need fastboot1541's in-place `M-E`, a smaller receiver, and most checks dropped; two blocks need about 130 bytes off.
+- **Forcing the job loop's IRQ** right after the job is posted (by loading VIA 2's timer) would take up to 15 ms off each block and allow IL 10 to 11: about 0.4 s on 28 blocks. That pokes the DOS's timer, so it was not done.
+- **A smaller LD** (lane B's list) is still worth 157 ms a block here.
+
+**Contracts and limits.**
+- **Device 8 must be alone on the bus.** The drive part's ready test reads all of `$1800`: ATN in must be released and the device-number jumpers must read 0, which is true of device 8 only (the drive part checks the jumpers before it holds CLK; the C64 checks `$BA`). Before the `M-E` the KERNAL's commands are standard.
+- **Raster timing is assumed.** Screen on is fine, but YSCROLL must be 3 (the stock badline phase: the guard skips lines 2 mod 8), there must be no sprites, and the CPU must run at 1 MHz. An NMI (RESTORE) during the transfer breaks a byte's timing; the XOR catches most such errors.
+- **What gets overwritten:**
+  - `$C000`-`$C0EC` (the receiver).
+  - `$07FF` (sprite pointer 7: the load address's low byte, `$01`, stays there).
+  - Up to 253 bytes past LD2's end (its last block is stored whole: LD2 is followed by free memory).
+  - Zero page `$02`, `$FB`-`$FE`; `$02A7` (the flag); CIA 2 timer A's latch (the control register is put back to `$08`).
+  - In the drive: buffers 0 and 2 (`$0300`, `$0500`), the job's T/S at `$06`/`$07`, and `$F9`.
+- **The XOR is an 8-bit check over the whole of LD2**, not a CRC: it catches any single wrong byte and any odd number of flipped bits in a bit position, and misses an even number of flips in the same position. The DOS's read has its own GCR and checksum checks and retries; the 2-bit send has only this.
+- **A drive part that the C64 has left behind**: after a fallback, the C64's KERNAL `LOAD` asserts ATN. A drive part still in its read sees it when the read returns and gives up; a drive part waiting in its send loop does not look at ATN (one more test there would move the wire's timing). The C64 only gives up on a data byte after 0.73 s with nothing from the drive, so the drive part is then not in its send loop; this is argued, not tested.
+- **The interleave margin** is one sector (12 is the edge under VICE's drive). A drive whose job loop or decode is slower than VICE's 1541 could lose a revolution a block: slower, not wrong.
+- **The ROM:** the JiffyDOS 1541-II ROM's `$D586`, `$D50E`, `$E9AE`, `$F2B0` and `$F423` are byte for byte the stock ones (checked on the ROM image, and run); at run time the stage checks only the 3 bytes at `$D586`.
+- **Not run:**
+  - Hardware: the physical 1541, the Ultimate's drive A, the FNX (whose ROM should fail the signature and fall back).
+  - A second device on the bus; the drive part's jumper and ATN exits.
+  - Sprites or another YSCROLL.
+  - The KERNAL's LOAD failing after a fallback (NEW and READY).
+  - A file not at `$0801`.
+  - Smoke (lab files only; `make test-host` passed).
+  - The NTSC margin under any condition other than VICE's.
+
+**The review** (a hostile reviewer on the stage at 49bb8e5; each finding fixed, rebutted or left to the owner):
+- **Fixed:** the hang when RUN comes after the motor stopped (the 8.8 s link wait; `LdBootIdle`); a runaway or a corrupt chain (LD2B blocks on both sides, the last link 0, the XOR; `LdBootBadCk`); PAL-N taken for PAL by `$02A6` (the frame measure; `LdBootDrean`); delivery unchecked (the XOR, and the tests compare LD2 at its entry); a non-1541 ROM at device 8 (the `M-R` signature; `LdBootSig`); a device other than 8 and the jumpers (`$BA`, the drive part's check); `CHKOUT`/`CHKIN` errors ignored; the `M-W` loop's limit (`DRVN` ≤ 224 asserted); `$0800` not zeroed on the fallback; this section's figures (IRQ period, overwritten bytes, timeouts).
+- **Left as risks** (above): an NMI during the transfer, the interleave margin of one sector, a drive part left in its send loop.
+- **For the owner:** the email to Michael Steil that fastboot1541's licence asks for; whether to ship the stage at all, given that it loses under a JiffyDOS KERNAL.
