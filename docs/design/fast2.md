@@ -892,3 +892,24 @@ The host tests (`ChainUnit`, against `chainload.FakeDrive`, a rotation model) co
 - `make test-host`, smoke (lab files only).
 
 Layouts at k ≠ 10 follow the rule as `c1541` applies it at 10; the 1541 ROM's own allocation was not traced.
+
+## Read speed (lane E, 2026-12-06)
+
+**The question.** How much faster can srv5 read a standard-format disk (no dense format), lever by lever, each gated by a measured number? Target (owner): about 7 kB/s typical, as Krill's loader quotes (7.7 at best, about 7 typical). Lab code only: `experiments/gcr/srv5.s`, `boot.s`, the pre-step request in `ld.s`'s `mkcmd`; measured with `Ld.test_bench` (120 blocks, tracks 17-12, zone 3) and `LdZones.test_bench` (177 blocks, tracks 24-33, zones 2-0), VICE in the container, PAL, screen on.
+
+**Shrydar stepping (pre-step).** After the last wanted block of a READ, before its send, srv5 steps the head to the next track the host named: a half-step, about 3.4 ms (VICE's T2 from the block's end, `SSD` 13 units of 256 cycles: Krill's `SINGLESTEPSPEED` + 1), the second half-step, then the 256-byte send (about 20 ms) while the head travels on and settles. The next READ then seeks nothing. The technique and its timing are from Krill's loader (`drivecode1541.s`, "Shrydar Stepping"; Loader by Krill, BSD-3, Copyright 2022 Gunnar Ruthenberg); the idea is Shrydar's, as Krill credits it. srv5's `pst` is our own code following that description. The host asks for it in the READ's op: bit 4 clear, bit 3 the direction (set: in). Every older host sends bit 4 set, so nothing changes for them. `ld.s` asks by the DOS's allocation rule (away from 18; never on 18, on track 1 or on 35 and up). A wrong guess costs a normal seek back, never a wrong block: `cur` follows the head.
+
+**The motor check.** rd0 compared the whole of VIA 2's port B to decide whether the motor was off; the SYNC bit (bit 7) changes under a running motor, so it sometimes waited 330 ms for a spin-up that was not needed (seen: 363.8 ms to the first record on track 26). It now tests the motor bit alone.
+
+| lever | Ld read (zone 3) | LdZones read (zones 2-0) | command to first record, later tracks | status |
+|---|---|---|---|---|
+| baseline (c695aca) | 5.707 s, 5,323 B/s | 7.594 s, 5,907 B/s | about 100 ms (seek 61) | |
+| pre-step + motor-bit fix | 5.466 s, 5,557 B/s (−4.2%) | 7.104 s, 6,314 B/s (−6.5%) | 33 ms (zone 3), 40 ms (zones 0-1) | built |
+
+**Contracts.**
+- The host must not ask for an out-step on track 1 (the stop: `cur` would leave the head).
+- A write's op keeps bit 4 set (a LOAD op of `$02` jumping to `wr` would pre-step outward after the read-back).
+- Lab stubs LOADed at `BUF` (`probe5`, 125 bytes at `$0600`) overwrite `pst` at `$0655`: srv5 checks `pdir` in page 3 before jumping there, and a session that ran one must not ask for a pre-step.
+- Pages 3 and 4-5 are full after this (256/256, 512/512).
+
+**What only hardware can prove.** VICE moves the head at once: it cannot show whether the head has settled by the next READ's first header (about 40 ms after the second half-step here: the send, the host's turnaround, the session start). A header read from the old track ends the command with a `$FF` record and the host retries, so an unsettled head costs a command, not a wrong block. Not run: the physical 1541, drive A, JiffyDOS ROMs.
