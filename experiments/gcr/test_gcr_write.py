@@ -2469,8 +2469,8 @@ class Hook(unittest.TestCase):
             for what in ("first", "second"):
                 self.poke(v, L["rst"], b"\xee")
                 rec = self.step(v, L)
-                print("hook %s: %s, hid %s, kst %s" % (what, rec, self.peek(v, L["hid"], 6).hex(),
-                                                       self.peek(v, L["kst"], 2).hex()), file=sys.stderr)
+                if rec["rst"]:
+                    print("hook %s: kboot's step and ST %s" % (what, self.peek(v, L["kst"], 2).hex()), file=sys.stderr)
                 self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
                 self.assertEqual(rec["nacc"], r["nblk"])
                 self.assertEqual(rec["b9"], 0x60)
@@ -2478,6 +2478,7 @@ class Hook(unittest.TestCase):
             fast = rec["cycles"]
             hook = self.peek(v, 0x0330, 2)
             self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            self.poke(v, L["rst"], b"\xee")
             rec = self.step(v, L, secs=900)
             self.poke(v, 0x0330, hook)
             self.check_dtb(v, prg, rec, "ROM")
@@ -2508,7 +2509,9 @@ class Hook(unittest.TestCase):
             self.poke(v, L["rst"], b"\xee")
             rec = self.step(v, L, ver=1, fill=False, xy=0x1800, secs=900)
             print("hook verify: %s" % rec, file=sys.stderr)
-            self.assertEqual((rec["c"], rec["st"] & 0x10, rec["rst"]), (0, 0, 0xee), "the ROM's VERIFY, the hook aside")
+            # the ROM's VERIFY, the hook aside; it reads memory as $01 $37 shows it, so $A000-$BFFF is BASIC's
+            # ROM and the compare fails there (ST $10): the stock answer for a file across $A000
+            self.assertEqual((rec["c"], rec["st"] & 0x10, rec["rst"]), (0, 0x10, 0xee), "the ROM's VERIFY")
             rec = self.step(v, L, dev=9, fill=False)
             self.assertEqual((rec["c"], rec["a"], rec["rst"]), (1, 5, 0xee), "DEVICE NOT PRESENT")
             rec = self.step(v, L, name=b"$", fill=False, xy=0x1800)
