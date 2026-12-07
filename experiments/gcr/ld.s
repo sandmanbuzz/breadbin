@@ -438,10 +438,11 @@ pl4:    inx
         sbc jj                  ; N - 1 - J
         beq pl6a
         cmp mcnt
-        bcs pl7
-        .byte $2c               ; bit abs: skip the lda #1
+        bcc pl6s
+        ror pstf                ; carry set: the file goes on past this track (mkcmd's pre-step)
+        bmi pl7                 ; always
 pl6a:   lda #1
-        sta mcnt
+pl6s:   sta mcnt
 pl7:    lda jj
         sec
         sbc jb
@@ -613,6 +614,7 @@ jbase:  sta w1
 
 ; cmd: one READ of trk for the smap set; ncmd counts
 cmd:    jsr mkcmd
+        lsr pstf                ; one command's flag
         lda wcnt
         sta nblk
         lda #$80                ; no sector: no rescue on a first record
@@ -629,6 +631,7 @@ rmain:  lda #0
         sta $0802
         sta jj
         sta tries
+        sta pstf
         lda #$80
         sta mode
         lda #18
@@ -787,27 +790,20 @@ mkcmd:  lda trk
         ldx #0
 mc1:    txa
         ora #$1f
-        sta cmdb
-        ldx ci                  ; srv5's pre-step (pst) after the track: op bit 4 clear, bit 3 the direction,
-mn:     inx                     ; when the chain's next track (the first entry not read and not trk, as
-        cpx #FILE_N             ; rmain picks it) is adjacent; else none (a normal seek)
+        bit pstf                ; srv5's pre-step (pst) after the track, only when plan saw the file go on past
+        bpl mc1b                ; it (the next track is not known yet: the DOS's rule, away from 18, a wrong
+        ldy trk                 ; guess costs a step back): op bit 4 clear, bit 3 the direction; none on 18,
+        cpy #18                 ; 1 (the stop) and 35 up
+        beq mc1b
+        bcc mco
+        cpy #35
         bcs mc1b
-        lda ct,x
-        bmi mn                  ; read
-        cmp trk
-        beq mn
-        sec
-        sbc trk                 ; next - trk
-        cmp #1
-        beq mi
-        cmp #$ff
-        bne mc1b
-        lda #$e7                ; out (never from track 1: the next track is a real one)
-        .byte $2c               ; bit abs: skips the lda
-mi:     lda #$ef                ; in
-        and cmdb
-        sta cmdb
-mc1b:
+        and #$ef                ; in
+        bne mc1b                ; always
+mco:    cpy #2
+        bcc mc1b
+        and #$e7                ; out
+mc1b:   sta cmdb
         lda trk
         sta cmdb + 1
         tax
@@ -1483,6 +1479,7 @@ ncm:    .byte 0                 ; commands on trk since the walk last moved
 kv:     .byte 0
 dsv:    .byte 0
 mcnt:   .byte 0
+pstf:   .byte 0                 ; bit 7: the next command asks for the pre-step
 pix:    .byte 0
 psx:    .byte 0
 ii:     .byte 0
