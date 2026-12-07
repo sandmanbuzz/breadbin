@@ -1254,11 +1254,12 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
 
 Lane F's LOAD spent about 5 s of 12.6 outside the file: the `I0`, the slow stream, and a QUIT that reset the drive through its self-test. Lane G cuts three of these. All code is lab code in `experiments/gcr/`, and all of it is behind the hook (`ld.s` with `HOOK`); the standalone loader keeps lane C's path and its resident size (4,568 bytes at `$B800`).
 
-**1. QUIT without the self-test** (`quit5.s`, 196 bytes with item 3's park).
+**1. QUIT without the self-test** (`quit5.s`, 233 bytes with item 3's park and its own check).
 - The host LOADs the stub to `KR_PAGE` (`$0700`) with srv5's LOAD op and jumps there.
+- *Its own check first* (added after the review): fa's two sums over the stub, against the two bytes `ldtool.qsum` appends. srv5's LOAD op checks only the 26-byte frame, so a byte bent on the way would otherwise run, guard included. A mismatch is the stock reset.
 - *The guard:* the 146 ROM bytes the reset would run before `$EB22` (`$EAA0`-`$EB21` and `$FF10`-`$FF1F`) must give the stock sums. The stock 1541, the 1541-II and JiffyDOS's 1541-II ROMs carry the same bytes there. `$EB22` must also hold one of the two stock entries: `A2 45 9A`, or `4C 49 FF` with `$FF49`'s seven bytes. Otherwise the stub does the stock reset, `jmp ($fffc)`.
 - *Past the guard:* the stub sets up the reset's own state at `$EAEA` and runs the ROM's RAM test and init from there. Only the zero-page test and the ROM checksum are skipped, about 0.9 s.
-- *Tested:* py65 on all three ROMs shows `$0000`-`$07FF`, VIA 1's ports and the CPU registers at `$EB25` equal to the full reset's, except `$22` (item 3). It also shows that GBAD and single-bit ROM changes (nine addresses, plus `$FF4C` on the 1541-II) are refused (`Quit5`).
+- *Tested:* py65 on all three ROMs shows `$0000`-`$07FF`, VIA 1's ports and the CPU registers at `$EB25` equal to the full reset's, except `$22` (item 3). It also shows that GBAD, single-bit ROM changes (nine addresses, plus `$FF4C` on the 1541-II) and six bent stub bytes past the check (two of them the check bytes) are refused (`Quit5`).
 - The guard is a checksum, not a byte compare: a different ROM with the same two sums and a stock `$EB22` would pass.
 - The standalone loader keeps the op 0 QUIT. The stub's resident bytes moved LD bench's `RBASE` down a page, so the 177-block file stopped fitting.
 
@@ -1290,7 +1291,7 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 - The directory, including srv5's motor spin-up and the seek to 18: 0.47 to 0.67 s.
 - QUIT: 0.26 s.
 
-**DTB 1.1 (4102dc2).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 7.7 s, 5,838 B/s, 14.6x (lane F merged: 4,451, 11.13x). NTSC: 5,838 B/s, 14.6x (4,163, 10.4x). Load and save are verified; SAVE is stock.
+**DTB 1.1 (4102dc2).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 7.7 s, 5,838 B/s, 14.6x (lane F merged: 4,451, 11.13x). NTSC: 5,838 B/s, 14.6x (4,163, 10.4x). Load and save are verified; SAVE is stock. Again on d1ea07f (quit5 with its check): the same, 5,838 B/s, 14.6x, PAL and NTSC; `Hook.test_dtb` there 9.122/9.367 s PAL and 9.112/9.359 s NTSC (the check adds about 7 ms to QUIT).
 
 **Only hardware can answer:**
 - Whether the real drive's reset path from `$EAEA` settles as VICE's does. The DOS must answer `dwait` within its retries, and the error channel must say `73` and then `00`.
@@ -1298,3 +1299,18 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 - srv5's 330 ms spin-up against a real motor now that no `I0` spins it first. A short spin-up gives rejected blocks, not wrong ones.
 - The fast stage's preambles with other devices on the bus. The silencers are untouched: drive 8 must be alone, as before.
 - JiffyDOS ROMs on the drive. The guard's sums match JiffyDOS 1541-II in py65, but the path has not run in VICE with them.
+
+**The review (hater, 2026-12-07) and its triage.** Ten objections:
+1. *The fast stage puts ATN on the bus before the session, unchecked.* Rebutted for the contract, residual brought to the owner.
+   - The session's own commands already assert ATN on lane F's tree (`hookres.s`: "base $07 asserts ATN"), so the hook has always needed drive 8 alone on the bus (`ld.s`: "every other device on the bus must be silenced or off").
+   - `Hook.test_drive9` breaks that contract with an idle 1541 as drive 9. This tree: reason 10, DEVICE NOT PRESENT in about 8 s, no wrong bytes. Lane F's tree, the same test ported: reason 6, DEVICE NOT PRESENT in 13.3 s. On both, drive 8 is left out of its DOS and a second LOAD hangs (900 s). Nothing new, and no worse.
+   - What stays: srv5 and kr's tables arrive unchecked, as they did by boot.s's stream. A check cannot live in fs5, which the last chunk overwrites; it belongs in srv5's init (srv5.s, the Srv5 suite). With the bus probe the module plan already has (`busscan`), it is product work.
+2. *quit5's payload is unchecked.* Fixed: quit5 checks its own sums first (item 1).
+3. *The device gate is weaker.* Rebutted in part: lane F's gate (`I0`, "00", `M-R $12`) was no drive-type check either (it asks only that the DOS answers and that two zero-page pairs agree). A type probe (busscan's signatures) belongs with the bus probe. Not run: VICE with device 8 a 1581 or a 1571.
+4. *A stale `$22` is untested.* Fixed: `Hook.test_stale` pokes drive 8's `$22` to the park ±1 and ±2 (fallback, reason 10, the ROM's LOAD byte-exact, the next LOAD fast) and 0 (the `I0` path, fast). quit5's park in VICE: `$22` 9, the file's last track. The contrived case (a BAM copy at 19/0 with the head a track out) is rebutted: hdir needs `$A2^$A3 == hk^18`; on 19/0, `hk` is `0^19^id`, so an exact copy fails by 1. Only a disk made so that its copy's ID differs by the track XOR would pass.
+5. *No write after a quit5 QUIT.* Rebutted in part: DTB's SAVE (stock, verified) runs after hook LOADs. Scratch and validate are not run.
+6. *Phase 2 and a track past 17 only on py65.* Brought to the owner: the DTB file ends on track 9 (phase 0); VICE's stepper does not show the real mechanics anyway. A hardware run logging `$22` against the next LOAD's first header is the answer.
+7. *JiffyDOS not run end to end.* Brought to the owner: `BREADBIN_CI_JIFFY` is not proven in the container; hardware.
+8. *Deviations from the brief* (the `M-R $22`, the `I0` when it is 0; a swapped disk loads fast with its own ID). Brought to the owner; both stated above.
+9. *No disk and open door untested.* Fixed: `Hook.test_nodisk` (detached between LOADs): reason 10, FILE NOT FOUND, about 8 s, no hang; the disk back, the next LOAD fast.
+10. *ldtool's page-5 assert.* Fixed: no fast chunk may touch `$0500`-`$05FF`.
