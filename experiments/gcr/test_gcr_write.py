@@ -2400,6 +2400,9 @@ class LdMissing(Ld):
             self.assertEqual(st["rst"], 6)
             self.assertEqual(self.peek(v, 0x0801, 2), b"\x00\x00", "NEW")
             self.assertNotEqual(self.peek(v, 0x03fc)[0], 0xa5)
+            scr = lambda: "".join(chr(c + 64) if 1 <= c <= 26 else chr(c) if 32 <= c < 64 else " "  # noqa: E731
+                                  for c in self.peek(v, 0x0400, 1000))
+            self.wait(v, lambda: "?FILE NOT FOUND  ERROR" in scr() and "READY." in scr(), 20, "BASIC's error", L)
         finally:
             v.close()
 
