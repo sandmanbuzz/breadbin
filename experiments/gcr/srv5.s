@@ -775,6 +775,9 @@ ih:     txa
         lda #>hi
         sbc #0
         sta ex + 2
-        jmp out
+        jmp idle                ; not out (motor off): boot.s started the motor, idle stops it after about
+                                ; 1.5 s without a session, so the first READ needs no spin-up. The host
+                                ; must not raise ATN between the stream and the session (idle takes it
+                                ; as a command, out would ignore it)
 iniend:
 .assert iniend <= $0180, error, "srv5: init runs into boot's body"
