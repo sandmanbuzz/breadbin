@@ -1247,3 +1247,5 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
 - RUN/STOP and RESTORE.
 - Other files, zones and sizes than X.
 - Smoke: lab files only, the kernel and its image are unchanged. `make test-host` passed on a83d595. The Ld classes passed on 33d04c6 (lane C's merge), not again on a83d595; the changes since touch `ld.s` only under `HOOK`.
+
+**DTB 1.1 on the merged tree (1f73c38).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 10.1 s, 4,451 B/s, 11.13x (lane F alone: 3,842, 9.61x). NTSC: LOAD 10.8 s, 4,163 B/s, 10.4x (alone: 4,201, 10.5x). Load and save verified byte for byte; SAVE is the stock ROM (about 1x). Not hardware.
