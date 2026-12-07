@@ -2180,7 +2180,7 @@ class Ld(unittest.TestCase):
         g = lambda name, n=1: self.peek(v, L[name], n)  # noqa: E731
         st = {k: g(k)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nplc", "nrej", "nres", "idx", "kil", "kkn")}
         st["frame"] = int.from_bytes(g("frm", 2), "little")
-        tms = g("tms", 20)
+        tms = g("tms", 24)
         st["t"] = [self.cycles(tms[i:i + 4]) for i in (0, 4, 8, 12, 16)]
         return st
 
@@ -2479,11 +2479,12 @@ class Hook(unittest.TestCase):
         self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, secs, "the LOAD", L)
         g = lambda n, k=1: self.peek(v, L[n], k)  # noqa: E731
         p = g("dp")[0]
-        tms = g("tms", 20)
+        tms = g("tms", 24)
         rec = {"c": p & 1, "v": p >> 6 & 1, "a": g("da")[0], "xy": g("dx")[0] | g("dy")[0] << 8, "st": g("dst")[0],
                "ae": int.from_bytes(g("dae", 2), "little"), "b9": g("db9")[0], "01": g("d01")[0],
                "jiffy": g("dj")[0], "cycles": self.cycles(g("dtm", 4)), "rst": g("rst")[0], "nacc": g("nacc")[0],
-               "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)]}
+               "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
+               "ti": self.cycles(tms[20:24])}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
         after = self.peek(v, 0x0200, 0x1E00)  # $0200-$1FFF but the driver's variables and the stub's
         rec["low"] = [i + 0x0200 for i in range(len(low)) if low[i] != after[i] and
@@ -2512,6 +2513,7 @@ class Hook(unittest.TestCase):
         print("hook %s: total %.3f s, %.0f B/s (%.1fx DTB's 400 B/s)" % (
             what, rec["cycles"] / hz, n / (rec["cycles"] / hz), n / (rec["cycles"] / hz) / 400), file=sys.stderr)
         if rec["rst"] == 0 and tq:
+            print("hook %s: I0 and its status %.3f s" % (what, rec["ti"] / hz), file=sys.stderr)
             print("hook %s: I0+M-W+M-E %.3f s, stream+session %.3f s, directory %.3f s, file %.3f s (%.0f B/s), "
                   "QUIT and the DOS back %.3f s, LOADING and the return %.3f s" % (
                       what, tk / hz, (tb - tk) / hz, (td - tb) / hz, (tr - td) / hz, n / ((tr - td) / hz),

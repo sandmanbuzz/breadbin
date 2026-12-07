@@ -1447,6 +1447,9 @@ rst:    .byte 0                 ; 0 fast; else the fallback's reason (1 KERNAL/I
 rg15:   .byte 0
 frm:    .word 0
 tms:    .res 20                 ; tb, tr, tq, tk (BENCH), td
+.if .defined(HOOK) .and .defined(BENCH)
+        .res 4                  ; ti: the hook's I0 answered
+.endif
 ncmd:   .byte 0
 nacc:   .byte 0                 ; blocks the walk accepted
 nplc:   .byte 0                 ; blocks placed (a block asked again counts again)

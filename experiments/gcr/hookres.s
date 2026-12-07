@@ -247,7 +247,12 @@ kf0:    lda $90
         sta kst + 1
         sec
         rts
-kb0:    ldx #cmr - ctab
+kb0:
+.ifdef BENCH
+        ldx #20
+        jsr snap                ; ti: the I0 answered
+.endif
+        ldx #cmr - ctab
         ldy #6
         jsr kcmd
         bcs kf0
