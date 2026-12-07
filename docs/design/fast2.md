@@ -895,21 +895,41 @@ Layouts at k ≠ 10 follow the rule as `c1541` applies it at 10; the 1541 ROM's 
 
 ## Read speed (lane E, 2026-12-06)
 
-**The question.** How much faster can srv5 read a standard-format disk (no dense format), lever by lever, each gated by a measured number? Target (owner): about 7 kB/s typical, as Krill's loader quotes (7.7 at best, about 7 typical). Lab code only: `experiments/gcr/srv5.s`, `boot.s`, the pre-step request in `ld.s`'s `mkcmd`; measured with `Ld.test_bench` (120 blocks, tracks 17-12, zone 3) and `LdZones.test_bench` (177 blocks, tracks 24-33, zones 2-0), VICE in the container, PAL, screen on.
+**The question.** How much faster can srv5 read a standard-format disk (no dense format), lever by lever, each gated by a measured number? Target (owner): about 7 kB/s typical, as Krill's loader quotes (7.7 at best, about 7 typical). Lab code only: `experiments/gcr/srv5.s`, `boot.s`, the pre-step request in `ld.s`'s `mkcmd`; measured with `Ld.test_bench` (120 blocks, tracks 17-12, zone 3) and `LdZones.test_bench` (177 blocks, tracks 24-33, zones 2-0), VICE in the container, PAL, screen on, emulated seconds.
 
-**Shrydar stepping (pre-step).** After the last wanted block of a READ, before its send, srv5 steps the head to the next track the host named: a half-step, about 3.4 ms (VICE's T2 from the block's end, `SSD` 13 units of 256 cycles: Krill's `SINGLESTEPSPEED` + 1), the second half-step, then the 256-byte send (about 20 ms) while the head travels on and settles. The next READ then seeks nothing. The technique and its timing are from Krill's loader (`drivecode1541.s`, "Shrydar Stepping"; Loader by Krill, BSD-3, Copyright 2022 Gunnar Ruthenberg); the idea is Shrydar's, as Krill credits it. srv5's `pst` is our own code following that description. The host asks for it in the READ's op: bit 4 clear, bit 3 the direction (set: in). Every older host sends bit 4 set, so nothing changes for them. `ld.s` asks by the DOS's allocation rule (away from 18; never on 18, on track 1 or on 35 and up). A wrong guess costs a normal seek back, never a wrong block: `cur` follows the head.
+**Shrydar stepping (pre-step).** After the last wanted block of a READ, before its send, srv5 steps the head to the next track the host named: a half-step, about 3.4 ms (VIA 1's T2 from the block's end, `SSD` 13 units of 256 cycles: Krill's `SINGLESTEPSPEED` + 1), the second half-step, then the 256-byte send (about 20 ms) while the head travels on and settles. The next READ then seeks nothing. The technique and its timing are from Krill's loader (`drivecode1541.s`, "Shrydar Stepping"; Loader by Krill, BSD-3, Copyright 2022 Gunnar Ruthenberg); the idea is Shrydar's, as Krill credits it. srv5's `pst` is our own code following that description. The host asks for it in the READ's op: bit 4 clear, bit 3 the direction (set: in). Every older host sends bit 4 set, so nothing changes for them. `ld.s` asks only when the chain's next track (the first entry not yet read and not this track, the one `rmain` takes next) is adjacent; otherwise the next READ seeks as before. A step the host did not need costs a normal seek back, never a wrong block: `cur` follows the head.
 
-**The motor check.** rd0 compared the whole of VIA 2's port B to decide whether the motor was off; the SYNC bit (bit 7) changes under a running motor, so it sometimes waited 330 ms for a spin-up that was not needed (seen: 363.8 ms to the first record on track 26). It now tests the motor bit alone.
+**The motor check.** rd0 compared the whole of VIA 2's port B to decide whether the motor was off; the SYNC bit (bit 7) changes under a running motor, so it sometimes waited 330 ms for a spin-up that was not needed (seen once: 363.8 ms to the first record of track 26). It now tests the motor bit alone. A correctness fix: it did not show in the runs below.
 
-| lever | Ld read (zone 3) | LdZones read (zones 2-0) | command to first record, later tracks | status |
-|---|---|---|---|---|
-| baseline (c695aca) | 5.707 s, 5,323 B/s | 7.594 s, 5,907 B/s | about 100 ms (seek 61) | |
-| pre-step + motor-bit fix | 5.466 s, 5,557 B/s (−4.2%) | 7.104 s, 6,314 B/s (−6.5%) | 33 ms (zone 3), 40 ms (zones 0-1) | built |
+**The motor at boot.** boot.s turns the motor (and the LED) on before the stream, about 1.7 s before the first READ; srv5's init enters `idle` instead of `out` (which turns the motor off), and idle's quiet timeout (about 1.5 s with no session) turns it off. The first READ then needs no 330 ms spin-up.
+
+| lever (each row adds to the one above) | Ld read (zone 3) | LdZones read (zones 2-0) | command to first record |
+|---|---|---|---|
+| baseline (c695aca) | 5.707 s, 5,323 B/s | 7.594 s, 5,907 B/s | first 467 / 626 ms, later about 100 |
+| motor-bit fix + motor at boot (pre-step off: 0fcee71 with `mkcmd` asking none) | 5.380 s, 5,646 B/s (−5.7%) | 7.289 s, 6,154 B/s (−4.0%) | first 142 / 309 ms, later 92 / 98-104 |
+| + pre-step (0fcee71) | 5.167 s, 5,880 B/s (−4.0%) | 6.789 s, 6,608 B/s (−6.9%) | later 30-33 (zone 3) / 38-40 |
+| all, against baseline | −9.5% | −10.6% | |
+
+Each cell is one run; the same tips measured again agree within about 30 ms (5.117 to 5.167 s, 6.767 to 6.789 s). The steady rate within a track did not move (38-40 ms a block in zone 3 at 4 revolutions, 31.8-35.5 in zones 2-0 at 3). Total boot to RUN, 120 blocks: 9.06 s before, 8.63 s now; boot 2.23 to 2.31 s (the larger stream).
+
+**Not built, by the numbers.**
+- *A faster in-command seek* (Krill's 6 to 4 ms half-steps, no fixed settle): only the first READ of a load still seeks (18 to 17 or 24), about 30 to 50 ms a load under VICE. Without a settle on hardware, a header from the old track ends the command (`cmp trkp`, `bne tmo`), so the gain is not worth that risk until hardware says how long the head takes.
+- *Zone 3 at a step of 3* (up to about 22% on tracks 1-17): the send and the turnaround would have to fit about 19.4 ms (above, "Why not 3 revolutions everywhere"): under about 70 host cycles a byte with the screen on. That is the host's receive loop (h4), not srv5.
+- *A faster boot stream* (about 1.7 s at about 119 host cycles a bit): the drive's poll and byte work against a bad line that delays one edge leave little to trim; a real gain needs another boot protocol.
+
+**Review (hater, 2026-12-06) and what was done.**
+- *The motor runs on when no session starts* (boot.s stalls: the stream lost, `test_no_session`): rebutted, with a caveat. The drive is then in boot.s with interrupts off, which only a drive reset ends (the loader ends at READY, "the drive needs a reset", above); before this change the motor was in whatever state the DOS left at `M-E`, which after `LOAD"LD"` and the `M-R`/`M-W` is likely still running. Not measured. A timeout in boot.s's receive would add to its poll loop, which the host's blind bit timing cannot afford. For the owner.
+- *Init in idle takes ATN as a command* for up to 1.5 s after the stream: accepted as a contract. ld raises no ATN between the stream and the session; a host that does (a silencer, another device) must do it before the boot.
+- *The direction guessed by the DOS's rule*: fixed (0fcee71), `mkcmd` reads the chain.
+- *The gain is the deleted settle, measured where settling is free*: true, below.
+- *A retry after a rejected block seeks back*: cost only (the drive steps when it has read every wanted block, before the host checks them).
+- *Another track's data under a good header from an unsettled head*: as before, the loader's link and load-address checks and the XOR are what catch it, not srv5.
 
 **Contracts.**
 - The host must not ask for an out-step on track 1 (the stop: `cur` would leave the head).
 - A write's op keeps bit 4 set (a LOAD op of `$02` jumping to `wr` would pre-step outward after the read-back).
 - Lab stubs LOADed at `BUF` (`probe5`, 125 bytes at `$0600`) overwrite `pst` at `$0655`: srv5 checks `pdir` in page 3 before jumping there, and a session that ran one must not ask for a pre-step.
+- No ATN between the stream and the session (init is in `idle`).
 - Pages 3 and 4-5 are full after this (256/256, 512/512).
 
-**What only hardware can prove.** VICE moves the head at once: it cannot show whether the head has settled by the next READ's first header (about 40 ms after the second half-step here: the send, the host's turnaround, the session start). A header read from the old track ends the command with a `$FF` record and the host retries, so an unsettled head costs a command, not a wrong block. Not run: the physical 1541, drive A, JiffyDOS ROMs.
+**What only hardware can prove.** VICE moves the head at once and does not model spin-up. It cannot show whether the head has settled by the next READ's first header (about 40 ms after the second half-step: the send, the host's turnaround, the session start), nor whether 1.7 s of stream is enough spin-up for the first READ (the DOS's own wait is longer than srv5's 330 ms). A header from the old track ends the command with a `$FF` record and the host retries, so an unsettled head costs a command, not a wrong block. Not run: the physical 1541, drive A, JiffyDOS ROMs, `make test-host`, the full suite. `Srv4.test_boot_and_read` fails at its build (896 != 899, srv4's chunk list): nothing in this lane touches srv4.s or `Srv4.build` (not run on the base).
