@@ -69,6 +69,15 @@ def assemble(tmp, defs):
 SRV5_CUR = 0x02                                    # srv5.s's cur (asserted below)
 
 
+def qsum(q):
+    """quit5 with its check (ck, its last two bytes): fa's s1, s2 over the rest."""
+    s1 = s2 = 0
+    for b in q[:-2]:
+        s1 = (s1 + b) & 255
+        s2 = (s2 + s1) & 255
+    return bytes(q[:-2]) + bytes([s1, s2])
+
+
 def drive_side(gbad=False, split=False):
     """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
     its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
@@ -83,6 +92,7 @@ def drive_side(gbad=False, split=False):
     with tempfile.TemporaryDirectory() as tmp:
         q, qa, _ = build_org(os.path.join(LAB, "quit5.s"), tmp,
                              ("SEEK=%d" % sl["seek"], "CUR=%d" % SRV5_CUR) + (("GBAD",) if gbad else ()))
+        q = qsum(q)
         img, fast = c["imga"] + c["imgb"], b""
         if split:
             slow = [(a, d) for a, d in c["chunks"] if a == sl["pg6"]]
@@ -94,7 +104,7 @@ def drive_side(gbad=False, split=False):
                     (p5 if (a + i) >> 8 == 5 else rest).append((a + i, d[i:i + 256]))
             fch = rest + p5
             assert len(slow) == 1 and len(p5) == 1 and p5[0][0] == 0x0500 and len(fch) < 256
-            assert all(a + len(d) <= 0x0600 for a, d in rest if a >> 8 == 5), "ld: a chunk in fs5's page"
+            assert not any(a < 0x0600 and a + len(d) > 0x0500 for a, d in rest), "ld: a chunk in fs5's page"
             with open(os.path.join(tmp, "fs5tab.inc"), "w") as f:
                 f.write("NFC = %d\n" % len(fch))
                 ys = [-len(d) & 255 for a, d in fch]

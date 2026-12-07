@@ -4,7 +4,8 @@
 ; out from PARK) when the stepper's phase there is 2: the init forces phase 0 ($F259), which holds the head
 ; where it is only on a phase-0 track. pk ($22 past the zero-page clear: the DOS and the next LOAD's srv5
 ; know the track without reading a header) is that track, or 0 (the DOS learns it) on an odd phase, a count
-; off between tracks. Then the guard: the 146 ROM bytes the reset would run before $EB22 ($EAA0-$EB21, $FF10-$FF1F)
+; off between tracks. First its own sums (fa's, over itself, against ck: ldtool's qsum writes them; srv5's
+; LOAD checks only the frame), else the stock reset. Then the guard: the 146 ROM bytes the reset would run before $EB22 ($EAA0-$EB21, $FF10-$FF1F)
 ; must carry the stock 1541 ROMs' sums (325302-01+901229-05, 251968-03 and JiffyDOS 1541-II: the same
 ; bytes there), and $EB22 one of the two stock entries (A2 45 9A; 4C 49 FF with $FF49's SEI, LDX #$45, TXS,
 ; JMP $EB25); else the stock reset, jmp ($fffc). Past the guard, the reset's own state at $EAEA (SEI, CLD,
@@ -28,7 +29,23 @@ K2   = $af
 .endif
 
         .org $0700
-start:  ldy CUR
+start:  lda #0                  ; its own sums first (ck, ldtool's qsum): a byte bent on the way is the
+        sta s1                  ; stock reset, never this code acting on it
+        sta s2
+        tax
+qk:     lda start,x
+        jsr fa
+        inx
+        cpx #ck - start
+        bne qk
+        lda s1
+        eor ck
+        bne qn
+        lda s2
+        eor ck + 1
+        beq qm
+qn:     jmp ($fffc)
+qm:     ldy CUR
         cpy #PARK + 1
         bcc q0
         ldy #PARK
@@ -120,4 +137,5 @@ fa:     clc
 qf:     jmp ($fffc)
 pk:     .byte 0
 tb:     .byte $78, $a2, $45, $9a, $4c, $25, $eb ; $FF49-$FF4F (1541-II); $EB22-$EB24 stock: tb + 1..3
+ck:     .res 2                  ; fa's s1, s2 over start..ck - 1 (ldtool's qsum)
 end:

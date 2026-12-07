@@ -2433,7 +2433,7 @@ class Quit5(unittest.TestCase):
     """quit5.s (ld.s's QUIT) on py65 against each 1541 ROM at hand: from RAM full of noise, the stub (its
     seek an RTS) reaches $EB25 (past $EB22's LDX #$45, TXS) with $0000-$07FF, VIA 1's ports and A/X/Y/SP/P as the
     ROM's own reset from $EAA0 leaves them but $22 (the parked track: srv5's cur, at most 17, a track on by VIA 2's phase, or 0); GBAD, or one byte of the self-test changed, or $EB22 not a stock
-    entry: the stub takes jmp ($fffc) and never runs $EAEA."""
+    entry, or one byte of the stub bent (its own sums): the stub takes jmp ($fffc) and never runs $EAEA."""
 
     def run_to(self, mem, pc, stops, limit=4000000):
         from py65.devices.mpu6502 import MPU
@@ -2451,7 +2451,9 @@ class Quit5(unittest.TestCase):
         from test_gcr_drive import build_org
         with tempfile.TemporaryDirectory() as tmp:
             q, qa, ql = build_org(os.path.join(LAB, "quit5.s"), tmp, ("SEEK=$0300", "CUR=$02") + (("GBAD",) if gbad else ()))
-        return q, qa
+        sys.path.insert(0, LAB)
+        import ldtool
+        return ldtool.qsum(q), qa
 
     def image(self, rom, q, qa, seed):
         rnd = random.Random(seed)
@@ -2487,6 +2489,10 @@ class Quit5(unittest.TestCase):
                     self.assertEqual(self.state(got), tuple(want), "%s cur %d phase %d: the state at $EB25" % (name, cur, ph))
                 print("quit5 %s seed %d: the reset %d cycles, the stub %d" % (name, seed, cref, cgot), file=sys.stderr)
             refuse = [("GBAD", self.stub(True)[0], rom)]
+            for i in (35, 36, len(q) // 2, len(q) - 3, len(q) - 2, len(q) - 1):    # a byte bent past the check
+                qq = bytearray(q)
+                qq[i] ^= 0x10
+                refuse.append(("quit5 byte %d" % i, bytes(qq), rom))
             for a in (0xEAA0, 0xEAB4, 0xEAE9, 0xEAEA, 0xEB21, 0xFF10, 0xFF1F, 0xEB23, 0xEB24):
                 r = bytearray(rom)
                 r[a - (0x10000 - len(rom))] ^= 0x01
