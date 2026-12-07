@@ -411,9 +411,20 @@ rok:    ldx #4
         jsr quit
         jsr hrest
         jsr dwait
-        bcc rk1
+        bcc rk0
         lda #5                  ; the DOS did not come back: the file is in all the same (the next LOAD finds out)
         sta rst
+        bne rk1
+rk0:    jsr ktalk               ; the error channel read to its end: the reset's 73 goes, 00 as after the ROM's
+        ldy #40                 ; LOAD (DTB reads it and wants 00)
+rk2:    sty bn
+        jsr acp
+        lda $90
+        bne rk3                 ; EOI (or a timeout)
+        ldy bn
+        dey
+        bne rk2
+rk3:    jsr unt
 rk1:    ldx #8
         jsr snap                ; tq: QUIT and the DOS back
         lda #$40                ; EOI, as the ROM's last byte leaves it

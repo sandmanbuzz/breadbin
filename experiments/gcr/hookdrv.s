@@ -84,7 +84,35 @@ dd3:    cmp $a2
         bne dd3
         beq dd5
 dd4:    inc dj
-dd5:    inc ddone
+dd5:    lda #0                  ; after a load from device 8: the error channel's first two bytes, as DTB reads it
+        sta derr
+        sta derr + 1
+        lda dp
+        lsr
+        bcs dd7
+        lda ddev
+        cmp #8
+        bne dd7
+        lda #15
+        tay
+        ldx #8
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        ldx #15
+        jsr CHKIN
+        jsr CHRIN
+        sta derr
+        jsr CHRIN
+        sta derr + 1
+dd6:    jsr CHRIN               ; to the end of the message
+        cmp #13
+        bne dd6
+        jsr CLRCHN
+        lda #15
+        jsr $ffc3               ; CLOSE
+dd7:    inc ddone
         jmp drv
 drdy:   .byte 0
 dgo:    .byte 0
@@ -106,4 +134,5 @@ dae:    .word 0
 db9:    .byte 0
 d01:    .byte 0
 dj:     .byte 0
+derr:   .byte 0, 0
 dend:

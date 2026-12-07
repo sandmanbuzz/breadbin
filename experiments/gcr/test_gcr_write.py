@@ -2484,7 +2484,7 @@ class Hook(unittest.TestCase):
                "ae": int.from_bytes(g("dae", 2), "little"), "b9": g("db9")[0], "01": g("d01")[0],
                "jiffy": g("dj")[0], "cycles": self.cycles(g("dtm", 4)), "rst": g("rst")[0], "nacc": g("nacc")[0],
                "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
-               "ti": self.cycles(tms[20:24])}
+               "ti": self.cycles(tms[20:24]), "err": g("derr", 2)}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
         after = self.peek(v, 0x0200, 0x1E00)  # $0200-$1FFF but the driver's variables and the stub's
         rec["low"] = [i + 0x0200 for i in range(len(low)) if low[i] != after[i] and
@@ -2504,6 +2504,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(rec["st"] & 0xBF, 0, what + ": ST")
         self.assertEqual(rec["01"], 0x37, what + ": $01")
         self.assertEqual(rec["jiffy"], 1, what + ": the jiffy clock after the return")
+        self.assertEqual(rec["err"], b"00", what + ": the error channel after it (DTB reads it)")
         self.assertEqual(rec["low"], [], what + ": $0200-$1FFF outside the driver's variables and the stub")
         self.assertEqual(self.peek(v, base, n), prg[2:], what + ": the loaded memory")
         hi = self.peek(v, end, 0xD000 - end)
