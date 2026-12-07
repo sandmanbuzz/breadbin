@@ -1074,3 +1074,176 @@ Each cell is one run; the same tips measured again agree within about 30 ms (5.1
 - Pages 3 and 4-5 are full after this (256/256, 512/512).
 
 **What only hardware can prove.** VICE moves the head at once and does not model spin-up. It cannot show whether the head has settled by the next READ's first header (about 40 ms after the second half-step: the send, the host's turnaround, the session start), nor whether 1.7 s of stream is enough spin-up for the first READ (the DOS's own wait is longer than srv5's 330 ms). A header from the old track ends the command with a `$FF` record and the host retries, so an unsettled head costs a command, not a wrong block. Not run: the physical 1541, drive A, JiffyDOS ROMs, `make test-host`, the full suite. `Srv4.test_boot_and_read` fails at its build (896 != 899, srv4's chunk list): nothing in this lane touches srv4.s or `Srv4.build` (not run on the base).
+
+**On the merged tree (loader/int).** Lane C replaced the chain table the pre-step read, so the next track is not known when a command is built. `ld.s` now asks for the pre-step only when `plan` sees the file continue past the track (blocks left to the last one >= the track's free sectors), in the DOS's direction (away from 18; none on 18, 1 and 35 up). A wrong guess costs a step back, not a wrong byte. VICE PAL: `Ld` file 5.31 s, 5,718 B/s (lane C alone 5.51 s, 5,511); `LdZones` 7.36 s, 6,094 B/s (lane C alone 5,785).
+
+## Resident LOAD (loader lane F, 2026-12-07)
+
+This lane makes lane C's chain loader resident, as a replacement for the KERNAL's `LOAD` from drive 8. `LOAD"H",8,1:RUN` installs it and points `ILOAD` (`$0330`) at a stub. From then on, BASIC's `LOAD"NAME",8,1` (or `,8`) and `JSR $FFD5` take the fast path.
+
+Lab code:
+- `ld.s` with `HOOK`.
+- `hookcfg.inc`: the memory.
+- `hookins.s`: the installer and the stub.
+- `hookres.s`: the glue.
+- `hookdrv.s`: the VICE tests' driver, built with `TEST`.
+- `ldtool.py --hook [--test]`.
+- `test_gcr_write.Hook` and `HookNtsc`.
+
+Nothing in the kernel or the module changed. Plain LD builds as before (6,868 bytes).
+
+**One LOAD.** The stub checks three things:
+- the device is 8;
+- A is 0 (a verify goes to the original vector);
+- the resident part's signature (2 bytes at `$E000`) is present.
+
+It then banks the KERNAL and BASIC out (`$01` = the caller's `& $F8 | 5`: RAM at `$A000`-`$BFFF` and `$E000`-`$FFFF`, I/O in) and jumps in with IRQs off. The glue then works in eight steps.
+1. It does what the ROM's `ILOAD` does first: `$93`, `$90`, SEARCHING FOR in direct mode, and `$B9` = `$60`.
+2. It passes these calls to the original vector untouched:
+   - no name, or one longer than 16 characters;
+   - a file open on device 8 (QUIT resets the drive);
+   - a `:` or `,` in the name;
+   - a name starting with `$` or `@`;
+   - `*` alone.
+3. It sends `I0` and reads the error channel, which must say `00`. After the last LOAD's QUIT, the DOS has reset and knows no disk, and the disk may have changed since.
+4. It does `M-R $12,6`: the ID the DOS learnt and the last header's ID must agree. Then it does the `M-W` of boot.s to `$0500` in 32-byte pieces, and `M-E`. All of this goes through the KERNAL's serial calls on the command channel, with no `OPEN` and no file-table entry. The calls are made from a trampoline in the stub, with the caller's `$01`.
+5. It streams srv5 in two parts staged through `UT1`-`UT4` (boot.s has no timeout), builds h4's up-link tables there, and starts a session.
+6. It runs lane C's core: the directory, then the chain. With SA 0, block 0's address is taken from `$C3`/`$C4`.
+7. It QUITs, puts the state back, and waits for the DOS (lane B's probe). It then reads the error channel to its end (`TALK 15`, up to 40 bytes, `UNTALK`). The reset DOS holds `73,CBM DOS V2.6 1541` until it is read, and a caller that checks the error channel after `LOAD` (DTB does) must see `00`, as after the ROM's `LOAD`.
+8. It prints LOADING, sets `$90` = `$40` and `$AE`/`$AF` = the end, and returns with C clear, X/Y the end and `$B9` = `$60`.
+
+Every way out puts this state back:
+- `$02` and `$FB`-`$FE`.
+- `$DD00` and `$DD02`.
+- CIA 1 timer A: the latch from `$02A6`, the control registers as found. Also timer B's control.
+- RAM `$FFFA`-`$FFFF`. The code runs with the KERNAL out, so it puts an RTI there for NMI and IRQ, then restores the caller's bytes. DTB keeps its NMI vector there.
+- `$01`. The stub's CLI comes before its RTS, so the call returns with IRQs on (DTB waits for the jiffy clock).
+
+A failure anywhere after step 3 goes this way:
+1. QUIT if srv5 runs.
+2. Put the state back and wait for the DOS.
+3. Hand the same call to the original `ILOAD` (`rst` 1 to 8, as in lane C). In direct mode, SEARCHING FOR then prints twice.
+
+If the DOS does not come back, the answer is DEVICE NOT PRESENT (C set, A 5).
+
+The drive keeps nothing between LOADs: each LOAD starts a session and QUITs. This is a measured choice; see "Where the time goes" below.
+
+**Measured** (a83d595):
+- VICE in the container, stock ROMs, warp, screen on.
+- Time is CIA 2's 32-bit count from just before `JSR $FFD5` to its return, in emulated seconds.
+- X has DTB's shape: a 44,958-byte PRG at `$2000` ending at `$CF9B`, 177 blocks, seeded random. It is laid out by the DOS's rule at K 10 on tracks 17 to 9 (zone 3), which is where a SAVE to a fresh disk puts it.
+- Each load is SA 0 with X/Y `$2000` and `$01` `$37`, after filling `$2000`-`$CFFF` with each page's number (DTB's fill).
+- X is loaded twice, then once more through the ROM's `ILOAD`.
+
+| | PAL, first LOAD | PAL, second | PAL, after the ROM's | NTSC (RG 15), first | NTSC, second |
+|---|---|---|---|---|---|
+| `I0` and its `00` | 1.36 s | 1.47 s | 1.19 s | 1.36 s | 1.48 s |
+| `M-R`, `M-W` boot.s, `M-E` | 0.27 s | 0.26 s | 0.26 s | 0.26 s | 0.26 s |
+| srv5's stream and the session | 2.05 s | 2.05 s | 2.05 s | 2.00 s | 2.00 s |
+| the directory (18/1) | 0.56 s | 0.56 s | 0.56 s | 0.42 s | 0.42 s |
+| the file: 177 blocks, 0 rejects | 8.15 s, 5,516 B/s | 8.15 s | 8.15 s | 8.15 s | 8.35 s, 5,384 B/s |
+| QUIT, the DOS back, its error channel | 1.12 s | 1.12 s | 1.12 s | 1.12 s | 1.12 s |
+| LOADING and the return | < 1 ms | < 1 ms | < 1 ms | < 1 ms | < 1 ms |
+| **total** | **13.51 s, 3,327 B/s** | 13.62 s, 3,300 B/s | 13.34 s, 3,371 B/s | 13.30 s, 3,379 B/s | 13.62 s, 3,300 B/s |
+| the ROM's `ILOAD` of the same | 112.8 s, 399 B/s | | | 112.6 s, 399 B/s | |
+
+The hook is 8.3× the ROM's `LOAD` on both standards. The NTSC second load's file took one revolution more somewhere (8.35 s against 8.15 s); not chased. Every run checked:
+- memory byte-exact in [load, end);
+- the fill above the end intact up to `$D000`;
+- `$0200`-`$1FFF` untouched apart from the driver's variables and the stub;
+- RAM `$FFFA`-`$FFFF` holding the caller's bytes;
+- `$01` at `$37` and ST at `$40`;
+- the jiffy clock moving after the return.
+
+**DTB v1.1's own score** (the `test/dtb-benchmark` harness, unreviewed, used read-only on 5357296, the same code as a83d595; VICE without warp, stock ROMs; DTB's SAVE is the stock one):
+
+| | load | B/s | ratio | score | verified |
+|---|---|---|---|---|---|
+| PAL | 11.7 s | 3,842 | 9.61× | 10 | yes |
+| NTSC | 10.7 s | 4,201 | 10.5× | 11 | yes |
+
+DTB reports the hooked vector (`$02A7`) and checks the error channel for `00` after the LOAD; before the error-channel read in step 7 it found `73` and timed out. DTB's figure is about 1.8 s under ours (and NTSC is faster than PAL there, not here). DTB loads right after its own SAVE of the file, so the DOS is initialised and the head sits near the file, which shortens the `I0` and the directory; we have not split DTB's time to prove this.
+
+**Where the time goes, against the standalone's 5,500 B/s.** The file phase alone runs at 5,515 B/s, which is lane C's figure for zone 3 (45.9 to 46.2 ms a block). The rest is a fixed 5.3 s that every LOAD pays:
+- `I0`: 1.19 to 1.48 s. QUIT resets the drive, and the reset DOS has no head position (`$22` = 0), so `I0` bumps the head and seeks to 18. It costs more after a load that ended on track 9, and least after the ROM's `LOAD`, which leaves the DOS initialised.
+- srv5's stream: 2.05 s for 1,770 bytes, about 0.9 kB/s. boot.s's receive is the bottleneck; that is lane D's subject (a small boot stage).
+- QUIT and the DOS back: 1.12 s, the drive's own reset and initialisation, and the error channel read to its end.
+- The directory: 0.56 s, a seek to 18 and back.
+- The KERNAL's `M-W`: 0.26 s.
+
+On the 177-block file that fixed cost is 39% of the time. A 40-block file would take about 1.8 s of file plus 5.3 s of overhead: about 1.4 kB/s.
+
+JiffyDOS reaches 3,810 B/s on this load. By our own clock (3,300 to 3,380 B/s) the hook loses to it on this file; by DTB's (3,842 on PAL) it is level. Either way the hook gains on JiffyDOS only as files grow, and loses clearly on small ones. **As built, the resident hook beats the stock ROM 8 to 10× and is at JiffyDOS's level on DTB's file, not above it.** The standalone LD paid most of the same overhead (boot 2.23 s, QUIT 1.16 to 1.59 s), but the KERNAL had just loaded LD itself, so the DOS was initialised and LD needed no `I0`.
+
+**Levers, not built, largest first:**
+- *Keep the drive between LOADs* (no QUIT). This saves `I0`, the stream and QUIT: about 4.5 s, which puts our 13.5 s at about 9 s, 5.0 kB/s. The costs:
+  - The bus belongs to srv5 between LOADs. Every other KERNAL access to drive 8 (`OPEN`, `SAVE`, the DOS's own `$` and error channel) would need the hook to QUIT first.
+  - `I0` no longer sees a disk change; srv5 would have to read the ID from a header.
+  - Drive 8 must be alone on the bus for the whole time, because of the ATN up-link.
+
+  Not built in this lane: its contract is a stock `LOAD` with nothing else changed on the bus. This is the decision that would beat JiffyDOS.
+- *A faster boot stage* (lane D): the 2 s stream is the largest single item.
+- *QUIT without a reset:* return to the DOS's main loop with its state kept (`$22`, the BAM). The `I0` then becomes a buffer check instead of a head bump. This is srv5's side (lane E).
+- *The directory:* cache the file's T/S across LOADs, keyed by the disk ID. This saves 0.4 to 0.6 s, but a SAVE in between invalidates the cache.
+
+**Memory map** (for the SAVE hook, which must not overlap it). Product build `ldtool --hook`: H is 7,457 bytes, 30 blocks; the resident part is 5,174 bytes.
+
+| range | what | when |
+|---|---|---|
+| `$0330`/`$0331` | `ILOAD`, pointed at `$02A7` | resident |
+| `$02A7`-`$02F8` | the stub: `hook` (the vector's target), `pass`, and `kc`/`kj`, the KERNAL trampoline (its JSR is patched for each call) | resident |
+| `$0334`-`$033A` | `gnm` (the name's bytes by `LDA ($BB),Y` with the KERNAL in), `hs01` and `hb35` (the caller's `$01` and the hook's), `orig` (the `ILOAD` it replaced) | resident |
+| `$D000`-`$D7FF` (RAM under I/O) | boot.s (118 bytes) and srv5's record stream (1,770), copied out on each LOAD with `$01` all RAM | resident |
+| `$E000`-`$F435` | the resident part: the signature `$B4 $D1`, h4, the core, the glue. Its variables (`rst`, `tms`, `pat`, `kst`) are inside it and move with every build: `ldtool.build` returns the labels | resident |
+| `$F436`-`$F8FF` | free (1,226 bytes) | |
+| `$F900`-`$FCFF` | `UT1`-`UT4`: the stream's stage, then h4's up-link tables | during a LOAD |
+| `$FD00`-`$FD91` | free | |
+| `$FD92`-`$FDFF` | h4's records (`REC`) | during a LOAD |
+| `$FE00`-`$FEFF` | `BUFP`: boot.s for the `M-W`, then the raw block | during a LOAD |
+| `$FF00`-`$FFF9` | free (the BENCH build's command log goes here) | |
+| `$FFFA`-`$FFFF` (RAM) | NMI and IRQ point to an RTI; the caller's bytes are put back | during a LOAD |
+| `$11A0`-`$1FFF`, `$033C`-`$03FF` | not used | |
+
+Zero page: the ROM's own `ILOAD` cells and the KERNAL serial calls' own cells (`$90`, `$93`, `$AE`/`$AF`, `$B9`, `$C3`/`$C4`), plus `$02` and `$FB`-`$FE`, which are saved and restored.
+
+The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` once and copies everything out, so memory from `$0801` up is free once it returns. Run again, it keeps the `orig` it already holds.
+
+**Contracts and limits.**
+- *KERNAL semantics, tested:*
+  - SA 1 loads to the file's address. SA 0 loads to X/Y (tested at `$1800` and `$2000`).
+  - The end is returned in X/Y and `$AE`/`$AF`, with ST `$40`, `$B9` `$60` and C clear.
+  - A name not on the disk falls back (rst 6), and the ROM answers FILE NOT FOUND (C set, A 4).
+  - A verify is the ROM's. Its ST `$10` across `$A000` is the stock answer: `VERIFY` reads BASIC's ROM there.
+  - Device 9 gets the ROM's DEVICE NOT PRESENT. `$` is the ROM's.
+  - Direct mode `LOAD"X",8,1` prints SEARCHING FOR X and LOADING, and sets BASIC's end pointer.
+- *Never past the end:* lane C's rule applies unchanged. The directory's count must equal the chain's length, and only the last block goes at N − 1. A file that would end above `$CFFF` goes to the ROM (rst 7), which writes I/O there as the stock `LOAD` does.
+- *RUN/STOP* is read between commands (`hstop`, reading the keyboard row directly since IRQs are off). It QUITs and answers BREAK (C set, A 0), as the ROM does. Not tested.
+- *RESTORE during a LOAD* hits the RTI and is ignored.
+- *RUN/STOP+RESTORE between LOADs* runs the KERNAL's `RESTOR`, which puts `$0330` back to `$F4A5`. The hook stays off until `LOAD"H",8,1:RUN` again. Not tested.
+- *A program that overwrites the resident part:* the stub checks only the 2 bytes at `$E000`. If a program clears `$E000`, the hook passes calls through. If it changes bytes higher up and leaves `$E000` alone, the next LOAD crashes. The same holds for `$D000`-`$D7FF`.
+- *IRQs are off* from the stub to the return, about 13 s:
+  - The jiffy clock (TI) loses that time.
+  - CIA 1 timer A is restarted, not corrected.
+  - TOD keeps running, so DTB's own timing is unaffected.
+  - CIA 2's timers keep running.
+- *The bus:* drive 8 must be alone, or every other device silenced, because the up-link is ATN. This is lane B's limit, not handled here.
+- *Unsupported:* RS-232 (CIA 2's NMIs go to the RTI).
+- *Untested:* JiffyDOS ROMs, sprites during the transfer, a second drive.
+
+**Review (hostile, by the author; no separate reviewer was run).**
+- *Fixed: the stub passed its signature byte in A.* The first runs fell back with rst 1 because `$90` started as `$D1`. hmain now begins with `LDA #0`. The test caught it.
+- *Fixed: VERIFY's expected ST.* The error was in the test (BASIC's ROM across `$A000`). The test now asserts `$10`, and `rst` left untouched shows that the hook stepped aside.
+- *Fixed: the error channel after the LOAD.* QUIT resets the DOS, which then says `73`; DTB timed out on it. Step 7 now reads the channel to its end; the tests assert `00` from the caller's side (`OPEN 15`, as DTB does).
+- *Open: the error-channel read after QUIT* takes at most 40 bytes and stops at EOI; a DOS that answers with something other than `73` is read and discarded, not checked.
+- *Open: a disk swapped during a LOAD.* Only the `I0` and the ID check at the LOAD's start see the disk.
+- *Open: a dead bus.* The KERNAL's `LISTEN` to a drive that does not answer has no timeout in the handshake. Our `I0` goes out before anything of ours runs on the drive, so this is the ROM's own behaviour on a dead bus.
+- *Open: other users of the stub's memory.* Some programs use `$02A7`-`$02F8` and `$0334`-`$033A` (`$02A7`-`$02FF` is the classic "free" area). A program that puts code there and then LOADs crashes.
+- *Open: rst values the tests do not cover.* rst 1 to 5 and 7 to 9 are not tested here. rst 6 is tested. Lane B and lane C's tests cover the core's fallbacks, not the hook's.
+
+**Not run.**
+- Hardware: no physical 1541 or drive A in this lane.
+- JiffyDOS ROMs.
+- A second device on the bus.
+- RUN/STOP and RESTORE.
+- Other files, zones and sizes than X.
+- Smoke: lab files only, the kernel and its image are unchanged. `make test-host` passed on a83d595. The Ld classes passed on 33d04c6 (lane C's merge), not again on a83d595; the changes since touch `ld.s` only under `HOOK`.

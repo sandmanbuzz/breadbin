@@ -3,6 +3,7 @@
 kept out of the regression suite (tests/, the shards): run a class with
 tools/ci/run.sh test-only T="experiments.gcr.test_gcr_write.Srv2"."""
 import os
+import random
 import re
 import socket
 import subprocess
@@ -2179,7 +2180,7 @@ class Ld(unittest.TestCase):
         g = lambda name, n=1: self.peek(v, L[name], n)  # noqa: E731
         st = {k: g(k)[0] for k in ("rst", "rg15", "ncmd", "nacc", "nplc", "nrej", "nres", "idx", "kil", "kkn")}
         st["frame"] = int.from_bytes(g("frm", 2), "little")
-        tms = g("tms", 20)
+        tms = g("tms", 24)
         st["t"] = [self.cycles(tms[i:i + 4]) for i in (0, 4, 8, 12, 16)]
         return st
 
@@ -2406,6 +2407,210 @@ class LdMissing(Ld):
             self.wait(v, lambda: "?FILE NOT FOUND  ERROR" in scr() and "READY." in scr(), 20, "BASIC's error", L)
         finally:
             v.close()
+
+
+def dtb_file(seed=918):
+    """DTB 1.1's shape: a PRG at $2000 whose bytes end at $CF9B (44,956 bytes, 177 blocks), seeded random."""
+    rnd = random.Random(seed)
+    return bytes([0x00, 0x20]) + bytes(rnd.randrange(256) for _ in range(0xCF9C - 0x2000))
+
+
+class Hook(unittest.TestCase):
+    """The resident ILOAD hook (ld.s with HOOK; fast2.md, "Resident LOAD (loader lane F)"). VICE autostarts H
+    (ldtool --test: the installer, then hookdrv.s waiting for a step) from a D64 that holds H and X, a
+    DTB-shaped file (dtb_file). Each step is one JSR $FFD5 as DTB 1.1 makes it ($01 $37, SETLFS 1,8,SA,
+    X/Y, $2000-$CFFF first filled with each page's number); the test checks what it returned, the memory
+    byte-exact inside [load, end), the fill outside it, $0800-$1FFF, RAM $FFFA-$FFFF, the jiffy clock after
+    it, and prints the times (CIA 2's cycles; the hook's snaps: tk the I0, M-W and M-E; tb srv5 in a session;
+    td the directory; tr every block; tq QUIT and the DOS back)."""
+    EXTRA = ()
+    RG15 = 0
+    K = 10
+    VEC = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+
+    def setUp(self):
+        sys.path.insert(0, LAB)
+        import ldtool
+        self.ldtool = ldtool
+
+    cycles = staticmethod(Ld.cycles)
+    wait = Ld.wait
+    diag = Ld.diag
+
+    def peek(self, v, a, n=1):
+        return bytes(v.mem(a, a + n - 1))
+
+    def poke(self, v, a, data):
+        for i in range(0, len(data), 32):
+            v._cmd("> %04x %s" % (a + i, " ".join("%02x" % b for b in data[i:i + 32])))
+        v._cmd("x")
+
+    def start(self, tag):
+        prg = dtb_file()
+        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H")
+        img = os.path.join(ROOT, "build", "hook_%s_%s.d64" % (type(self).__name__, tag))
+        os.makedirs(os.path.dirname(img), exist_ok=True)
+        with open(img, "wb") as f:
+            f.write(r["d64"])
+        print("hook: H %d bytes (%d blocks), resident $%04x+%d, X %d blocks on tracks %s" % (
+            len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"],
+            sorted({t for t, _ in r["chain"]})), file=sys.stderr)
+        v = Vice(img, warp=True, extra=self.EXTRA)
+        try:
+            v._cmd("r", timeout=5)
+        except TimeoutError:
+            pass
+        v._cmd("bank ram")                  # the hook's variables under the KERNAL
+        v._cmd("x")
+        L = r["labels"]
+        self.wait(v, lambda: self.peek(v, L["drdy"])[0] == 1, 120, "the install")
+        self.assertEqual(self.peek(v, L["rg15"])[0], self.RG15, "the clock's RG")
+        return v, r, prg
+
+    def step(self, v, L, name=b"X", sa=0, xy=0x2000, ver=0, fill=True, dev=8, secs=300):
+        """One LOAD by the driver; returns its record."""
+        self.poke(v, L["dnm"], name)
+        self.poke(v, L["dnl"], bytes([len(name)]))
+        self.poke(v, L["dfil"], bytes([1 if fill else 0, dev, sa, ver, xy & 255, xy >> 8]))
+        self.poke(v, 0xFFFA, self.VEC)      # RAM: the caller's, to be put back
+        low = self.peek(v, 0x0200, 0x1E00)
+        self.poke(v, L["ddone"], b"\x00")
+        self.poke(v, L["dgo"], b"\x01")
+        self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, secs, "the LOAD", L)
+        g = lambda n, k=1: self.peek(v, L[n], k)  # noqa: E731
+        p = g("dp")[0]
+        tms = g("tms", 24)
+        rec = {"c": p & 1, "v": p >> 6 & 1, "a": g("da")[0], "xy": g("dx")[0] | g("dy")[0] << 8, "st": g("dst")[0],
+               "ae": int.from_bytes(g("dae", 2), "little"), "b9": g("db9")[0], "01": g("d01")[0],
+               "jiffy": g("dj")[0], "cycles": self.cycles(g("dtm", 4)), "rst": g("rst")[0], "nacc": g("nacc")[0],
+               "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
+               "ti": self.cycles(tms[20:24]), "err": g("derr", 2)}
+        self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
+        # $0200-$1FFF but the driver's variables, the stub's, and the file tables' first entry (the driver's
+        # OPEN 15 for the error channel; CLOSE leaves its bytes)
+        after = self.peek(v, 0x0200, 0x1E00)
+        rec["low"] = [i + 0x0200 for i in range(len(low)) if low[i] != after[i] and
+                      not L["drdy"] <= i + 0x0200 < L["dend"] and not 0x02A7 <= i + 0x0200 < 0x033C and
+                      i + 0x0200 not in (0x0259, 0x0263, 0x026D)]
+        return rec
+
+    def hz(self):
+        return 985248 if not self.RG15 else 1022727
+
+    def check_dtb(self, v, prg, rec, what, base=0x2000):
+        n = len(prg) - 2
+        end = base + n
+        print("hook %s: %s" % (what, rec), file=sys.stderr)
+        self.assertEqual(rec["c"], 0, what + ": carry (an error)")
+        self.assertEqual(rec["xy"], end, what + ": X/Y the end")
+        self.assertEqual(rec["ae"], end, what + ": $AE/$AF")
+        self.assertEqual(rec["st"] & 0xBF, 0, what + ": ST")
+        self.assertEqual(rec["01"], 0x37, what + ": $01")
+        self.assertEqual(rec["jiffy"], 1, what + ": the jiffy clock after the return")
+        self.assertEqual(rec["err"], b"00", what + ": the error channel after it (DTB reads it)")
+        self.assertEqual(rec["low"], [], what + ": $0200-$1FFF outside the driver's variables and the stub")
+        self.assertEqual(self.peek(v, base, n), prg[2:], what + ": the loaded memory")
+        hi = self.peek(v, end, 0xD000 - end)
+        self.assertEqual(hi, bytes(a >> 8 for a in range(end, 0xD000)), what + ": the fill past the end")
+        hz = self.hz()
+        tk, tb, td, tr, tq = rec["t"]
+        print("hook %s: total %.3f s, %.0f B/s (%.1fx DTB's 400 B/s)" % (
+            what, rec["cycles"] / hz, n / (rec["cycles"] / hz), n / (rec["cycles"] / hz) / 400), file=sys.stderr)
+        if rec["rst"] == 0 and tq:
+            print("hook %s: I0 and its status %.3f s" % (what, rec["ti"] / hz), file=sys.stderr)
+            print("hook %s: I0+M-W+M-E %.3f s, stream+session %.3f s, directory %.3f s, file %.3f s (%.0f B/s), "
+                  "QUIT and the DOS back %.3f s, LOADING and the return %.3f s" % (
+                      what, tk / hz, (tb - tk) / hz, (td - tb) / hz, (tr - td) / hz, n / ((tr - td) / hz),
+                      (tq - tr) / hz, (rec["cycles"] - tq) / hz), file=sys.stderr)
+
+    def test_dtb(self):
+        """DTB's LOAD twice (the second after QUIT's DOS reset), then the ROM's LOAD of the same (ILOAD put
+        back for one step) for the ratio."""
+        v, r, prg = self.start("dtb" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            for what in ("first", "second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                if rec["rst"]:
+                    print("hook %s: kboot's step and ST %s" % (what, self.peek(v, L["kst"], 2).hex()), file=sys.stderr)
+                self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+                self.assertEqual(rec["nacc"], r["nblk"])
+                self.assertEqual(rec["b9"], 0x60)
+                self.check_dtb(v, prg, rec, what)
+            fast = rec["cycles"]
+            hook = self.peek(v, 0x0330, 2)
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, secs=900)
+            self.poke(v, 0x0330, hook)
+            self.check_dtb(v, prg, rec, "ROM")
+            print("hook: %.1fx the ROM's LOAD" % (rec["cycles"] / fast), file=sys.stderr)
+        finally:
+            v.close()
+
+    def test_semantics(self):
+        """SA 1 (the file's address, X/Y ignored), SA 0 to $1800 (X/Y), a missing name (the fallback, then
+        FILE NOT FOUND from the ROM), a verify (the ROM's), another device (DEVICE NOT PRESENT), '$' (the ROM's)."""
+        v, r, prg = self.start("sem" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        n = len(prg) - 2
+        try:
+            rec = self.step(v, L, sa=1, xy=0x3000)
+            self.assertEqual(rec["rst"], 0)
+            self.check_dtb(v, prg, rec, "SA 1")
+            rec = self.step(v, L, sa=0, xy=0x1800)
+            print("hook SA 0 $1800: %s" % rec, file=sys.stderr)
+            self.assertEqual((rec["c"], rec["rst"], rec["xy"]), (0, 0, 0x1800 + n))
+            self.assertEqual(self.peek(v, 0x1800, n), prg[2:], "SA 0 to $1800")
+            end = 0x1800 + n
+            self.assertEqual(self.peek(v, end, 0xD000 - end), bytes(a >> 8 for a in range(end, 0xD000)))
+            rec = self.step(v, L, name=b"NOPE", fill=False)
+            print("hook missing: %s" % rec, file=sys.stderr)
+            self.assertEqual((rec["c"], rec["a"], rec["rst"]), (1, 4, 6), "FILE NOT FOUND after the fallback")
+            self.assertEqual(self.peek(v, 0x1800, n), prg[2:], "untouched by a missing file")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, ver=1, fill=False, xy=0x1800, secs=900)
+            print("hook verify: %s" % rec, file=sys.stderr)
+            # the ROM's VERIFY, the hook aside; it reads memory as $01 $37 shows it, so $A000-$BFFF is BASIC's
+            # ROM and the compare fails there (ST $10): the stock answer for a file across $A000
+            self.assertEqual((rec["c"], rec["st"] & 0x10, rec["rst"]), (0, 0x10, 0xee), "the ROM's VERIFY")
+            rec = self.step(v, L, dev=9, fill=False)
+            self.assertEqual((rec["c"], rec["a"], rec["rst"]), (1, 5, 0xee), "DEVICE NOT PRESENT")
+            rec = self.step(v, L, name=b"$", fill=False, xy=0x1800)
+            self.assertEqual((rec["c"], rec["rst"]), (0, 0xee), "the directory by the ROM")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0)
+            self.check_dtb(v, prg, rec, "after the ROM's")
+        finally:
+            v.close()
+
+    def test_basic(self):
+        """The driver left for READY (BASIC's warm start); LOAD"X",8,1 typed in direct mode: SEARCHING FOR and
+        LOADING printed, BASIC's end pointer from X/Y."""
+        v, r, prg = self.start("bas" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            v._cmd("r pc = a474")
+            v._cmd("x")
+            v.wait_for("ready.", timeout=30)
+            v.type('load"x",8,1\n')
+            s = v.wait_for("ready.", timeout=120, after='load"x",8,1')
+            tail = s.split('load"x",8,1')[-1].lower()
+            print("hook basic: %r" % tail, file=sys.stderr)
+            self.assertIn("searching for x", tail)
+            self.assertIn("loading", tail)
+            self.assertNotIn("error", tail)
+            self.assertEqual(self.peek(v, L["rst"])[0], 0)
+            self.assertEqual(self.peek(v, 0x2000, len(prg) - 2), prg[2:])
+            self.assertEqual(self.peek(v, 0x2d, 2), bytes([0x9c, 0xcf]), "BASIC's end pointer")
+        finally:
+            v.close()
+
+
+class HookNtsc(Hook):
+    EXTRA = ("-ntsc",)
+    RG15 = 1
 
 
 if __name__ == "__main__":
