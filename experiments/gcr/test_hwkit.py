@@ -50,7 +50,7 @@ class HwKit(unittest.TestCase):
                 if time.time() > end:
                     self.fail("%s: the kit did not finish:\n%s" % (tag, v.screen()))
                 v._cmd("x")
-            res = loadkit.parse(bytes(v.mem(loadkit.RES, loadkit.RES + loadkit.RESN - 1)), kit["nblk"])
+            res = loadkit.parse(bytes(v.mem(loadkit.RES, loadkit.RES + loadkit.RESN - 1)), soak, kit["runid"])
             screen = v.screen()
         finally:
             v.close()
@@ -74,8 +74,9 @@ class HwKit(unittest.TestCase):
             else:
                 self.assertEqual((s["reason"], s["errch"], s["blocks"]), (0, "00", 177), s)
         by = {s["step"]: s["seconds"] for s in r["steps"]}
-        self.assertLess(by["COLD"] * 3, by["ROM"], "the times are the LOADs' own")
-        self.assertIn("pass, failed steps 0", r["screen"].lower())
+        # stock ROMs: the ROM's LOAD takes 113 s; JiffyDOS: 19 s; the hook 9 s
+        self.assertLess(by["COLD"] * 1.5, by["ROM"], "the times are the LOADs' own")
+        self.assertIn("pass, failed steps 00", r["screen"].lower())
 
     def check_bad_data(self, r):
         self.assertTrue(r["complete"], r)
@@ -86,7 +87,7 @@ class HwKit(unittest.TestCase):
         # the CONTROL step reads the same damage with the ROM's LOAD: the disk, not the loader
         self.assertEqual((len(r["steps"]), last["step"], last["reason"]), (2, "CONTROL", 0xEE), r["steps"])
         self.assertIn("file bytes", last["failed"], last)
-        self.assertIn("fail, failed steps 2", r["screen"].lower())
+        self.assertIn("fail, failed steps 02", r["screen"].lower())
 
     def test_corrupt_byte(self):
         """One byte of one block of X: a good GCR sector with the wrong contents."""
@@ -116,7 +117,7 @@ class HwKit(unittest.TestCase):
         The bytes are right, so only the path says so. MISSING's reason is then 10, not 6."""
         r = self.go("badid", badid=True)
         self.check_fallback(r, 10)
-        self.assertIn("fail, failed steps 7", r["screen"].lower())
+        self.assertIn("fail, failed steps 07", r["screen"].lower())
 
     def test_other_device(self):
         """A second drive on the bus (the owner forgot one): reason 11 everywhere."""

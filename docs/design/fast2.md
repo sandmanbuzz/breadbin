@@ -1390,7 +1390,7 @@ The first run of the hook on the real machine. `tools/hw/loadkit.py` builds two 
 1. The physical 1541 (JiffyDOS drive ROM) is device 8 and switched on.
 2. It is the only thing on the serial bus. Unplug the FNX-1591 (and any 1581 or printer) from the chain; do not only switch it off.
 3. A floppy that may be overwritten is in the drive, not write protected, door closed.
-4. The C64 Ultimate is on, with the JiffyDOS KERNAL, turbo off, no cartridge, printer emulation off, its menu closed. Keep the screen on and in view.
+4. The C64 Ultimate is on, with the JiffyDOS KERNAL, turbo off and CPU Speed 1, no cartridge, printer emulation off, its menu closed. Keep the screen on and in view. The harness refuses (before writing anything) another KERNAL, another CPU speed or an enabled printer; it cannot see a cartridge or the external bus.
 5. On the runner: `BREADBIN_ULTIMATE` (or `.breadbin-local.env`), `ca65`, and for `--write-disk` `NIBBLER=<local path of keym.d.nibbler.prg>` (`tools/hw/README.md`).
 6. The owner's go. During the run nothing else touches the machine: no menu, no web page, no other REST client.
 
@@ -1402,9 +1402,9 @@ NIBBLER=<path> python3 tools/hw/loadkit.py run --write-disk     # write kit.d64,
 python3 tools/hw/loadkit.py run --soak 40                       # same disk: the fixed steps and 40 more LOADs
 ```
 
-The disk does not depend on `--soak` (0 to 100), so one write serves every run of one tree. After a change to the hook, write again: the program refuses an `H` that is not this build's.
+A run waits a fixed time before its one read: about 8 minutes for soak 0, 38 for 40, 83 for 100, plus about a minute for `--write-disk`. Start it where nothing limits a command's run time. The disk does not depend on `--soak` (0 to 100), so one write serves every run of one tree. After a change to the hook, write again: the program refuses an `H` that is not this build's.
 
-**What the harness changes, and puts back:** the emulated drives A and B go off and the software IEC drive goes to `Disabled`; both return to what they were, also after a failure or a kill (not `kill -9`). It never reloads the configuration from flash. `--write-disk` is `tools/hw/write-physical.sh`, with its own changes and restore; that script has not run end to end in its current form.
+**What the harness changes, and puts back:** the software IEC drive goes to `Disabled` (with a reboot) and the emulated drives A and B go off; they, the KERNAL ROM and drive A's bus number return to what they were, also after a failure, Ctrl-C or a kill (not `kill -9`). Aborting during the wait reboots the machine: that run is void. It never reloads the configuration from flash. `--write-disk` is `tools/hw/write-physical.sh`, with its own changes and restore; an interrupt waits for it to finish. It leaves `kit.d64` mounted on drive A (not undone). That script has not run end to end in its current form.
 
 **Steps** (one screen line each: number, name, SA, mm:ss since the start, the LOAD's seconds, `R` the hook's reason, `E` the error channel, `OK` or `F` and the verdict bits in hex):
 
@@ -1419,6 +1419,6 @@ The disk does not depend on `--soak` (0 to 100), so one write serves every run o
 
 Every LOAD is compared byte for byte with the pattern, and the memory around it (`$1F00-$CFFF`) with its fill. Wrong bytes or a wrong KERNAL result end the run after one CONTROL step, the ROM's LOAD of `X`: if CONTROL is wrong too, suspect the disk; if it is right, the loader. A fallback with right bytes fails its step (`F08`) and the run goes on. Border green: pass; red: fail. Verdict bits: 01 KERNAL result, 02 file bytes, 04 outside the file, 08 path, 10 error channel, 20 block count. Reasons: 1 KERNAL call, error channel or ID, 2 boot, 3 session, 4 track, 5 DOS not back, 6 directory, 7 address or size, 8 chain, 9 RUN/STOP, 10 disk ID, 11 another device.
 
-**The log** (`build/loadkit/run-<time>.log`): the screen, and per step the clock time it began, seconds, B/s, reason, error channel, rejected and rescued blocks. Exit 0 pass, 1 a failed step, 2 no complete result (hang or short wait; `--wait` overrides the default of 90 s + 45 s a step). After exit 2 the read has halted the CPU once, so look at the screen and the drive before running anything else.
+**The log** (`build/loadkit/run-<time>.log`): the screen, and per step the clock time it began, seconds, B/s, reason, error channel, rejected and rescued blocks. Exit 0 pass, 1 a failed step, 2 refused, harness failure, or no complete result (hang or short wait; `--wait` overrides the default of 90 s + 45 s a step). If only the read failed (network) and the screen shows PASS or FAIL, `python3 tools/hw/loadkit.py read` fetches the records again; do not start a new run first. After an incomplete result the read has halted the CPU once, so look at the screen and the drive before running anything else.
 
 **What it answers** of the "only hardware" questions: the DOS coming back after QUIT (`R05`, `E`), the head left where `$22` says (WARM and AFTROM: `R10` or `R04` if not), the spin-up without `I0` (rejects), the probe on a real bus (`R11`), and the JiffyDOS KERNAL and drive ROM. **It does not answer:** SAVE after a LOAD, other devices on the bus, a disk swap, RUN/STOP, or the NTSC clock (the System Mode is used as found and logged; NTSC-50 runs the PAL clock). Listen to the head: a knock is a finding even when the step passes.

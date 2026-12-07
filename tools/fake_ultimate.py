@@ -63,6 +63,7 @@ class FakeUltimate:
         self.config_presets = {}  # ("Category", "Item") -> allowed values, shown as "presets" (OEM 1.1.0 shape)
         self.config_puts = []   # (category, item, value) of every PUT, in order
         self.on_readmem = None  # optional callback(address, length) for every readmem
+        self.drive_enabled = {"a": True}   # /v1/drives entries; <name>:on and :off change them
         self._server = None
 
     # ---- lifecycle
@@ -225,7 +226,8 @@ class FakeUltimate:
 
     def _drives(self, h, method, sub, cmd, q, body):
         if cmd is None and method == "GET":
-            return self._json(h, drives=[{"a": {"enabled": True, "bus_id": 8, "type": "1541"}}])
+            return self._json(h, drives=[{n: {"enabled": on, "bus_id": 8, "type": "1541"}}
+                                         for n, on in self.drive_enabled.items()])
         if cmd == "mount":
             if method == "PUT":
                 rec = {"drive": sub, "how": "file", "image": q.get("image")}
@@ -236,6 +238,8 @@ class FakeUltimate:
             self.mounts.append(rec)
             return self._json(h)
         if cmd in ("remove", "reset", "on", "off", "set_mode"):
+            if cmd in ("on", "off"):
+                self.drive_enabled[sub] = cmd == "on"
             return self._json(h)
         self._json(h, 404, [f"unknown drive command {cmd}"])
 

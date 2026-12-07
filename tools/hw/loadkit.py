@@ -9,8 +9,10 @@
 kit.d64 (H, the hook, and X, a 177-block DTB-shaped file) goes on the physical 1541. kit.prg (hwkit.s) is
 started by DMA (runners:run_prg) and drives itself; after run_prg this script sends NOTHING until a fixed wait
 has passed (a REST memory read halts the 6510 and breaks an IEC transfer), then reads the results once.
+`read` reads them again, changing nothing (only when the screen shows the run is over).
 A real run takes tools/with-lock -r ultimate itself, turns the emulated drives and the software IEC off (the
-hook needs drive 8 alone on the bus) and puts them back. It needs BREADBIN_ULTIMATE (or .breadbin-local.env).
+hook needs drive 8 alone on the bus) and puts them back. It refuses a machine that is not on the JiffyDOS
+KERNAL at 1 MHz or has another device enabled. It needs BREADBIN_ULTIMATE (or .breadbin-local.env).
 --dry-run only ever talks to the fake server it starts itself.
 Exit: 0 every step passed; 1 a step failed; 2 no complete result or the harness failed."""
 import argparse
@@ -52,7 +54,13 @@ INSTALL = {0: "ok", 1: "the ROM's LOAD of H failed", 2: "H's bytes differ from t
 SOFTIEC = ("SoftIEC Drive Settings", "IEC Drive")
 BUSID = ("Drive A Settings", "Drive Bus ID")
 KERNALROM = ("C64 and Cartridge Settings", "Kernal ROM")
-LOGONLY = (("U64 Specific Settings", "System Mode"), ("U64 Specific Settings", "CPU Speed"))
+SYSMODE = ("U64 Specific Settings", "System Mode")
+CPUSPEED = ("U64 Specific Settings", "CPU Speed")
+REBOOT = 15
+
+
+class Refused(Exception):
+    pass
 
 
 def pattern(n, seed=SEED):
@@ -82,16 +90,18 @@ def fletcher(data):
 
 
 def build(soak=0, out=None, badid=False):
-    """-> {d64, prg, soak, nblk, chain, sha256, paths}. badid: the forced fallback (VICE test only)."""
+    """-> {d64, prg, soak, runid, nblk, chain, sha256, paths}. runid is new on each call (in the PRG only:
+    the disk is the same each time). badid: the forced fallback (VICE test only)."""
     import ldtool
     if not 0 <= soak <= MAXSOAK:
         raise SystemExit("loadkit: --soak is 0 to %d" % MAXSOAK)
     h = ldtool.build(test_file(), b"X", hook=True, ldname=b"H", k=10, badid=badid)
     lb, body = h["labels"], h["prg"][2:]
     s1, s2 = fletcher(body)
+    runid = int.from_bytes(os.urandom(2), "little")
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "hwcfg.inc"), "w") as f:
-            for k, v in (("SOAK", soak), ("FLEN", FLEN), ("NBLK", h["nblk"]), ("SEED", SEED),
+            for k, v in (("RUNID", runid), ("SOAK", soak), ("FLEN", FLEN), ("NBLK", h["nblk"]), ("SEED", SEED),
                          ("HEND", 0x0801 + len(body)), ("HSUM1", s1), ("HSUM2", s2), ("RST", lb["rst"]),
                          ("NACC", lb["nacc"]), ("NCMD", lb["ncmd"]), ("NREJ", lb["nrej"]), ("NRES", lb["nres"]),
                          ("ORIG", lb["orig"])):
@@ -103,7 +113,7 @@ def build(soak=0, out=None, badid=False):
         subprocess.run(["ld65", "-C", os.path.join(tmp, "kit.cfg"), obj, "-o", bin_], check=True)
         with open(bin_, "rb") as f:
             prg = f.read()
-    kit = {"d64": h["d64"], "prg": prg, "soak": soak, "nblk": h["nblk"], "chain": h["chain"],
+    kit = {"d64": h["d64"], "prg": prg, "soak": soak, "runid": runid, "nblk": h["nblk"], "chain": h["chain"],
            "sha256": hashlib.sha256(h["d64"]).hexdigest()}
     if out:
         os.makedirs(out, exist_ok=True)
@@ -119,14 +129,19 @@ def bcd(b):
     return (b >> 4) * 10 + (b & 15)
 
 
-def parse(block, nblk=177):
+def parse(block, soak=None, runid=None):
     """The RESN bytes at RES -> the run. complete: the program finished. passed: this function's own judgement
-    (every expected step done with no verdict bit), not just the C64's 'P'."""
+    (every expected step done with no verdict bit), not just the C64's 'P'. soak, runid: what this run asked
+    for; RAM survives a reset, so a header that is not this run's is no result."""
+    no = {"complete": False, "passed": False, "steps": []}
     if block[:4] != b"HWK1":
-        return {"complete": False, "passed": False, "error": "no kit header at $1000", "steps": []}
+        return dict(no, error="no kit header at $1000 (the kit did not start, or is still installing H)")
+    got = block[12] | block[13] << 8
+    if (runid is not None and got != runid) or (soak is not None and block[10] != soak):
+        return dict(no, error="the results at $1000 are an older run's: this kit never got that far")
     video, soak = block[7], block[10]
     hz = 985248 if video == 1 else 1022727
-    r = {"complete": block[4] == 0x0D, "video": "PAL" if video == 1 else "NTSC", "soak": soak,
+    r = {"runid": got, "complete": block[4] == 0x0D, "video": "PAL" if video == 1 else "NTSC", "soak": soak,
          "install": INSTALL.get(block[8], "code %d" % block[8]), "install_kernal_error": block[9],
          "failed_steps": block[6], "steps": []}
     for i in range(block[5]):
@@ -151,7 +166,8 @@ def parse(block, nblk=177):
 
 
 def step_line(s, t0):
-    wall = datetime.datetime.fromtimestamp(t0 + s["at_s"]).strftime("%H:%M:%S")
+    wall = ("+%.0f s" % s["at_s"] if t0 is None
+            else datetime.datetime.fromtimestamp(t0 + s["at_s"]).strftime("%H:%M:%S"))
     verdict = "not finished" if not s["done"] else ("FAIL: " + ", ".join(s["failed"]) if s["failed"] else "ok")
     return "began %s %3d %-8s SA%d %7.3f s %6s B/s reason %d (%s) error %s%s blocks %d rej %d res %d  %s%s" % (
         wall, s["n"], s["step"], s["sa"], s["seconds"], s.get("bytes_per_s", "-"), s["reason"], s["reason_text"],
@@ -190,54 +206,134 @@ def drives(u):
 
 
 def snapshot(u):
-    return {"drives": {n: bool(d.get("enabled")) for n, d in drives(u).items() if n in ("a", "b")},
-            "config": {i: cfg_get(u, i) for i in (SOFTIEC, BUSID)}}
+    return {"drives": {n: bool(d.get("enabled")) for n, d in drives(u).items()},
+            "config": {i: cfg_get(u, i) for i in (KERNALROM, SOFTIEC, BUSID)}}
 
 
-def quiet_bus(u, log):
-    """Everything the Ultimate itself puts on the serial bus: off."""
-    d = drives(u)
-    for n in ("a", "b"):
-        if d.get(n, {}).get("enabled"):
+def is_softiec(name):
+    return "softiec" in name.lower() or "iec drive" in name.lower()
+
+
+def check_machine(u):
+    """What voids a run and is not ours to change: refuse, do not warn."""
+    why = ["cannot read %s / %s, so it could not be put back" % i
+           for i in (KERNALROM, SOFTIEC, BUSID) if cfg_get(u, i) is None]
+    kernal = cfg_get(u, KERNALROM)
+    if kernal is not None and "jiffy" not in kernal.lower():
+        why.append("the KERNAL ROM is %r, not JiffyDOS" % kernal)
+    speed = cfg_get(u, CPUSPEED)
+    if speed is not None and str(speed).strip() != "1":
+        why.append("CPU Speed is %r: set it to 1 MHz" % speed)
+    other = [n for n, d in drives(u).items() if d.get("enabled") and n not in ("a", "b") and not is_softiec(n)]
+    if other:
+        why.append("also enabled on the Ultimate, may answer on the bus: %s" % ", ".join(other))
+    if why:
+        raise Refused("; ".join(why))
+
+
+def quiet_bus(u, log, sleep):
+    """Everything the Ultimate itself puts on the serial bus: off, and checked. The software IEC setting takes
+    a reboot (as in the other tools/hw scripts), which may turn a drive on again: the drives after it."""
+    v = cfg_get(u, SOFTIEC)
+    if v != "Disabled":
+        cfg_put(u, SOFTIEC, "Disabled")
+        log("software IEC drive: %s -> Disabled; reboot" % v)
+        u.reboot()
+        sleep(REBOOT)
+    for n, d in drives(u).items():
+        if n in ("a", "b") and d.get("enabled"):
             u.call("PUT", "/v1/drives/%s:off" % n)
             log("emulated drive %s off" % n.upper())
-    v = cfg_get(u, SOFTIEC)
-    if v is None:
-        log("WARNING: cannot read %s / %s; check by hand that the software IEC drive is off the bus" % SOFTIEC)
-    elif v != "Disabled":
-        cfg_put(u, SOFTIEC, "Disabled")
-        log("software IEC drive: %s -> Disabled" % v)
-    other = [n for n, e in drives(u).items() if e.get("enabled") and n not in ("a", "b") and
-             "softiec" not in n.lower() and "iec drive" not in n.lower()]
-    if other:
-        log("WARNING: also enabled on the Ultimate, may answer on the bus: %s" % ", ".join(other))
+    on = [n for n, d in drives(u).items() if d.get("enabled")]
+    if on or cfg_get(u, SOFTIEC) != "Disabled":
+        raise Refused("still on the Ultimate's side of the bus: drives %s, software IEC %s" % (on, cfg_get(u, SOFTIEC)))
 
 
-def restore(u, saved, log):
-    """Put back what snapshot() saw, and check it. Never raises: report and go on."""
-    bad = []
-    for item, v in saved["config"].items():
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def restore(u, saved, log, sleep):
+    """Put back what snapshot() saw, only where it differs now, and check it. Never raises, and no signal stops
+    it: report and go on."""
+    old = [signal.signal(s, signal.SIG_IGN) for s in SIGNALS]
+    bad, changed = [], []
+    try:
+        for item, v in saved["config"].items():
+            try:
+                if v is not None and cfg_get(u, item) != v:
+                    changed.append((item, v))
+                    cfg_put(u, item, v)
+            except ultimate.UltimateError as e:
+                bad.append("%s / %s: %s" % (item + (e,)))
         try:
-            if v is not None and cfg_get(u, item) != v:
-                cfg_put(u, item, v)
-                if cfg_get(u, item) != v:
-                    bad.append("%s / %s (wanted %s)" % (item + (v,)))
+            if changed:
+                u.reboot()
+                sleep(REBOOT)
+            now = drives(u)
+            for n, on in saved["drives"].items():
+                if n in ("a", "b") and bool(now.get(n, {}).get("enabled")) != on:
+                    u.call("PUT", "/v1/drives/%s:%s" % (n, "on" if on else "off"))
         except ultimate.UltimateError as e:
-            bad.append("%s / %s: %s" % (item + (e,)))
-    for n, on in saved["drives"].items():
-        try:
-            u.call("PUT", "/v1/drives/%s:%s" % (n, "on" if on else "off"))
-        except ultimate.UltimateError as e:
-            bad.append("drive %s: %s" % (n, e))
+            bad.append("reboot or drives: %s" % e)
+        bad += ["%s / %s is not %s" % (i + (v,)) for i, v in changed if cfg_get(u, i) != v]
+    finally:
+        for s, h in zip(SIGNALS, old):
+            signal.signal(s, h)
     log("config NOT restored: " + "; ".join(bad) if bad else "drives and config restored")
     return not bad
 
 
-def write_disk(kit, log):
+def write_disk(kit, log, script=None):
+    """write-physical.sh, left to finish: a kill would skip its restore and orphan the nibbler. It runs in its
+    own session (the terminal's Ctrl-C does not reach it); our signals wait until it is done."""
     log("writing kit.d64 to the physical 1541 (tools/hw/write-physical.sh; the disk is overwritten)")
     env = dict(os.environ, IMAGE_SHA=kit["sha256"])
-    subprocess.run([os.path.join(HERE, "write-physical.sh"), os.path.abspath(kit["paths"]["d64"])],
-                   env=env, check=True)
+    got = []
+
+    def later(signum, frame):
+        got.append(signum)
+        log("interrupted: first the disk write and its restore finish")
+    old = [signal.signal(s, later) for s in SIGNALS]
+    try:
+        rc = subprocess.Popen([script or os.path.join(HERE, "write-physical.sh"),
+                               os.path.abspath(kit["paths"]["d64"])], env=env, start_new_session=True).wait()
+    finally:
+        for s, h in zip(SIGNALS, old):
+            signal.signal(s, h)
+    if got:
+        raise SystemExit(2)
+    if rc:
+        raise Refused("write-physical.sh exited %d: the disk is not to be trusted" % rc)
+
+
+def read_results(u, log, sleep):
+    for left in (2, 1, 0):
+        try:
+            return u.readmem(RES, RESN), u.readmem(0x0400, 1000)
+        except (ultimate.UltimateError, OSError) as e:
+            log("read failed: %s" % e)
+            if not left:
+                raise
+            sleep(20)
+
+
+def report(block, screen, t0, log, soak=None, runid=None):
+    """-> (exit code, parsed). t0: when the kit started, or None (`read`)."""
+    res = parse(block, soak, runid)
+    log("screen:\n" + screen_text(screen))
+    if res.get("error"):
+        log("NO RESULT: " + res["error"])
+        return 2, res
+    log("run id %d, video %s, install: %s%s" % (res["runid"], res["video"], res["install"], ""
+        if not res["install_kernal_error"] else " (KERNAL error %d)" % res["install_kernal_error"]))
+    for s in res["steps"]:
+        log(step_line(s, t0))
+    if not res["complete"]:
+        log("INCOMPLETE: hung, or the wait was too short. This read halted the CPU, so what the C64 does from "
+            "now on is no evidence.")
+        return 2, res
+    log("PASS" if res["passed"] else "FAIL: %d failed steps" % res["failed_steps"])
+    return 0 if res["passed"] else 1, res
 
 
 def run(u, kit, wait, log, writer=None, sleep=time.sleep, clock=time.time):
@@ -246,48 +342,36 @@ def run(u, kit, wait, log, writer=None, sleep=time.sleep, clock=time.time):
     u.resume()                       # a run that died while paused leaves the machine paused; reset keeps it
     saved = snapshot(u)
     log("before: drives %s, software IEC %s, drive A bus %s, KERNAL %s" % (
-        saved["drives"], saved["config"][SOFTIEC], saved["config"][BUSID], cfg_get(u, KERNALROM)))
-    log(", ".join("%s %r" % (i[1], cfg_get(u, i)) for i in LOGONLY))
+        saved["drives"], saved["config"][SOFTIEC], saved["config"][BUSID], saved["config"][KERNALROM]))
+    log(", ".join("%s %r" % (i[1], cfg_get(u, i)) for i in (SYSMODE, CPUSPEED)))
+    check_machine(u)                 # before the disk is written
     res, code, restored = None, 2, False
     try:
         if writer:
             writer(kit, log)
-        quiet_bus(u, log)
+            check_machine(u)         # the writer swaps the KERNAL
+        quiet_bus(u, log, sleep)
         sleep(3)
         u.run_prg(kit["prg"])
         t0 = clock()
-        log("kit started (%d fixed steps, soak %d). No contact for %d s; results at about %s" % (
-            NFIX, kit["soak"], wait, datetime.datetime.fromtimestamp(t0 + wait).strftime("%H:%M:%S")))
+        log("kit started (run id %d, %d fixed steps, soak %d). NO contact for %d s: leave the machine and this "
+            "command alone; results at about %s" % (kit["runid"], NFIX, kit["soak"], wait,
+                                                    datetime.datetime.fromtimestamp(t0 + wait).strftime("%H:%M:%S")))
         sleep(wait)
-        block = u.readmem(RES, RESN)             # the one read; the CPU halts here
-        screen = u.readmem(0x0400, 1000)
-        res = parse(block, kit["nblk"])
-        log("screen:\n" + screen_text(screen))
-        if res.get("error"):
-            log("NO RESULT: " + res["error"])
-        else:
-            log("video %s, install: %s%s" % (res["video"], res["install"], ""
-                if not res["install_kernal_error"] else " (KERNAL error %d)" % res["install_kernal_error"]))
-            for s in res["steps"]:
-                log(step_line(s, t0))
-            if not res["complete"]:
-                log("INCOMPLETE after %d s: hung, or the wait was too short. This read halted the CPU, so what the "
-                    "C64 does from now on is no evidence." % wait)
-                code = 2
-            else:
-                code = 0 if res["passed"] else 1
-                log("PASS" if res["passed"] else "FAIL: %d failed steps" % res["failed_steps"])
+        block, screen = read_results(u, log, sleep)        # the one read; the CPU halts here
+        code, res = report(block, screen, t0, log, kit["soak"], kit["runid"])
     finally:
-        restored = restore(u, saved, log)
+        restored = restore(u, saved, log, sleep)
     return code if restored else 2, res
 
 
-def fake_block(soak, failed=()):
+def fake_block(soak, failed=(), runid=0):
     """A finished run's bytes for --dry-run (the layout is proven against the real program by the VICE test,
     experiments/gcr/test_hwkit.py, which parses the C64's own records)."""
     steps = FIXED + [(7, 1 - i % 2) for i in range(soak)]
     b = bytearray(RESN)
     b[:12] = b"HWK1" + bytes([0x0D, len(steps), len(failed), 1, 0, 0, soak, ord("F" if failed else "P")])
+    b[12:14] = runid.to_bytes(2, "little")
     for i, (k, sa) in enumerate(steps):
         c = bytearray(32)
         c[0:4] = bytes([k, sa, 2, 8 if i + 1 in failed else 0])
@@ -307,14 +391,14 @@ def fake_server(kit, failed=()):
 
     def on_readmem(a, n):
         if a == RES:
-            f.poke(RES, fake_block(kit["soak"], failed))
+            f.poke(RES, fake_block(kit["soak"], failed, kit["runid"]))
     f.on_readmem = on_readmem
     return f.start()
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("action", choices=("build", "run"))
+    ap.add_argument("action", choices=("build", "run", "read"))
     ap.add_argument("--soak", type=int, default=0, help="extra LOADs after the fixed steps (0-%d)" % MAXSOAK)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "loadkit"))
     ap.add_argument("--wait", type=int, help="seconds before the one read (default margin + per-step x steps)")
@@ -324,7 +408,9 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="against a fake Ultimate; no wait, no hardware")
     a = ap.parse_args(argv)
     wait = a.wait if a.wait is not None else a.margin + a.per_step * (NFIX + a.soak + 1)
-    if a.action == "run" and not a.dry_run:
+    if a.action == "read" and a.dry_run:
+        ap.error("read has no dry run")
+    if a.action != "build" and not a.dry_run:
         if not os.environ.get("BREADBIN_ULTIMATE"):
             print(json.dumps({"error": "set BREADBIN_ULTIMATE (or .breadbin-local.env), or use --dry-run"}))
             return 2
@@ -332,13 +418,14 @@ def main(argv=None):
             lock = os.path.join(ROOT, "tools", "with-lock")
             os.execv(lock, [lock, "-r", "ultimate", "--", sys.executable, os.path.abspath(__file__)]
                      + (argv if argv is not None else sys.argv[1:]))
-    kit = build(a.soak, a.out)
+    kit = build(a.soak, a.out) if a.action != "read" else None
+    os.makedirs(a.out, exist_ok=True)
     if a.action == "build":
         print(json.dumps({"d64": os.path.relpath(kit["paths"]["d64"], ROOT), "sha256": kit["sha256"],
                           "prg": os.path.relpath(kit["paths"]["prg"], ROOT), "soak": a.soak,
                           "file_blocks": kit["nblk"]}))
         return 0
-    path = os.path.join(a.out, "%s-%s.log" % ("dry" if a.dry_run else "run",
+    path = os.path.join(a.out, "%s-%s.log" % ("dry" if a.dry_run else a.action,
                                               datetime.datetime.now().strftime("%Y%m%d-%H%M%S")))
     with open(path, "w") as lf:
         def log(msg):
@@ -351,7 +438,8 @@ def main(argv=None):
             raise SystemExit(2)
         for s in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, stop)
-        log("kit.d64 sha256 %s" % kit["sha256"])
+        if kit:
+            log("kit.d64 sha256 %s" % kit["sha256"])
         fake = None
         try:
             if a.dry_run:
@@ -360,10 +448,16 @@ def main(argv=None):
                 writer = (lambda k, lg: lg("dry run: would write %s with write-physical.sh" % k["paths"]["d64"])) \
                     if a.write_disk else None
                 code, res = run(u, kit, wait, log, writer, sleep=lambda s: None)
+            elif a.action == "read":
+                u = ultimate.Ultimate.from_env()
+                code, res = report(*read_results(u, log, time.sleep), None, log)
             else:
                 u = ultimate.Ultimate.from_env()
                 code, res = run(u, kit, wait, log, write_disk if a.write_disk else None)
-        except (ultimate.UltimateError, subprocess.CalledProcessError, OSError) as e:
+        except Refused as e:
+            log("REFUSED: %s" % e)
+            code, res = 2, None
+        except (ultimate.UltimateError, OSError) as e:
             log("HARNESS FAILED: %s" % e)
             code, res = 2, None
         finally:

@@ -10,7 +10,7 @@
 ; wrong result, wrong bytes or a damaged fill ends the run after one CONTROL step (the ROM's LOAD of X: is it
 ; the disk or the loader). A fallback with right bytes fails its step and the run goes on.
 .setcpu "6502"
-.include "hwcfg.inc"            ; SOAK FLEN NBLK SEED HEND HSUM1 HSUM2 RST NACC NCMD NREJ NRES ORIG
+.include "hwcfg.inc"            ; RUNID SOAK FLEN NBLK SEED HEND HSUM1 HSUM2 RST NACC NCMD NREJ NRES ORIG
 
 SETMSG = $ff90
 SETLFS = $ffba
@@ -43,6 +43,7 @@ H_INST  = 8                     ; 0 ok, 1 the ROM's LOAD of H, 2 H's bytes, 3 IL
 H_INSTA = 9                     ; the KERNAL's error code for 1
 H_SOAK  = 10
 H_PASS  = 11                    ; 'P' or 'F'
+H_RUNID = 12                    ; (2) this build of the program: an older run's results are not taken for it
 
 ; steps
 K_COLD   = 1
@@ -245,6 +246,10 @@ s1m:    lda magic,x
         sta RES + H_VIDEO
         lda #SOAK
         sta RES + H_SOAK
+        lda #<RUNID
+        sta RES + H_RUNID
+        lda #>RUNID
+        sta RES + H_RUNID + 1
         rts
 s1pr:   stx s1p + 1
         sty s1p + 2
