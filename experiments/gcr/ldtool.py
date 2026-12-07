@@ -139,7 +139,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -148,9 +148,10 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     boot.s waits for more, no session (the test of reason 3). LD's directory entry goes first (autostart).
     hook: the resident ILOAD hook instead (ld.s with HOOK: hookins.s, hookres.s; fast2.md, "Resident LOAD
     (loader lane F)"), at $E000 under the KERNAL; test: with the VICE tests' driver (hookdrv.s). The hook finds
-    any name at run time: pattern only seeds pat. gbad: quit5's guard refuses (drive_side).
+    any name at run time: pattern only seeds pat. gbad: quit5's guard refuses (drive_side). badid (hook):
+    18/0's ID never the headers' (ld.s BADID: reason 10). ident: the disk's ID.
     Returns {prg, d64, labels, chain, rbase, ...}."""
-    base_defs = (("HOOK",) + (("TEST",) if test else ())) if hook else ()
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -158,7 +159,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     end = load + len(prg) - 2
     pattern = name if pattern is None else pattern
     assert 1 <= len(pattern) <= 16
-    disk = d64lay.Disk(name=b"LDLAB", ident=ID)
+    disk = d64lay.Disk(name=b"LDLAB", ident=ident)
     for t in reserve:
         disk.used[t] = set(range(gcr.sectors(t)))
     for nm, data in before:

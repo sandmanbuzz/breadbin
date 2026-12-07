@@ -3,9 +3,9 @@
 ; takes the job of the ROM's ILOAD from its start ($93, $90, SEARCHING FOR) and either answers as the ROM
 ; would (C clear, X/Y and $AE/$AF the end, $90 $40, $B9 $60; or C set with A 0 BREAK or 5 DEVICE NOT PRESENT)
 ; or returns V set, its state put back, $B9 as it was: the stub runs the original ILOAD (the reasons below).
-; Per LOAD: I0 (the DOS reads the disk's ID and BAM: a changed disk, the DOS reset by the last QUIT), the
-; error channel must say 00; M-R the ID; boot.s by M-W, M-E; srv5 streamed; the core (ld.s: the directory, the
-; chain); QUIT; the DOS back (dwait). Kept between LOADs: nothing on the drive.
+; Per LOAD: M-R $22 (I0 first only when the DOS does not know the head's track); boot.s by M-W, M-E; srv5
+; streamed; the core (ld.s: the disk's ID from 18/0, the directory, the chain); QUIT (quit5); the DOS back
+; (dwait). Kept between LOADs: the head's track ($22), nothing else on the drive.
 LISTEN = $ffb1
 SECOND = $ff93
 CIOUT  = $ffa8
@@ -276,11 +276,26 @@ ubs:    .byte $07, $0f, $07, $0f
 umc:    .byte $40, $80, $04, $08
 umd:    .byte $10, $20, $01, $02
 
-; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): I0, the error channel's first
-; two bytes "00"; M-R $12, 6 (the ID the DOS learnt and the last header's: they must agree); M-W boot.s (from
-; BUFP) into $0500 in 32-byte pieces; M-E. Carry set on a failure (the DOS still in its DOS).
+; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): M-R $22, 1 (the DOS's track
+; for drive 0: srv5 starts from it, fast2.md lane G; quit5 parks and sets it). 0 (the DOS reset and never
+; read since: by the stock reset, a guard that refused, another loader's): I0 first, the error channel's
+; first two bytes "00", so that the DOS finds the track from a header. No ID here: ld.s takes it from 18/0.
+; Then M-W boot.s (from BUFP) into $0500 in 32-byte pieces; M-E. Carry set on a failure (the DOS in its DOS).
 kboot:  lda #0
         sta kst
+        ldx #cmr - ctab
+        ldy #6
+        jsr kcmd
+        bcs kf0
+        jsr ktalk
+        jsr acp
+        sta hid
+        jsr unt
+        lda $90
+        and #$bf                ; EOI on the byte
+        bne kf0
+        lda hid
+        bne kb0                 ; the DOS knows the track: no I0
         ldx #ci0 - ctab
         ldy #2
         jsr kcmd
@@ -305,34 +320,8 @@ kf0:    lda $90
 kb0:
 .ifdef BENCH
         ldx #20
-        jsr snap                ; ti: the I0 answered
+        jsr snap                ; ti: the M-R (and the I0) answered
 .endif
-        ldx #cmr - ctab
-        ldy #6
-        jsr kcmd
-        bcs kf0
-        jsr ktalk
-        lda #0
-        sta bo
-kb1:    jsr acp
-        ldy bo
-        sta hid,y
-        inc bo
-        lda bo
-        cmp #6
-        bne kb1
-        jsr unt
-        lda $90
-        and #$bf                ; EOI on the last byte
-        bne kbf
-        lda hid
-        cmp hid + 4
-        bne kbf
-        lda hid + 1
-        cmp hid + 5
-        bne kbf
-        eor hid + 4
-        sta idx
         lda #0
         sta bo
 kb2:    lda bo                  ; M-W bo, $05, n: then n bytes of boot.s
@@ -412,7 +401,7 @@ unl:    kcall UNLSN
         rts
 ctab:
 ci0:    .byte "I0"
-cmr:    .byte "M-R", $12, $00, 6
+cmr:    .byte "M-R", $22, $00, 1
 cmw:    .byte "M-W", $00, $05, $00
 cme:    .byte "M-E", $00, $05
 bo:     .byte 0, 0

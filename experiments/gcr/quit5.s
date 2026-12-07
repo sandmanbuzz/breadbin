@@ -1,6 +1,9 @@
 ; quit5: srv5's QUIT without the DOS's power-on self-test (fast2.md, "Fixed cost (lane G)"). The host LOADs
-; it to KR_PAGE (ld0 has the frame's fields by then) and jumps here. The head goes to PARK (srv5's op 0 did
-; the same), then the guard: the 146 ROM bytes the reset would run before $EB22 ($EAA0-$EB21, $FF10-$FF1F)
+; it to KR_PAGE (ld0 has the frame's fields by then) and jumps here. The head goes to PARK (zone 1, whose
+; density the DOS's init sets), or one track on when the stepper's phase there is 2: the init forces phase 0
+; ($F259), which holds the head where it is only on a phase-0 track; pk ($22 past the zero-page clear: the
+; DOS and the next LOAD's srv5 know the track without reading a header) is that track, or 0 (the DOS learns
+; it) on an odd phase, a count off between tracks. Then the guard: the 146 ROM bytes the reset would run before $EB22 ($EAA0-$EB21, $FF10-$FF1F)
 ; must carry the stock 1541 ROMs' sums (325302-01+901229-05, 251968-03 and JiffyDOS 1541-II: the same
 ; bytes there), and $EB22 one of the two stock entries (A2 45 9A; 4C 49 FF with $FF49's SEI, LDX #$45, TXS,
 ; JMP $EB25); else the stock reset, jmp ($fffc). Past the guard, the reset's own state at $EAEA (SEI, CLD,
@@ -9,10 +12,11 @@
 ; the three ROMs, test_gcr_write.Quit5). The zero-page and ROM checksum tests are what is skipped:
 ; about 0.9 s. Defines: SEEK (srv5's), PARK (the track), GBAD (lab: a wrong sum, the guard must refuse).
 PB   = $1800
+VIA2 = $1c00
 s1   = $00
 s2   = $01
 .ifndef PARK
-PARK = 9
+PARK = 16
 .endif
 K1   = $34                      ; the sums (fa's order: $EB21 down to $EAA0, $FF1F down to $FF10)
 .ifdef GBAD
@@ -24,6 +28,17 @@ K2   = $af
         .org $0700
 start:  ldy #PARK
         jsr SEEK
+        ldx #PARK
+        lda VIA2
+        and #$03
+        beq qp
+        ldx #0
+        cmp #$02
+        bne qp
+        ldy #PARK + 1
+        jsr SEEK                ; two half-steps: phase 0
+        ldx #PARK + 1
+qp:     stx pk
         lda #0
         sta s1
         sta s2
@@ -71,6 +86,8 @@ go:     sei
 qz:     sta $00,x
         inx
         bne qz
+        lda pk
+        sta $22                 ; the DOS's track for drive 0 (its init leaves it)
         dex
         stx $1803               ; $FF10's: VIA 1's port A out, DATA held, port B's directions
         lda #$02
@@ -89,5 +106,6 @@ fa:     clc
         sta s2
         rts
 qf:     jmp ($fffc)
+pk:     .byte 0
 tb:     .byte $78, $a2, $45, $9a, $4c, $25, $eb ; $FF49-$FF4F (1541-II); $EB22-$EB24 stock: tb + 1..3
 end:
