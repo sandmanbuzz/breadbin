@@ -651,12 +651,22 @@ rmain:  lda #0
         sta jj
         sta tries
         sta pstf
+.ifdef HOOK
+        sta idk
+.endif
         lda #$80
         sta mode
         lda #18
         ldx #1
         jsr newtrk
 rd1:    jsr wcs                 ; the directory: 18/1 alone first, then every sector not yet read
+.ifdef HOOK
+        lda idk                 ; and 18/0 (the BAM: the disk's ID, hdir) until it is in
+        bne rd1a
+        stx smap                ; (X 0)
+        inc wcnt
+rd1a:
+.endif
         ldx #1
 rd2:    lda us,x
         bne rd3
@@ -669,6 +679,10 @@ rd3:    inx
         cpx #19
         bne rd2
 rd4:    jsr cmd
+.ifdef HOOK
+        jsr idck
+        bcs rid
+.endif
         jsr dwk
         bcs rdf
         bne rf0
@@ -677,6 +691,12 @@ rd4:    jsr cmd
         cmp #MAXT
         bcc rd1
 rdf:    lda #6                  ; not found, not a closed PRG, a broken directory
+.ifdef HOOK
+        ldx idk
+        bne rd9
+rid:    lda #10                 ; the disk's ID: 18/0 never read, or not the headers' (hdir, idck)
+rd9:
+.endif
         jmp fback
 rf0:    ldx #16
         jsr snap                ; td: the directory read
@@ -724,6 +744,86 @@ r7:     lda #7                  ; the load address or the size: not for the fast
         jmp fback
 r8:     lda #8                  ; the chain is broken (a loop, a link off the disk), or nothing to ask
         jmp fback
+
+.ifdef HOOK
+; hdir: a directory record (HOOK: no I0, no M-R; fast2.md lane G). The disk's ID comes in the same command
+; as the first directory block: 18/0, decoded and its XOR checked, must link to 18/1 and carry in $A2, $A3
+; the ID its own header gives (hk ^ 0 ^ 18): then idx, idk 1; a different one: idk $80 (idck falls back).
+; Any other sector: its header's checksum kept (dhk), checked by idck once idx is known; then dacc.
+hdir:   lda s
+        bne hd5
+        lda idk
+        bne hdr
+        lda smap
+        cmp #$ff
+        beq hdr
+        ldy #0
+        sty xs
+hd1:    ldx BUFP,y
+        lda U2,x
+        sta BUFP,y
+        eor xs
+        sta xs
+        iny
+        bne hd1
+        cmp ckw
+        bne hdr
+        lda BUFP
+        cmp #18
+        bne hd8
+        lda BUFP + 1
+        cmp #1
+        bne hd8
+        lda hkw
+        eor trk
+.ifdef BADID
+        eor #1                  ; lab: a BAM whose ID is not the headers'
+.endif
+        sta xs
+        lda BUFP + $a2
+        eor BUFP + $a3
+        cmp xs
+        bne hd8
+        sta idx
+        inc idk
+        jmp aex
+hd8:    lda #$80
+        sta idk
+hdr:    jmp arj
+hd5:    cmp #19
+        bcs hdr
+        tax
+        lda hkw
+        sta dhk,x
+        jmp dacc
+
+; idck: after each directory command. No ID yet: no block read counts (us cleared, read again with 18/0).
+; Else every block read must have had the header s ^ 18 ^ idx. Carry set: fall back (idk $80, or a header
+; that is not the disk's).
+idck:   lda idk
+        bmi qicf
+        bne qic1
+        ldx #18
+qic0:    sta us,x
+        dex
+        bne qic0
+        clc
+        rts
+qic1:    ldx #18
+qic2:    lda us,x
+        beq qic3
+        txa
+        eor trk
+        eor idx
+        cmp dhk,x
+        bne qicf
+qic3:    dex
+        bne qic2
+        clc
+        rts
+qicf:    sec
+        rts
+.endif
 
 .ifndef HOOK
 rok:    ldx #4
@@ -890,6 +990,12 @@ ac0a:   and #$3f
         bmi arj
         jmp facc
 ac1:    sta s
+.ifdef HOOK
+        bit mode
+        bpl ac2
+        jmp hdir                ; the directory: its headers checked after the command (idck)
+ac2:
+.endif
         eor trk
         eor idx
         cmp hkw
@@ -1199,6 +1305,9 @@ fb6:    lda xs
         inc nres
 fb7:    jmp aex
 
+; quit: the HOOK's QUIT is a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without
+; its self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane
+; G). LD's is srv5's op 0 (qframe), the stock reset: quit5's 146 bytes would cost LD a page of file room.
 quit:   ldx #CMDN - 1
 qu1:    lda qframe,x
         sta cmdb,x
@@ -1206,7 +1315,17 @@ qu1:    lda qframe,x
         bpl qu1
         lda #0
         sta nblk
+.ifdef HOOK
+        lda #<qstub
+        sta ldp
+        lda #>qstub
+        sta ldp + 1
+        lda #<(qend - qstub)
+        sta nld
+        jmp pld
+.else
         jmp prd
+.endif
 
 .ifndef HOOK
 ; rest: the KERNAL's state back: CIA 1 timer A (the jiffy IRQ: h4 ran it from $FFFF and stopped it), the
@@ -1481,6 +1600,10 @@ sdd00:  .byte 0
 sdd02:  .byte 0
 hid:    .res 6
 idx:    .byte 0
+.ifdef HOOK
+idk:    .byte 0                 ; 0 the ID not known yet, 1 known (idx), $80 18/0's not the headers'
+dhk:    .res 19                 ; the directory's header checksums (hdir, idck)
+.endif
 trk:    .byte 0
 wcnt:   .byte 0
 tries:  .byte 0
@@ -1532,7 +1655,7 @@ us:     .res 21
 tu:     .res 21
 l0:     .res 21
 l1:     .res 21
-        .include "ldres.inc"    ; ldtool.py: perm, qframe, pat (the name, 16 bytes, $A0 padded)
+        .include "ldres.inc"    ; ldtool.py: perm, qframe and qstub (QUIT: quit5.s), pat (the name, $A0 padded)
 .ifdef HOOK
         .include "hookres.s"
 .else

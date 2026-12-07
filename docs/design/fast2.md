@@ -1249,3 +1249,68 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
 - Smoke: lab files only, the kernel and its image are unchanged. `make test-host` passed on a83d595. The Ld classes passed on 33d04c6 (lane C's merge), not again on a83d595; the changes since touch `ld.s` only under `HOOK`.
 
 **DTB 1.1 on the merged tree (1f73c38).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 10.1 s, 4,451 B/s, 11.13x (lane F alone: 3,842, 9.61x). NTSC: LOAD 10.8 s, 4,163 B/s, 10.4x (alone: 4,201, 10.5x). Load and save verified byte for byte; SAVE is the stock ROM (about 1x). Not hardware.
+
+## Fixed cost (lane G, 2026-12-07)
+
+Lane F's LOAD spent about 5 s of 12.6 outside the file: the `I0`, the slow stream, and a QUIT that reset the drive through its self-test. Lane G cuts three of these. All code is lab code in `experiments/gcr/`, and all of it is behind the hook (`ld.s` with `HOOK`); the standalone loader keeps lane C's path and its resident size (4,568 bytes at `$B800`).
+
+**1. QUIT without the self-test** (`quit5.s`, 233 bytes with item 3's park and its own check).
+- The host LOADs the stub to `KR_PAGE` (`$0700`) with srv5's LOAD op and jumps there.
+- *Its own check first* (added after the review): fa's two sums over the stub, against the two bytes `ldtool.qsum` appends. srv5's LOAD op checks only the 26-byte frame, so a byte bent on the way would otherwise run, guard included. A mismatch is the stock reset.
+- *The guard:* the 146 ROM bytes the reset would run before `$EB22` (`$EAA0`-`$EB21` and `$FF10`-`$FF1F`) must give the stock sums. The stock 1541, the 1541-II and JiffyDOS's 1541-II ROMs carry the same bytes there. `$EB22` must also hold one of the two stock entries: `A2 45 9A`, or `4C 49 FF` with `$FF49`'s seven bytes. Otherwise the stub does the stock reset, `jmp ($fffc)`.
+- *Past the guard:* the stub sets up the reset's own state at `$EAEA` and runs the ROM's RAM test and init from there. Only the zero-page test and the ROM checksum are skipped, about 0.9 s.
+- *Tested:* py65 on all three ROMs shows `$0000`-`$07FF`, VIA 1's ports and the CPU registers at `$EB25` equal to the full reset's, except `$22` (item 3). It also shows that GBAD, single-bit ROM changes (nine addresses, plus `$FF4C` on the 1541-II) and six bent stub bytes past the check (two of them the check bytes) are refused (`Quit5`).
+- The guard is a checksum, not a byte compare: a different ROM with the same two sums and a stock `$EB22` would pass.
+- The standalone loader keeps the op 0 QUIT. The stub's resident bytes moved LD bench's `RBASE` down a page, so the 177-block file stopped fitting.
+
+**2. srv5 by the fast link** (`fs5.s`, `hfst` in `hookres.s`).
+- boot.s's one-bit stream (about 1,000 cycles a byte) now carries only srv5's page 6 (`ld0`, `rcv`) and `fs5.s`.
+- fs5 builds `hi`/`ex` as srv5's init does. It then takes the rest of srv5 and kr's tables as chunks by `rcv`, the W2 up-link at about 117 cycles a byte, each after a preamble shaped like `scmd`'s. Page 5 (fs5 itself) comes last and jumps to srv5's start.
+- There is no check in the fast stage. As with boot.s's stream, a wrong byte is the host's to find: it accepts only checked blocks.
+
+**3. No `I0`, no ID `M-R`.**
+- *The disk's ID comes from the disk, on every LOAD.* The first directory command reads 18/0 with 18/1 (`hdir`, `idck` in `ld.s`). 18/0 must decode with a good XOR, link to 18/1, and carry in `$A2`/`$A3` the ID its own header gives (`hk ^ 0 ^ 18`). Then every directory block's header checksum must agree with that ID once the command is done. Any disagreement, or no 18/0 after `MAXT` commands, falls back with rst 10.
+- *A swapped disk* is read with its own ID: nothing is cached. A disk whose BAM ID was edited away from its headers' ID falls back.
+- *The track across QUIT:* quit5 leaves the head on srv5's own track, at most 17 (zone 1, the density the DOS's init sets). If the stepper phase there is 2, it moves one track more, because the init forces phase 0 (`$F259`) and only a phase-0 track holds the head still. It then writes that track to `$22` after its zero-page clear; an odd phase gives `$22` 0.
+- *Deviation from the brief:* the hook still sends `M-R $22,1` (one byte, about 30 ms). It runs the `I0` only when `$22` is 0, because the DOS has lost the track: a stock reset, a refused guard, or another loader's reset. Without that, srv5 would recalibrate with a guessed stop phase (srv5's init), and a head one track off is what the XOR-only header check cannot always see.
+- *Tests:* `Hook.test_swap` (a second D64 with another ID and other bytes is attached between LOADs; both LOADs take the fast path and are byte-exact). `Hook.test_badid` (lab define `BADID`: rst 10, the ROM's LOAD byte-exact, twice). `test_guard` covers the `$22` 0 path (the refused guard, then the next LOAD with the `I0`).
+- *Tried and dropped:* turning the motor on in fs5 to overlap srv5's 330 ms spin-up. It measured nothing (−0.01 s). Why is not known: srv5's idle and `iex` paths stop the motor (`mof`), and whether one runs before the first READ was not traced. Parking on track 16 measured no gain either: the seek moves from QUIT into the next directory read.
+
+**Measured** (VICE, `Hook.test_dtb`/`HookNtsc.test_dtb`; two LOADs of the 177-block DTB file, the second after a QUIT):
+
+| tree | PAL first | PAL second | NTSC first | NTSC second |
+|---|---|---|---|---|
+| lane F merged (2753e50) | 12.613 s | 12.759 s | 12.422 s | 12.552 s |
+| item 1: QUIT 1.12 s → 0.25 s | 11.661 s | 11.958 s | 11.469 s | 11.744 s |
+| item 2: stream+session 2.12 s → 0.63 s | 9.980 s | 10.350 s | 9.962 s | 10.351 s |
+| item 3: `I0`+`M-W`+`M-E` 1.45/1.82 s → 0.27 s | 9.185 s | 9.375 s | 9.179 s | 9.167 s |
+
+The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
+- `M-R`, `M-W` and `M-E`: 0.27 s.
+- The stream and the session: 0.63 s.
+- The directory, including srv5's motor spin-up and the seek to 18: 0.47 to 0.67 s.
+- QUIT: 0.26 s.
+
+**DTB 1.1 (4102dc2).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 7.7 s, 5,838 B/s, 14.6x (lane F merged: 4,451, 11.13x). NTSC: 5,838 B/s, 14.6x (4,163, 10.4x). Load and save are verified; SAVE is stock. Again on d1ea07f (quit5 with its check): the same, 5,838 B/s, 14.6x, PAL and NTSC; `Hook.test_dtb` there 9.122/9.367 s PAL and 9.112/9.359 s NTSC (the check adds about 7 ms to QUIT).
+
+**Only hardware can answer:**
+- Whether the real drive's reset path from `$EAEA` settles as VICE's does. The DOS must answer `dwait` within its retries, and the error channel must say `73` and then `00`.
+- Whether the phase-0 park holds the head on real mechanics through the init's phase write. A head that moves makes `$22` wrong. The next LOAD's headers then fail and it falls back, but the DOS itself would be a track off until it re-reads.
+- srv5's 330 ms spin-up against a real motor now that no `I0` spins it first. A short spin-up gives rejected blocks, not wrong ones.
+- The fast stage's preambles with other devices on the bus. The silencers are untouched: drive 8 must be alone, as before.
+- JiffyDOS ROMs on the drive. The guard's sums match JiffyDOS 1541-II in py65, but the path has not run in VICE with them.
+
+**The review (hater, 2026-12-07) and its triage.** Ten objections:
+1. *The fast stage puts ATN on the bus before the session, unchecked.* Rebutted for the contract, residual brought to the owner.
+   - The session's own commands already assert ATN on lane F's tree (`hookres.s`: "base $07 asserts ATN"), so the hook has always needed drive 8 alone on the bus (`ld.s`: "every other device on the bus must be silenced or off").
+   - `Hook.test_drive9` breaks that contract with an idle 1541 as drive 9. This tree: reason 10, DEVICE NOT PRESENT in about 8 s, no wrong bytes. Lane F's tree, the same test ported: reason 6, DEVICE NOT PRESENT in 13.3 s. On both, drive 8 is left out of its DOS and a second LOAD hangs (900 s). Nothing new, and no worse.
+   - What stays: srv5 and kr's tables arrive unchecked, as they did by boot.s's stream. A check cannot live in fs5, which the last chunk overwrites; it belongs in srv5's init (srv5.s, the Srv5 suite). With the bus probe the module plan already has (`busscan`), it is product work.
+2. *quit5's payload is unchecked.* Fixed: quit5 checks its own sums first (item 1).
+3. *The device gate is weaker.* Rebutted in part: lane F's gate (`I0`, "00", `M-R $12`) was no drive-type check either (it asks only that the DOS answers and that two zero-page pairs agree). A type probe (busscan's signatures) belongs with the bus probe. Not run: VICE with device 8 a 1581 or a 1571.
+4. *A stale `$22` is untested.* Fixed: `Hook.test_stale` pokes drive 8's `$22` to the park ±1 and ±2 (fallback, reason 10, the ROM's LOAD byte-exact, the next LOAD fast) and 0 (the `I0` path, fast). quit5's park in VICE: `$22` 9, the file's last track. The contrived case (a BAM copy at 19/0 with the head a track out) is rebutted: hdir needs `$A2^$A3 == hk^18`; on 19/0, `hk` is `0^19^id`, so an exact copy fails by 1. Only a disk made so that its copy's ID differs by the track XOR would pass.
+5. *No write after a quit5 QUIT.* Rebutted in part: DTB's SAVE (stock, verified) runs after hook LOADs. Scratch and validate are not run.
+6. *Phase 2 and a track past 17 only on py65.* Brought to the owner: the DTB file ends on track 9 (phase 0); VICE's stepper does not show the real mechanics anyway. A hardware run logging `$22` against the next LOAD's first header is the answer.
+7. *JiffyDOS not run end to end.* Brought to the owner: `BREADBIN_CI_JIFFY` is not proven in the container; hardware.
+8. *Deviations from the brief* (the `M-R $22`, the `I0` when it is 0; a swapped disk loads fast with its own ID). Brought to the owner; both stated above.
+9. *No disk and open door untested.* Fixed: `Hook.test_nodisk` (detached between LOADs): reason 10, FILE NOT FOUND, about 8 s, no hang; the disk back, the next LOAD fast.
+10. *ldtool's page-5 assert.* Fixed: no fast chunk may touch `$0500`-`$05FF`.

@@ -3,9 +3,9 @@
 ; takes the job of the ROM's ILOAD from its start ($93, $90, SEARCHING FOR) and either answers as the ROM
 ; would (C clear, X/Y and $AE/$AF the end, $90 $40, $B9 $60; or C set with A 0 BREAK or 5 DEVICE NOT PRESENT)
 ; or returns V set, its state put back, $B9 as it was: the stub runs the original ILOAD (the reasons below).
-; Per LOAD: I0 (the DOS reads the disk's ID and BAM: a changed disk, the DOS reset by the last QUIT), the
-; error channel must say 00; M-R the ID; boot.s by M-W, M-E; srv5 streamed; the core (ld.s: the directory, the
-; chain); QUIT; the DOS back (dwait). Kept between LOADs: nothing on the drive.
+; Per LOAD: M-R $22 (I0 first only when the DOS does not know the head's track); boot.s by M-W, M-E; srv5
+; streamed; the core (ld.s: the disk's ID from 18/0, the directory, the chain); QUIT (quit5); the DOS back
+; (dwait). Kept between LOADs: the head's track ($22), nothing else on the drive.
 LISTEN = $ffb1
 SECOND = $ff93
 CIOUT  = $ffa8
@@ -138,8 +138,9 @@ hb1:    ldx #12
         sta cnt + 1
         jsr pstr
 .endif
-        inc sesf                ; srv5 may run from here on: every way out QUITs first
         jsr mkut                ; (UT1 was the stream's stage)
+        jsr hfst
+        inc sesf                ; srv5 may run from here on: every way out QUITs first
         lda #3
         sta tries
 hb3:    jsr pss
@@ -156,6 +157,60 @@ hb4:    ldx #0
         jmp rmain
 IMGA    = IMGN - (IMGN > 1024) * (IMGN - 1024)
 .assert IMGN <= 2048, error, "hook: the stream in two stages"
+
+; hfst: srv5's fast stage (fs5.s, the drive's: fast2.md, lane G): NFC chunks from IMGB + BOOTN + IMGN, each
+; its count (0: 256) and bytes, copied to BUFP (all RAM), then the preamble as scmd's and sn. The copy keeps
+; each preamble well behind fs5's setup for it; mkut before the first is longer than fs5's start.
+hfst:   lda #<(IMGB + BOOTN + IMGN)
+        sta zp
+        lda #>(IMGB + BOOTN + IMGN)
+        sta zp + 1
+        lda #NFC
+        sta bn
+hf1:    lda hb35
+        and #$fe
+        sta $01
+        ldy #0
+        lda (zp),y
+        sta sn_n
+        inc zp
+        bne hf2
+        inc zp + 1
+hf2:    lda (zp),y
+        sta BUFP,y
+        iny
+        cpy sn_n
+        bne hf2
+        tya                     ; the count (0: 256, the high byte's)
+        clc
+        adc zp
+        sta zp
+        bcc hf3
+        inc zp + 1
+hf3:    tya
+        bne hf4
+        inc zp + 1
+hf4:    lda hb35
+        sta $01
+        lda #ASR
+        sta DDRA                ; the preamble
+        ldy #30
+hf5:    dey
+        bne hf5
+        lda #REL
+        sta DDRA
+        ldy #18
+hf6:    dey
+        bne hf6
+        lda #<BUFP
+        sta ip
+        lda #>BUFP
+        sta ip + 1
+        jsr sn
+        dec bn
+        bne hf1
+        rts
+.assert FASTN > 0, error, "hook: no fast stage"
 
 ; hcp4: 4 pages from A/X (under I/O) to UT1; hcp1: one page from A/X to page Y. All RAM while copying; ip, zp
 hcp4:   ldy #>UT1
@@ -221,11 +276,26 @@ ubs:    .byte $07, $0f, $07, $0f
 umc:    .byte $40, $80, $04, $08
 umd:    .byte $10, $20, $01, $02
 
-; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): I0, the error channel's first
-; two bytes "00"; M-R $12, 6 (the ID the DOS learnt and the last header's: they must agree); M-W boot.s (from
-; BUFP) into $0500 in 32-byte pieces; M-E. Carry set on a failure (the DOS still in its DOS).
+; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): M-R $22, 1 (the DOS's track
+; for drive 0: srv5 starts from it, fast2.md lane G; quit5 parks and sets it). 0 (the DOS reset and never
+; read since: by the stock reset, a guard that refused, another loader's): I0 first, the error channel's
+; first two bytes "00", so that the DOS finds the track from a header. No ID here: ld.s takes it from 18/0.
+; Then M-W boot.s (from BUFP) into $0500 in 32-byte pieces; M-E. Carry set on a failure (the DOS in its DOS).
 kboot:  lda #0
         sta kst
+        ldx #cmr - ctab
+        ldy #6
+        jsr kcmd
+        bcs kf0
+        jsr ktalk
+        jsr acp
+        sta hid
+        jsr unt
+        lda $90
+        and #$bf                ; EOI on the byte
+        bne kf0
+        lda hid
+        bne kb0                 ; the DOS knows the track: no I0
         ldx #ci0 - ctab
         ldy #2
         jsr kcmd
@@ -250,34 +320,8 @@ kf0:    lda $90
 kb0:
 .ifdef BENCH
         ldx #20
-        jsr snap                ; ti: the I0 answered
+        jsr snap                ; ti: the M-R (and the I0) answered
 .endif
-        ldx #cmr - ctab
-        ldy #6
-        jsr kcmd
-        bcs kf0
-        jsr ktalk
-        lda #0
-        sta bo
-kb1:    jsr acp
-        ldy bo
-        sta hid,y
-        inc bo
-        lda bo
-        cmp #6
-        bne kb1
-        jsr unt
-        lda $90
-        and #$bf                ; EOI on the last byte
-        bne kbf
-        lda hid
-        cmp hid + 4
-        bne kbf
-        lda hid + 1
-        cmp hid + 5
-        bne kbf
-        eor hid + 4
-        sta idx
         lda #0
         sta bo
 kb2:    lda bo                  ; M-W bo, $05, n: then n bytes of boot.s
@@ -357,7 +401,7 @@ unl:    kcall UNLSN
         rts
 ctab:
 ci0:    .byte "I0"
-cmr:    .byte "M-R", $12, $00, 6
+cmr:    .byte "M-R", $22, $00, 1
 cmw:    .byte "M-W", $00, $05, $00
 cme:    .byte "M-E", $00, $05
 bo:     .byte 0, 0

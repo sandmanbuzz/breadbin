@@ -1357,6 +1357,7 @@ class Srv5(Srv4):
                    (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
         print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
               len(tabs)), file=sys.stderr)
+        c["chunks"] = tchunks + chunks          # in the stream's order (ldtool's fast stage splits them)
         c["imga"] = self.records(tchunks + chunks, sl["dr"])
         c["imgb"] = self.records([], sl["start"])
         return c
@@ -2415,6 +2416,115 @@ def dtb_file(seed=918):
     return bytes([0x00, 0x20]) + bytes(rnd.randrange(256) for _ in range(0xCF9C - 0x2000))
 
 
+def drive_roms():
+    """{name: bytes} of the 1541 ROMs at hand: VICE's (the container's), tools/ci's ROM and JiffyDOS dirs."""
+    out = {}
+    home = os.path.expanduser("~/.cache/breadbin-ci")
+    for d in ("/usr/share/vice/DRIVES", os.path.join(home, "roms", "DRIVES"), "/jiffy", os.path.join(home, "jiffy")):
+        for n in ("dos1541-325302-01+901229-05.bin", "dos1541ii-251968-03.bin", "JiffyDOS_1541-II.bin"):
+            p = os.path.join(d, n)
+            if n not in out and os.path.isfile(p):
+                with open(p, "rb") as f:
+                    out[n] = f.read()
+    return out
+
+
+class Quit5(unittest.TestCase):
+    """quit5.s (ld.s's QUIT) on py65 against each 1541 ROM at hand: from RAM full of noise, the stub (its
+    seek an RTS) reaches $EB25 (past $EB22's LDX #$45, TXS) with $0000-$07FF, VIA 1's ports and A/X/Y/SP/P as the
+    ROM's own reset from $EAA0 leaves them but $22 (the parked track: srv5's cur, at most 17, a track on by VIA 2's phase, or 0); GBAD, or one byte of the self-test changed, or $EB22 not a stock
+    entry, or one byte of the stub bent (its own sums): the stub takes jmp ($fffc) and never runs $EAEA."""
+
+    def run_to(self, mem, pc, stops, limit=4000000):
+        from py65.devices.mpu6502 import MPU
+        m = MPU()
+        m.memory[:] = mem
+        m.pc = pc
+        n = 0
+        while m.pc not in stops and n < limit:
+            m.step()
+            n += 1
+        self.assertIn(m.pc, stops, "py65: no stop within %d instructions" % limit)
+        return m, n, m.processorCycles
+
+    def stub(self, gbad=False):
+        from test_gcr_drive import build_org
+        with tempfile.TemporaryDirectory() as tmp:
+            q, qa, ql = build_org(os.path.join(LAB, "quit5.s"), tmp, ("SEEK=$0300", "CUR=$02") + (("GBAD",) if gbad else ()))
+        sys.path.insert(0, LAB)
+        import ldtool
+        return ldtool.qsum(q), qa
+
+    def image(self, rom, q, qa, seed):
+        rnd = random.Random(seed)
+        mem = [rnd.randrange(256) for _ in range(0x10000)]
+        mem[0x10000 - len(rom):] = list(rom)
+        mem[0x0300] = 0x60                      # SEEK: an RTS
+        mem[qa:qa + len(q)] = list(q)
+        return mem
+
+    def state(self, m):
+        return (bytes(m.memory[0:0x0800]), bytes(m.memory[0x1800:0x1804]), m.a, m.x, m.y, m.sp, m.p)
+
+    def test_quit5(self):
+        roms = drive_roms()
+        if not roms:
+            self.skipTest("no 1541 ROM (tools/setup-vice-roms.sh)")
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        q, qa = self.stub()
+        print("quit5: %d bytes; ROMs %s" % (len(q), sorted(roms)), file=sys.stderr)
+        for name, rom in sorted(roms.items()):
+            for seed in (1, 2):
+                for cur, ph, park in ((9, 0, 9), (9, 2, 10), (9, 1, 0), (17, 0, 17), (17, 2, 16), (30, 0, 17),
+                                      (30, 2, 16), (16, 3, 0)):    # srv5's cur, VIA 2's phase: $22 after
+                    mem = self.image(rom, q, qa, seed)
+                    mem[0x1C00] = mem[0x1C00] & 0xFC | ph
+                    mem[0x02] = cur
+                    ref, _, cref = self.run_to(mem, 0xEAA0, (0xEB25,))
+                    got, _, cgot = self.run_to(mem, qa, (0xEB25, 0xEAA0))
+                    self.assertEqual(got.pc, 0xEB25, "%s: the guard refused a stock ROM" % name)
+                    want = list(self.state(ref))
+                    self.assertEqual(want[0][0x22], 0, "%s: the reset's $22" % name)
+                    want[0] = want[0][:0x22] + bytes([park]) + want[0][0x23:]
+                    self.assertEqual(self.state(got), tuple(want), "%s cur %d phase %d: the state at $EB25" % (name, cur, ph))
+                print("quit5 %s seed %d: the reset %d cycles, the stub %d" % (name, seed, cref, cgot), file=sys.stderr)
+            refuse = [("GBAD", self.stub(True)[0], rom)]
+            for i in (35, 36, len(q) // 2, len(q) - 3, len(q) - 2, len(q) - 1):    # a byte bent past the check
+                qq = bytearray(q)
+                qq[i] ^= 0x10
+                refuse.append(("quit5 byte %d" % i, bytes(qq), rom))
+            for a in (0xEAA0, 0xEAB4, 0xEAE9, 0xEAEA, 0xEB21, 0xFF10, 0xFF1F, 0xEB23, 0xEB24):
+                r = bytearray(rom)
+                r[a - (0x10000 - len(rom))] ^= 0x01
+                refuse.append(("$%04x" % a, q, bytes(r)))
+            r = bytearray(rom)
+            o = 0x10000 - len(rom)
+            if r[0xEB22 - o] == 0x4C:
+                r[0xFF4C - o] ^= 0x01               # the 1541-II's TXS at $FF4C
+                refuse.append(("$ff4c", q, bytes(r)))
+            for what, qq, rr in refuse:
+                mem = self.image(rr, qq, qa, 3)
+                got, _, _ = self.run_to(mem, qa, (0xEAA0, 0xEAEA))
+                self.assertEqual(got.pc, 0xEAA0, "%s %s: the guard let a changed ROM through" % (name, what))
+
+    def test_frame(self):
+        """ld.s's QUIT frame: a LOAD (op 2) of quit5 to KR_PAGE that jumps there, with its check byte."""
+        sys.path.insert(0, LAB)
+        import ldtool
+        _, _, frame, q, _ = ldtool.drive_side()
+        s5 = Srv5("test_boot_and_read")
+        self.assertEqual(len(frame), 26)
+        self.assertEqual(frame[0] & 1, 0)
+        self.assertNotEqual(frame[0], 0)
+        self.assertEqual((-frame[20] & 255 or 256), len(q))
+        self.assertEqual(frame[21] | frame[22] << 8, (s5.KR_PAGE - frame[20]) & 0xFFFF)
+        self.assertEqual(frame[23] | frame[24] << 8, s5.KR_PAGE)
+        x = Srv4.SEED
+        for v in frame:
+            x ^= v
+        self.assertEqual(x, 0)
+
+
 class Hook(unittest.TestCase):
     """The resident ILOAD hook (ld.s with HOOK; fast2.md, "Resident LOAD (loader lane F)"). VICE autostarts H
     (ldtool --test: the installer, then hookdrv.s waiting for a step) from a D64 that holds H and X, a
@@ -2445,17 +2555,22 @@ class Hook(unittest.TestCase):
             v._cmd("> %04x %s" % (a + i, " ".join("%02x" % b for b in data[i:i + 32])))
         v._cmd("x")
 
-    def start(self, tag):
-        prg = dtb_file()
-        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H")
+    def image(self, tag, prg, **kw):
+        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H", **kw)
         img = os.path.join(ROOT, "build", "hook_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
             f.write(r["d64"])
+        r["img"] = img
+        return r, img
+
+    def start(self, tag, gbad=False, badid=False, extra=()):
+        prg = dtb_file()
+        r, img = self.image(tag, prg, gbad=gbad, badid=badid)
         print("hook: H %d bytes (%d blocks), resident $%04x+%d, X %d blocks on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
-        v = Vice(img, warp=True, extra=self.EXTRA)
+        v = Vice(img, warp=True, extra=self.EXTRA + tuple(extra))
         try:
             v._cmd("r", timeout=5)
         except TimeoutError:
@@ -2538,6 +2653,8 @@ class Hook(unittest.TestCase):
                 self.assertEqual(rec["nacc"], r["nblk"])
                 self.assertEqual(rec["b9"], 0x60)
                 self.check_dtb(v, prg, rec, what)
+                tq = (rec["t"][4] - rec["t"][3]) / self.hz()
+                self.assertLess(tq, 0.5, what + ": QUIT %.3f s: quit5's guard refused the stock ROM" % tq)
             fast = rec["cycles"]
             hook = self.peek(v, 0x0330, 2)
             self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
@@ -2546,6 +2663,150 @@ class Hook(unittest.TestCase):
             self.poke(v, 0x0330, hook)
             self.check_dtb(v, prg, rec, "ROM")
             print("hook: %.1fx the ROM's LOAD" % (rec["cycles"] / fast), file=sys.stderr)
+        finally:
+            v.close()
+
+    def test_guard(self):
+        """quit5's guard refusing (GBAD: a wrong sum): QUIT is the stock reset (its self-test, about 1 s more),
+        and the next LOAD still takes the fast path, byte-exact."""
+        v, r, prg = self.start("guard" + ("15" if self.RG15 else ""), gbad=True)
+        L = r["labels"]
+        try:
+            for what in ("guard first", "guard second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+                tq = (rec["t"][4] - rec["t"][3]) / self.hz()
+                self.assertGreater(tq, 1.0, what + ": QUIT %.3f s: the self-test ran" % tq)
+        finally:
+            v.close()
+
+    def test_swap(self):
+        """A disk swapped between two LOADs (no I0: the ID is 18/0's, read with the directory): the second LOAD
+        takes the fast path and brings the new disk's file (another ID, other bytes), byte-exact; then the
+        first disk again."""
+        v, r, prg = self.start("swap" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        prgb = prg[:2] + bytes(b ^ 0x5A for b in prg[2:])
+        rb, imgb = self.image("swapb" + ("15" if self.RG15 else ""), prgb, ident=b"QZ")
+        self.assertEqual(rb["chain"], r["chain"])
+        try:
+            for what, img, p in (("swap first", None, prg), ("swap B", imgb, prgb), ("swap A", r["img"], prg)):
+                if img:
+                    v._cmd('attach "%s" 8' % img)
+                    v._cmd("x")
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+                self.assertEqual(rec["nacc"], r["nblk"])
+                self.check_dtb(v, p, rec, what)
+        finally:
+            v.close()
+
+    def test_badid(self):
+        """BADID: 18/0's ID never the headers' (as a disk whose BAM ID was edited): reason 10, QUIT, the ROM's
+        LOAD, byte-exact; twice."""
+        v, r, prg = self.start("badid" + ("15" if self.RG15 else ""), badid=True)
+        L = r["labels"]
+        try:
+            for what in ("badid first", "badid second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                self.assertEqual(rec["rst"], 10, what + ": the fallback for the ID (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+        finally:
+            v.close()
+
+    def dmem(self, v, a):
+        """One byte of drive 8's RAM."""
+        out = v._cmd("m 8:%04x 8:%04x" % (a, a))
+        v._cmd("x")
+        m = re.search(r"8:%04x\s+([0-9a-f]{2})" % a, out)
+        self.assertTrue(m, "drive memory: %r" % out[-200:])
+        return int(m.group(1), 16)
+
+    def test_stale(self):
+        """$22 wrong between LOADs (poked into drive 8: the parked track +1, -1, +2, -2, then 0): each LOAD
+        byte-exact, by the fast path or a fallback (the head off: 18/0's check, reason 10), and the next LOAD
+        with $22 left alone takes the fast path again."""
+        v, r, prg = self.start("stale" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "stale first: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "stale first")
+            park = self.dmem(v, 0x22)
+            print("hook stale: $22 %d after QUIT, the file's last track %d" % (park, r["chain"][-1][0]),
+                  file=sys.stderr)
+            self.assertTrue(0 < park <= 17, "quit5's park: $22 %d" % park)
+            for d in (1, -1, 2, -2, None):
+                t = 0 if d is None else park + d
+                what = "stale $22 %d" % t
+                self.poke(v, L["rst"], b"\xee")
+                v._cmd("> 8:0022 %02x" % t)
+                v._cmd("x")
+                rec = self.step(v, L, secs=900)
+                print("hook %s: reason %d" % (what, rec["rst"]), file=sys.stderr)
+                self.assertIn(rec["rst"], (0, 10), what + ": reason %d" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                self.assertEqual(rec["rst"], 0, what + ", then: the fast path (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what + ", then")
+        finally:
+            v.close()
+
+    def test_nodisk(self):
+        """No disk between two LOADs (detached: no I0 when $22 is kept, so srv5 finds no sync): the LOAD ends
+        with an error, no hang, memory untouched; the disk back, the next LOAD takes the fast path."""
+        v, r, prg = self.start("nodisk" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "nodisk first: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "nodisk first")
+            v._cmd("detach 8")
+            v._cmd("x")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, fill=False, xy=0x1800, secs=900)
+            print("hook no disk: %s, %.3f s" % (rec, rec["cycles"] / self.hz()), file=sys.stderr)
+            self.assertEqual(rec["c"], 1, "no disk: an error")
+            self.assertNotEqual(rec["rst"], 0, "no disk: not the fast path")
+            self.assertEqual(self.peek(v, 0x2000, len(prg) - 2), prg[2:], "no disk: memory untouched")
+            v._cmd('attach "%s" 8' % r["img"])
+            v._cmd("x")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "disk back: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "disk back")
+        finally:
+            v.close()
+
+    def test_drive9(self):
+        """Out of contract (the hook needs drive 8 alone on the bus): drive 9, a 1541 with a blank disk, left in
+        its DOS, so it answers every ATN edge of the fast stage and the session. The LOAD must end with an
+        error or with the file byte-exact, never a success with other bytes, and must not hang. It ends with
+        DEVICE NOT PRESENT in about 8 s (reason 10): drive 8 is left out of its DOS, and a second LOAD hangs.
+        Lane F's tree (2753e50, this test ported) does the same: reason 6, DEVICE NOT PRESENT in 13.3 s, then
+        the hang; so one LOAD here."""
+        blank = os.path.join(ROOT, "build", "hook_%s_d9.d64" % type(self).__name__)
+        with open(blank, "wb") as f:
+            f.write(blank_d64())
+        v, r, prg = self.start("d9" + ("15" if self.RG15 else ""), extra=("-drive9type", "1541", "-9", blank))
+        L = r["labels"]
+        n = len(prg) - 2
+        try:
+            for what in ("drive 9",):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                got = self.peek(v, 0x2000, n)
+                print("hook %s: %s, %.3f s, %d bytes differ" % (what, rec, rec["cycles"] / self.hz(),
+                      sum(a != b for a, b in zip(got, prg[2:]))), file=sys.stderr)
+                if rec["c"] == 0:
+                    self.assertEqual(got, prg[2:], what + ": a success with other bytes")
         finally:
             v.close()
 

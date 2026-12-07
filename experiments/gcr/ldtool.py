@@ -66,11 +66,76 @@ def assemble(tmp, defs):
         return f.read(), labels_of(lbl)
 
 
-def drive_side():
-    """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start)."""
+SRV5_CUR = 0x02                                    # srv5.s's cur (asserted below)
+
+
+def qsum(q):
+    """quit5 with its check (ck, its last two bytes): fa's s1, s2 over the rest."""
+    s1 = s2 = 0
+    for b in q[:-2]:
+        s1 = (s1 + b) & 255
+        s2 = (s2 + s1) & 255
+    return bytes(q[:-2]) + bytes([s1, s2])
+
+
+def drive_side(gbad=False, split=False):
+    """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
+    its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
+    test). split (the hook): the stream is srv5's page 6 and fs5.s only, JSR fs5; the fast stage the rest
+    (srv5's chunks, page 5 last), each its count (0: 256) and bytes, for fs5 by rcv (fast2.md, lane G)."""
     import test_gcr_write as tw
-    c = tw.Srv5("test_boot_and_read").build()
-    return c["boot"], c["imga"] + c["imgb"]
+    from test_gcr_drive import build_org
+    s5 = tw.Srv5("test_boot_and_read")
+    c = s5.build()
+    sl = c["srvl"]
+    assert "\ncur   = $02" in open(os.path.join(LAB, "srv5.s")).read()
+    with tempfile.TemporaryDirectory() as tmp:
+        q, qa, _ = build_org(os.path.join(LAB, "quit5.s"), tmp,
+                             ("SEEK=%d" % sl["seek"], "CUR=%d" % SRV5_CUR) + (("GBAD",) if gbad else ()))
+        q = qsum(q)
+        img, fast = c["imga"] + c["imgb"], b""
+        if split:
+            slow = [(a, d) for a, d in c["chunks"] if a == sl["pg6"]]
+            rest, p5 = [], []
+            for a, d in c["chunks"]:
+                if a == sl["pg6"]:
+                    continue
+                for i in range(0, len(d), 256):
+                    (p5 if (a + i) >> 8 == 5 else rest).append((a + i, d[i:i + 256]))
+            fch = rest + p5
+            assert len(slow) == 1 and len(p5) == 1 and p5[0][0] == 0x0500 and len(fch) < 256
+            assert not any(a < 0x0600 and a + len(d) > 0x0500 for a, d in rest), "ld: a chunk in fs5's page"
+            with open(os.path.join(tmp, "fs5tab.inc"), "w") as f:
+                f.write("NFC = %d\n" % len(fch))
+                ys = [-len(d) & 255 for a, d in fch]
+                f.write("tn: .byte %s\n" % ",".join(str(y) for y in ys))
+                f.write("tl: .byte %s\n" % ",".join(str((a - y) & 255) for (a, d), y in zip(fch, ys)))
+                f.write("th: .byte %s\n" % ",".join(str((a - y) >> 8 & 255) for (a, d), y in zip(fch, ys)))
+            with open(os.path.join(LAB, "srv5.s")) as f:
+                assert re.search(r"^t\s*=\s*\$3e\b", f.read(), re.M), "ld: fs5's T is srv5's t"
+            fs, fa, fl = build_org(os.path.join(LAB, "fs5.s"), tmp, tuple(
+                "%s=%d" % (k.upper(), sl[k]) for k in ("rcv", "rs", "rj", "ex", "hi", "start")) + ("T=$3e",))
+            assert fa == 0x0500 and fl["end"] <= 0x0600
+            img = s5.records(slow + [(fa, fs)], fa)
+            fast = b"".join(bytes([len(d) & 255]) + d for a, d in fch)
+    assert qa == s5.KR_PAGE and 0 < len(q) <= 256, "ld: quit5 must fit KR_PAGE"
+    frame = s5.load(c["gen_tabs"], 0x02, 18, [0], len(q), qa, qa)
+    return c["boot"], img, frame, q, fast
+
+
+def quit_frame():
+    """srv5's op 0 QUIT (LD's): the stock reset."""
+    import test_gcr_write as tw
+    return tw.Srv4.cmd(gen_tabs, 0, 0, [])
+
+
+def fchunks(fast):
+    """The fast stage's chunks: [count (0: 256), bytes] each."""
+    i = 0
+    while i < len(fast):
+        n = fast[i] or 256
+        yield fast[i + 1:i + 1 + n]
+        i += 1 + n
 
 
 def dir_first(d, name):
@@ -88,7 +153,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -97,9 +162,10 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     boot.s waits for more, no session (the test of reason 3). LD's directory entry goes first (autostart).
     hook: the resident ILOAD hook instead (ld.s with HOOK: hookins.s, hookres.s; fast2.md, "Resident LOAD
     (loader lane F)"), at $E000 under the KERNAL; test: with the VICE tests' driver (hookdrv.s). The hook finds
-    any name at run time: pattern only seeds pat.
+    any name at run time: pattern only seeds pat. gbad: quit5's guard refuses (drive_side). badid (hook):
+    18/0's ID never the headers' (ld.s BADID: reason 10). ident: the disk's ID.
     Returns {prg, d64, labels, chain, rbase, ...}."""
-    base_defs = (("HOOK",) + (("TEST",) if test else ())) if hook else ()
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -107,7 +173,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     end = load + len(prg) - 2
     pattern = name if pattern is None else pattern
     assert 1 <= len(pattern) <= 16
-    disk = d64lay.Disk(name=b"LDLAB", ident=ID)
+    disk = d64lay.Disk(name=b"LDLAB", ident=ident)
     for t in reserve:
         disk.used[t] = set(range(gcr.sectors(t)))
     for nm, data in before:
@@ -115,25 +181,27 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.add(name, prg, k)
     for nm, data in after:
         disk.add(nm, data, k)
-    boot, img = drive_side()
+    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook)
+    if not hook:
+        qframe, qstub = quit_frame(), b""
     if nostart:
         assert img[-3:] == bytes([1, 0, 0]), "ld: the stream's last record is not JSR $0100"
         img = img[:-3]
     g = gen_tabs
-    q = [0, 0, g.rd_perm(0), 0] + [0] * 21
-    x = 0xA5
-    for v in q:
-        x ^= v
-    qframe = bytes(q + [x])
     with tempfile.TemporaryDirectory() as tmp:
         g.write_rx(os.path.join(tmp, "rxtab.inc"), g.SND_KR)
         with open(os.path.join(tmp, "ld_boot.bin"), "wb") as f:
             f.write(boot)
         with open(os.path.join(tmp, "ld_img.bin"), "wb") as f:
             f.write(img)
+        with open(os.path.join(tmp, "ld_fast.bin"), "wb") as f:
+            f.write(fast)
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
+            if qstub:
+                f.write("qstub: .byte %s\nqend:\n" % ",".join(str(b) for b in qstub))
+            f.write("NFC = %d\n" % sum(1 for _ in fchunks(fast)))
             f.write("pat: .byte %s\n" % ",".join(str(b) for b in pattern.ljust(16, b"\xa0")))
         with open(os.path.join(tmp, "ldname.inc"), "w") as f:
             f.write(".byte %s\n" % ",".join(str(b) for b in pattern))
