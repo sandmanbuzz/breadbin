@@ -14,6 +14,7 @@
 #                         read-only and passed to VICE as the KERNAL and the 1541 ROMs
 #      BREADBIN_VICE_ARGS extra VICE options for the whole run (passed through)
 #      BREADBIN_FAST_BENCH   passed through: tests/test_fast.py likewise, with the module and without
+#      DTB_LOADER, DTB_ARGS  passed through to `make dtb` (docs/dtb.md)
 #      BREADBIN_JIFFY_BENCH  passed through: tests/test_jiffy.py runs at real speed and prints the copy time
 #      BREADBIN_VICE_PROFILE     passed through: =1 makes the harness print `vice-profile {json}` at exit (.blocks/vice-prof)
 #      BREADBIN_VICE_PRINT_ARGS  passed through: the harness prints the VICE command line (tools/vicetest.py)
@@ -116,6 +117,8 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_VICE_PRINT_ARGS:-}" ] && set -- -e "BREADBIN_VICE_PRINT_ARGS=$BREADBIN_VICE_PRINT_ARGS" "$@"
 [ -n "${BREADBIN_JIFFY_BENCH:-}" ] && set -- -e "BREADBIN_JIFFY_BENCH=$BREADBIN_JIFFY_BENCH" "$@"
 [ -n "${BREADBIN_FAST_BENCH:-}" ] && set -- -e "BREADBIN_FAST_BENCH=$BREADBIN_FAST_BENCH" "$@"
+[ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
+[ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.
 rev=${BUILDREV:-$(make -s -C "$repo" --no-print-directory print-buildrev 2>/dev/null || echo unknown)}
