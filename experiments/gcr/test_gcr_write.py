@@ -1357,6 +1357,7 @@ class Srv5(Srv4):
                    (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
         print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
               len(tabs)), file=sys.stderr)
+        c["chunks"] = tchunks + chunks          # in the stream's order (ldtool's fast stage splits them)
         c["imga"] = self.records(tchunks + chunks, sl["dr"])
         c["imgb"] = self.records([], sl["start"])
         return c

@@ -1199,22 +1199,27 @@ fb6:    lda xs
         inc nres
 fb7:    jmp aex
 
-; quit: QUIT as a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without its
-; self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane G)
+; quit: the HOOK's QUIT is a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without
+; its self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane
+; G). LD's is srv5's op 0 (qframe), the stock reset: quit5's 146 bytes would cost LD a page of file room.
 quit:   ldx #CMDN - 1
 qu1:    lda qframe,x
         sta cmdb,x
         dex
         bpl qu1
+        lda #0
+        sta nblk
+.ifdef HOOK
         lda #<qstub
         sta ldp
         lda #>qstub
         sta ldp + 1
         lda #<(qend - qstub)
         sta nld
-        lda #0
-        sta nblk
         jmp pld
+.else
+        jmp prd
+.endif
 
 .ifndef HOOK
 ; rest: the KERNAL's state back: CIA 1 timer A (the jiffy IRQ: h4 ran it from $FFFF and stopped it), the

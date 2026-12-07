@@ -40,7 +40,7 @@ ent:    sei
         lda #>IMGB
         sta zp + 1
         dec $01
-        ldx #>(BOOTN + IMGN + 255)
+        ldx #>(BOOTN + IMGN + FASTN + 255)
         jsr icp
         inc $01
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
@@ -224,4 +224,6 @@ BOOTN   = * - boot
 .assert BOOTN < 256, error, "hook: boot.s"
 img:    .incbin "ld_img.bin"
 IMGN    = * - img
-.assert IMGB + BOOTN + IMGN <= $e000, error, "hook: the drive side under I/O"
+fast:   .incbin "ld_fast.bin"   ; srv5's fast stage (fs5.s: hookres's hfst)
+FASTN   = * - fast
+.assert IMGB + BOOTN + IMGN + FASTN <= $e000, error, "hook: the drive side under I/O"

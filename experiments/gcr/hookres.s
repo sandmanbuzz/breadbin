@@ -138,8 +138,9 @@ hb1:    ldx #12
         sta cnt + 1
         jsr pstr
 .endif
-        inc sesf                ; srv5 may run from here on: every way out QUITs first
         jsr mkut                ; (UT1 was the stream's stage)
+        jsr hfst
+        inc sesf                ; srv5 may run from here on: every way out QUITs first
         lda #3
         sta tries
 hb3:    jsr pss
@@ -156,6 +157,60 @@ hb4:    ldx #0
         jmp rmain
 IMGA    = IMGN - (IMGN > 1024) * (IMGN - 1024)
 .assert IMGN <= 2048, error, "hook: the stream in two stages"
+
+; hfst: srv5's fast stage (fs5.s, the drive's: fast2.md, lane G): NFC chunks from IMGB + BOOTN + IMGN, each
+; its count (0: 256) and bytes, copied to BUFP (all RAM), then the preamble as scmd's and sn. The copy keeps
+; each preamble well behind fs5's setup for it; mkut before the first is longer than fs5's start.
+hfst:   lda #<(IMGB + BOOTN + IMGN)
+        sta zp
+        lda #>(IMGB + BOOTN + IMGN)
+        sta zp + 1
+        lda #NFC
+        sta bn
+hf1:    lda hb35
+        and #$fe
+        sta $01
+        ldy #0
+        lda (zp),y
+        sta sn_n
+        inc zp
+        bne hf2
+        inc zp + 1
+hf2:    lda (zp),y
+        sta BUFP,y
+        iny
+        cpy sn_n
+        bne hf2
+        tya                     ; the count (0: 256, the high byte's)
+        clc
+        adc zp
+        sta zp
+        bcc hf3
+        inc zp + 1
+hf3:    tya
+        bne hf4
+        inc zp + 1
+hf4:    lda hb35
+        sta $01
+        lda #ASR
+        sta DDRA                ; the preamble
+        ldy #30
+hf5:    dey
+        bne hf5
+        lda #REL
+        sta DDRA
+        ldy #18
+hf6:    dey
+        bne hf6
+        lda #<BUFP
+        sta ip
+        lda #>BUFP
+        sta ip + 1
+        jsr sn
+        dec bn
+        bne hf1
+        rts
+.assert FASTN > 0, error, "hook: no fast stage"
 
 ; hcp4: 4 pages from A/X (under I/O) to UT1; hcp1: one page from A/X to page Y. All RAM while copying; ip, zp
 hcp4:   ldy #>UT1

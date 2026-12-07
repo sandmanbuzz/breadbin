@@ -66,19 +66,62 @@ def assemble(tmp, defs):
         return f.read(), labels_of(lbl)
 
 
-def drive_side(gbad=False):
+def drive_side(gbad=False, split=False):
     """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
-    its LOAD frame and quit5.s for it). gbad: quit5's guard with a wrong sum (the fallback's test)."""
+    its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
+    test). split (the hook): the stream is srv5's page 6 and fs5.s only, JSR fs5; the fast stage the rest
+    (srv5's chunks, page 5 last), each its count (0: 256) and bytes, for fs5 by rcv (fast2.md, lane G)."""
     import test_gcr_write as tw
     from test_gcr_drive import build_org
     s5 = tw.Srv5("test_boot_and_read")
     c = s5.build()
+    sl = c["srvl"]
     with tempfile.TemporaryDirectory() as tmp:
         q, qa, _ = build_org(os.path.join(LAB, "quit5.s"), tmp,
-                             ("SEEK=%d" % c["srvl"]["seek"],) + (("GBAD",) if gbad else ()))
+                             ("SEEK=%d" % sl["seek"],) + (("GBAD",) if gbad else ()))
+        img, fast = c["imga"] + c["imgb"], b""
+        if split:
+            slow = [(a, d) for a, d in c["chunks"] if a == sl["pg6"]]
+            rest, p5 = [], []
+            for a, d in c["chunks"]:
+                if a == sl["pg6"]:
+                    continue
+                for i in range(0, len(d), 256):
+                    (p5 if (a + i) >> 8 == 5 else rest).append((a + i, d[i:i + 256]))
+            fch = rest + p5
+            assert len(slow) == 1 and len(p5) == 1 and p5[0][0] == 0x0500 and len(fch) < 256
+            assert all(a + len(d) <= 0x0600 for a, d in rest if a >> 8 == 5), "ld: a chunk in fs5's page"
+            with open(os.path.join(tmp, "fs5tab.inc"), "w") as f:
+                f.write("NFC = %d\n" % len(fch))
+                ys = [-len(d) & 255 for a, d in fch]
+                f.write("tn: .byte %s\n" % ",".join(str(y) for y in ys))
+                f.write("tl: .byte %s\n" % ",".join(str((a - y) & 255) for (a, d), y in zip(fch, ys)))
+                f.write("th: .byte %s\n" % ",".join(str((a - y) >> 8 & 255) for (a, d), y in zip(fch, ys)))
+            with open(os.path.join(LAB, "srv5.s")) as f:
+                assert re.search(r"^t\s*=\s*\$3e\b", f.read(), re.M), "ld: fs5's T is srv5's t"
+            fs, fa, fl = build_org(os.path.join(LAB, "fs5.s"), tmp, tuple(
+                "%s=%d" % (k.upper(), sl[k]) for k in ("rcv", "rs", "rj", "ex", "hi", "start")) + ("T=$3e",))
+            assert fa == 0x0500 and fl["end"] <= 0x0600
+            img = s5.records(slow + [(fa, fs)], fa)
+            fast = b"".join(bytes([len(d) & 255]) + d for a, d in fch)
     assert qa == s5.KR_PAGE and 0 < len(q) <= 256, "ld: quit5 must fit KR_PAGE"
     frame = s5.load(c["gen_tabs"], 0x02, 18, [0], len(q), qa, qa)
-    return c["boot"], c["imga"] + c["imgb"], frame, q
+    return c["boot"], img, frame, q, fast
+
+
+def quit_frame():
+    """srv5's op 0 QUIT (LD's): the stock reset."""
+    import test_gcr_write as tw
+    return tw.Srv4.cmd(gen_tabs, 0, 0, [])
+
+
+def fchunks(fast):
+    """The fast stage's chunks: [count (0: 256), bytes] each."""
+    i = 0
+    while i < len(fast):
+        n = fast[i] or 256
+        yield fast[i + 1:i + 1 + n]
+        i += 1 + n
 
 
 def dir_first(d, name):
@@ -123,7 +166,9 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.add(name, prg, k)
     for nm, data in after:
         disk.add(nm, data, k)
-    boot, img, qframe, qstub = drive_side(gbad)
+    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook)
+    if not hook:
+        qframe, qstub = quit_frame(), b""
     if nostart:
         assert img[-3:] == bytes([1, 0, 0]), "ld: the stream's last record is not JSR $0100"
         img = img[:-3]
@@ -134,10 +179,14 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
             f.write(boot)
         with open(os.path.join(tmp, "ld_img.bin"), "wb") as f:
             f.write(img)
+        with open(os.path.join(tmp, "ld_fast.bin"), "wb") as f:
+            f.write(fast)
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
-            f.write("qstub: .byte %s\nqend:\n" % ",".join(str(b) for b in qstub))
+            if qstub:
+                f.write("qstub: .byte %s\nqend:\n" % ",".join(str(b) for b in qstub))
+            f.write("NFC = %d\n" % sum(1 for _ in fchunks(fast)))
             f.write("pat: .byte %s\n" % ",".join(str(b) for b in pattern.ljust(16, b"\xa0")))
         with open(os.path.join(tmp, "ldname.inc"), "w") as f:
             f.write(".byte %s\n" % ",".join(str(b) for b in pattern))
