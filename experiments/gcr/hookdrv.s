@@ -1,0 +1,109 @@
+; hookdrv.s: the VICE tests' driver (hookins.s with TEST; test_gcr_write.Hook*). After the install it waits for
+; dgo; then one LOAD as DTB 1.1 calls it ($01 as BASIC's RUN left it, $37; SETLFS 1, ddev, dsa; SETNAM
+; dnm; A dver, X/Y dxy; JSR $FFD5), dfil first filling $2000-$CFFF with each page's number (DTB's fill).
+; It records what the LOAD returned and the cycles it took (CIA 2's timers, one 32-bit down counter), then
+; whether the jiffy clock ($A2) moves within about 0.6 s of the return (IRQs on, timer A running).
+drv:    lda #1
+        sta drdy
+ddw:    lda dgo
+        beq ddw
+        lda #0
+        sta dgo
+        sta drdy
+        lda dfil
+        beq dd1
+        lda #$20
+        sta zp + 1
+        ldy #0
+        sty zp
+df1:    lda zp + 1
+df2:    sta (zp),y
+        iny
+        bne df2
+        inc zp + 1
+        lda zp + 1
+        cmp #$d0
+        bne df1
+dd1:    lda dnl
+        ldx #<dnm
+        ldy #>dnm
+        jsr SETNAM
+        lda #1
+        ldx ddev
+        ldy dsa
+        jsr SETLFS
+        lda #$7f
+        sta $dd0d
+        lda #$ff
+        sta $dd04
+        sta $dd05
+        sta $dd06
+        sta $dd07
+        lda #$51
+        sta $dd0f
+        lda #$11
+        sta $dd0e
+        lda dver
+        ldx dxy
+        ldy dxy + 1
+        jsr LOAD
+        php
+        sta da
+        lda #0
+        sta $dd0e               ; A first: no underflow into B between the two
+        sta $dd0f
+        stx dx
+        sty dy
+        pla
+        sta dp
+        ldx #3
+dd2:    lda $dd04,x
+        sta dtm,x
+        dex
+        bpl dd2
+        lda $90
+        sta dst
+        lda $ae
+        sta dae
+        lda $af
+        sta dae + 1
+        lda $b9
+        sta db9
+        lda $01
+        sta d01
+        lda #0
+        sta dj
+        lda $a2
+        ldx #0
+        ldy #0
+dd3:    cmp $a2
+        bne dd4
+        dex
+        bne dd3
+        dey
+        bne dd3
+        beq dd5
+dd4:    inc dj
+dd5:    inc ddone
+        jmp drv
+drdy:   .byte 0
+dgo:    .byte 0
+ddone:  .byte 0
+dfil:   .byte 1
+ddev:   .byte 8
+dsa:    .byte 0
+dver:   .byte 0
+dxy:    .word $2000
+dnl:    .byte 1
+dnm:    .byte "X", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+da:     .byte 0
+dx:     .byte 0
+dy:     .byte 0
+dp:     .byte 0
+dtm:    .res 4
+dst:    .byte 0
+dae:    .word 0
+db9:    .byte 0
+d01:    .byte 0
+dj:     .byte 0
+dend:

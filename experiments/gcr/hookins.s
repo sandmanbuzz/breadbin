@@ -12,7 +12,16 @@
 bl1:    .word 0
 .assert * = 2061, error, "hook: the SYS address"
 ent:    sei
-        lda #<resld             ; the resident part to RBASE (stores reach the RAM under the ROM)
+        lda $01
+        sta is01
+        and #$f8
+        ora #$05                ; the KERNAL out: clock patches the resident copy, read back under the ROM
+        sta $01
+        lda #<hrti              ; RAM's NMI vector while the KERNAL is out (DTB sets its own later)
+        sta $fffa
+        lda #>hrti
+        sta $fffb
+        lda #<resld             ; the resident part to RBASE
         sta src
         lda #>resld
         sta src + 1
@@ -30,29 +39,37 @@ ent:    sei
         sta zp
         lda #>IMGB
         sta zp + 1
-        lda $01
-        pha
-        and #$f8
-        ora #$04
-        sta $01
+        dec $01
         ldx #>(BOOTN + IMGN + 255)
         jsr icp
-        pla
-        sta $01
+        inc $01
+        lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
+        ldx $0331               ; live stub's orig (read before the copy below replaces it)
+        cmp #<hook
+        bne is0
+        cpx #>hook
+        bne is0
+        lda orig
+        ldx orig + 1
+is0:    sta io
+        stx io + 1
         ldx #STN - 1            ; the stub
 is1:    lda stsrc,x
         sta STUB,x
         dex
         bpl is1
-        lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us) unless it is us already
-        ldx $0331
-        cmp #<hook
-        bne is2
-        cpx #>hook
-        beq is3
-is2:    sta orig
-        stx orig + 1
-is3:    jsr clock
+        ldx #S2N - 1
+is4:    lda s2src,x
+        sta gnm,x
+        dex
+        bpl is4
+        jsr clock
+        lda is01
+        sta $01
+        lda io
+        sta orig
+        lda io + 1
+        sta orig + 1
         lda #<hook
         sta $0330
         lda #>hook
@@ -63,6 +80,8 @@ is3:    jsr clock
 .else
         rts
 .endif
+is01:   .byte 0
+io:     .word 0
 icp:    ldy #0                  ; X pages from (src) to (zp)
 ic1:    lda (src),y
         sta (zp),y
@@ -130,7 +149,7 @@ rgo:    .byte rg1 - rgb, rg2 - rgb, rg3 - rgb, rg4 - rgb
 rgl:    .byte <(PORT - ASR), <(PORT - REL), <(PORT - ASR), <(PORT - REL)
 .assert >(PORT - ASR) = >(PORT - REL), error, "hook: the RG 15 operands' high bytes"
 
-; the stub ($02A7-$02FF): ILOAD's target. A load (A 0) from device 8 goes to the resident part (the
+; the stub ($02A7-$02FF, its variables at $0334): ILOAD's target. A load (A 0) from device 8 goes to the resident part (the
 ; KERNAL out, IRQs off) if its signature holds; it answers with C, A, X, Y as the KERNAL's LOAD does, or with
 ; V set: not for us, and the original ILOAD runs as if we had not been there (its own A 0: a load). A verify,
 ; another device, a signature that does not hold: the original at once. kc: a KERNAL call from the resident
@@ -179,15 +198,23 @@ kj:     jsr $ffff
         sta $01
         pla
         rts
-gnm:    lda ($bb),y             ; the name's byte Y, read as the caller's banks show it
-        rts
-hs01:   .byte 0
-hb35:   .byte 0
-orig:   .word $f4a5
 stend:
 STN     = stend - STUB
         .org stsrc + STN
 .assert stend <= $0300, error, "hook: the stub runs past $02FF"
+; $0334-$033B (below the cassette buffer): gnm (kc's target: the name's byte Y as the caller's banks show
+; it) and the stub's variables
+s2src:
+        .org $0334
+gnm:    lda ($bb),y
+        rts
+hs01:   .byte 0
+hb35:   .byte 0
+orig:   .word $f4a5
+s2end:
+S2N     = s2end - gnm
+        .org s2src + S2N
+.assert s2end <= $033c, error, "hook: the variables run into the cassette buffer"
 
 .ifdef TEST
         .include "hookdrv.s"

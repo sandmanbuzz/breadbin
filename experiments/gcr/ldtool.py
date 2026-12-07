@@ -85,13 +85,17 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None):
+          before=(), pattern=None, hook=False, test=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
     reserve: tracks the D64 marks used first. nostart: drop the stream's last record (JSR srv5's start):
     boot.s waits for more, no session (the test of reason 3). LD's directory entry goes first (autostart).
+    hook: the resident ILOAD hook instead (ld.s with HOOK: hookins.s, hookres.s; fast2.md, "Resident LOAD
+    (loader lane F)"), at $E000 under the KERNAL; test: with the VICE tests' driver (hookdrv.s). The hook finds
+    any name at run time: pattern only seeds pat.
     Returns {prg, d64, labels, chain, rbase, ...}."""
+    base_defs = (("HOOK",) + (("TEST",) if test else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -135,14 +139,17 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
                     f.write("BENCH = 1\n")
                 if bad is not None:
                     f.write("BADT = %d\nBADS = %d\n" % chain[bad])
-        cfg(0xC000)                                     # a first pass for the size
-        code, lb = assemble(tmp, ("SIZE",))
-        size = lb["rend"] - 0xC000
-        if rbase is None:
-            rbase = 0xC000 if 0xC000 + size <= UT1 else (UT1 - size) & 0xFF00
+        if hook:
+            rbase = 0xE000
+        else:
+            cfg(0xC000)                                 # a first pass for the size
+            code, lb = assemble(tmp, ("SIZE",))
+            size = lb["rend"] - 0xC000
+            if rbase is None:
+                rbase = 0xC000 if 0xC000 + size <= UT1 else (UT1 - size) & 0xFF00
         cfg(rbase)
-        code, lb = assemble(tmp, ())
-        code15, lb15 = assemble(tmp, ("RG=15",))
+        code, lb = assemble(tmp, base_defs)
+        code15, lb15 = assemble(tmp, base_defs + ("RG=15",))
     # the RG 15 sites: the patched RG 14 build must be the RG 15 build
     patched = bytearray(code)
     base = lb["resld"] - 0x07FF
@@ -156,7 +163,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     dir_first(disk, ldname)
     return {"prg": ld, "d64": bytes(disk.img), "labels": lb, "chain": chain, "rbase": rbase,
             "resident": lb["rend"] - rbase, "file_end": end, "lastb": lastb, "nblk": nblk,
-            "ld_blocks": (len(ld) + 253) // 254, "fits": load >= 0x0400 and load - 2 + 254 * nblk <= rbase}
+            "ld_blocks": (len(ld) + 253) // 254,
+            "fits": load >= 0x0400 and load - 2 + 254 * nblk <= (0xD000 if hook else rbase)}
 
 
 def main():
@@ -166,6 +174,8 @@ def main():
     ap.add_argument("--name", default="X")
     ap.add_argument("--bench", action="store_true")
     ap.add_argument("--k", type=int, default=10, help="the file's interleave")
+    ap.add_argument("--hook", action="store_true", help="the resident ILOAD hook (H) instead of LD")
+    ap.add_argument("--test", action="store_true", help="the hook with the VICE tests' driver")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ld.d64"))
     a = ap.parse_args()
     if a.file:
@@ -173,7 +183,8 @@ def main():
             prg = f.read()
     else:
         prg = test_file(a.blocks)
-    r = build(prg, a.name.encode(), a.bench, k=a.k)
+    hook = a.hook or a.test
+    r = build(prg, a.name.encode(), a.bench, k=a.k, hook=hook, test=a.test, ldname=b"H" if hook else b"LD")
     with open(a.out, "wb") as f:
         f.write(r["d64"])
     with open(os.path.splitext(a.out)[0] + ".prg", "wb") as f:

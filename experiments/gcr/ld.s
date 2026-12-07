@@ -1343,7 +1343,7 @@ name:   .include "ldname.inc"
 
 ; snap: the 32-bit cycle count (CIA 2's timers, t0go) into tms + X (X 0, 4, 8, 12, 16), little-endian, counting
 ; down from $FFFFFFFF; stopped while it is read, a few cycles lost a snap
-.if .defined(HOOK) .and .not .defined(BENCH)
+.if .defined(HOOK) .and (.not .defined(BENCH))
 snap:   rts                     ; the product hook leaves CIA 2's timers alone
 .else
 snap:   lda #$00
