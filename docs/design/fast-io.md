@@ -29,7 +29,7 @@ As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped cle
 
 ## 3. What is worth adopting
 
-### 3.1 `fastboot1541` (C): studied, not adopted
+### 3.1 `fastboot1541` (C): not in the kernel; its wire in the lab's first stage
 
 Not adopted in the kernel. The lab's first-stage loader (`experiments/gcr/ldb.s`, 2026-12-06) takes its 2-bit wire verbatim (the nybble table, the VIC-bank EOR, the raster guard and both timed sequences; one cycle more on NTSC), credited to Michael Steil in the file's header. Source: `github.com/mist64/fastboot1541`, `start.s`; licence evidence: the README's "Do anything you want with it, but giving credit and emailing me about its use is very much appreciated". The email is the owner's to send. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
 
@@ -113,7 +113,7 @@ Per `docs/testing.md` policy: targeted in the story, milestone for the full set.
 
 ## 8. Open questions
 
-1. Is `$D586` (the read-sector routine `fastboot1541` calls) the same in the JiffyDOS drive ROM? (WP2.)
+1. Is `$D586` (the read-sector routine `fastboot1541` calls) the same in the JiffyDOS drive ROM? (WP2.) Yes for the JiffyDOS 1541-II ROM, with `$E9AE` (checked on the ROM image, 2026-12-06); the lab's first stage also checks `$D586` at run time by M-R and falls back to the KERNAL otherwise (fast2.md, "First stage").
 2. Can we make the drive routine position-independent enough for both ROMs, or does it need two variants selected by the probe?
 3. Fast **write**: any job queue side effects (BAM, directory buffer, error-LED, GCR conversion time)? Writing sector-level bypasses DOS validation; `format`/`dd`-style uses only, with the filesystem layer owning the BAM.
 4. Do we accept the ~25 ms interrupt gap per block? (It breaks the keyboard scan during a read; the alternative is a raster IRQ that suspends the transfer.)
