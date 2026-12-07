@@ -398,18 +398,27 @@ mkcmd:  lda trk
         ldx #0
 mc1:    txa
         ora #$1f
-        ldy trk                 ; srv5's pre-step (pst) after the track, by the DOS's rule (away from 18):
-        cpy #18                 ; op bit 4 clear, bit 3 the direction; none on 18, 1 (the stop) and 35 up
-        beq mc1b
-        bcc mco
-        cpy #35
+        sta cmdb
+        ldx ci                  ; srv5's pre-step (pst) after the track: op bit 4 clear, bit 3 the direction,
+mn:     inx                     ; when the chain's next track (the first entry not read and not trk, as
+        cpx #FILE_N             ; rmain picks it) is adjacent; else none (a normal seek)
         bcs mc1b
-        and #$ef                ; in
-        bne mc1b                ; always
-mco:    cpy #2
-        bcc mc1b
-        and #$e7                ; out
-mc1b:   sta cmdb
+        lda ct,x
+        bmi mn                  ; read
+        cmp trk
+        beq mn
+        sec
+        sbc trk                 ; next - trk
+        cmp #1
+        beq mi
+        cmp #$ff
+        bne mc1b
+        lda #$e7                ; out (never from track 1: the next track is a real one)
+        .byte $2c               ; bit abs: skips the lda
+mi:     lda #$ef                ; in
+        and cmdb
+        sta cmdb
+mc1b:
         lda trk
         sta cmdb + 1
         tax
