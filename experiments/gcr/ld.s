@@ -418,12 +418,7 @@ plan:   jsr wclr
         sta smap,x
         inc wcnt
         rts
-pl1:    lda jj
-        cmp nn
-        bcc pl2
-        lda #1                  ; the chain is longer than the directory says: one block a command
-        sta grow
-pl2:    lda #3
+pl1:    lda #3
         jsr tuc
         ldx #0
         ldy #0
@@ -434,20 +429,19 @@ pl4:    inx
         cpx nsc
         bne pl3
         sty mcnt
-        lda grow
-        beq pl5
-        lda #1
-        bne pl6
-pl5:    lda nsc                 ; min(the free sectors, N - J)
-        sec
-        sbc mcnt
+        lda nsc                 ; min(the free sectors, N - 1 - J); at N - 1 the anchor alone: the last
+        sec                     ; block is asked only once the walk proves it (no other file's last
+        sbc mcnt                ; block is ever stored there up to its own d1)
         sta mcnt
+        clc
         lda nn
-        sec
-        sbc jj
+        sbc jj                  ; N - 1 - J
+        beq pl6a
         cmp mcnt
         bcs pl7
-pl6:    sta mcnt
+        .byte $2c               ; bit abs: skip the lda #1
+pl6a:   lda #1
+        sta mcnt
 pl7:    lda jj
         sec
         sbc jb
@@ -502,14 +496,19 @@ walk:   lda jj
         lda #0
         sta ncm                 ; progress
         lda lkt
-        bne wk1
+        bne wk0
         lda jj
+        cmp nn
+        bne wkf                 ; the chain ends before the directory's count: not ours, or damaged
         sta eb
         lda lks
         sta el
         lda #2
         clc
         rts
+wk0:    ldx jj
+        cpx nn
+        beq wkf                 ; longer than the directory's count
 wk1:    cmp trk
         beq wk2
         cmp #1                  ; another track
@@ -661,7 +660,6 @@ rf0:    ldx #16
         jsr snap                ; td: the directory read
         lda #0                  ; the file
         sta mode
-        sta grow
         sta ldk
         sta kkn
         sta lbad
@@ -722,12 +720,12 @@ rok:    ldx #4
         jsr rest
         jsr dwait
         bcc rm5
-        lda #5                  ; the DOS did not come back: the file is in; READY with its pointers, no RUN
+        lda #5                  ; the DOS did not come back: the file is in, its pointers set, no RUN: ?DEVICE NOT PRESENT
         sta rst
         lda fend
         ldx fend + 1
         jsr ptrs
-        jmp ready
+        jmp dnp
 rm5:    ldx #8
         jsr snap                ; tq: QUIT and the DOS back
 .ifdef BENCH
@@ -913,6 +911,8 @@ de1:    lda pat,x
         beq de2
         cmp (zp),y
         bne de8
+        cmp #$a0                ; the pattern's end matched by the name's: the DOS looks no further
+        beq de5                 ; ("X", $A0, ",8,1" is LOAD"X")
 de2:    iny
         inx
         cpx #16
@@ -951,7 +951,7 @@ de8:    lda zp
 
 ; facc (chainload.take): a file block. Its sector predicted (pos: index i, j = jb + i); the link d0, d1 set
 ; aside (l0/l1, never stored: at its place it would be the previous block's last two bytes); only the file's
-; last block goes at N - 1 and none past it (but the anchor: a short directory count grows from it); a
+; last block goes at N - 1, and only as the walk's anchor (header-proven), none past it; a
 ; rescued block only when its link agrees with the prediction; block 0 checked whole before its load address
 ; is believed. Then the bytes go to their place as they are decoded (24 cycles a byte), the last block's up
 ; to its d1; own[i] is $FF while they are written and s once the XOR holds.
@@ -992,54 +992,34 @@ fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded
         iny
         cpy off
         bne fa2
-        lda grow                ; the overrun guard
-        bne fa4
-        lda k
-        cmp jj
-        bne fa3
+        ldx k                   ; the overrun guard: k < N - 1 with a link, or N - 1 as the anchor
+        inx
+        cpx nn
+        bcc fa3
+        bne arj2                ; past N - 1
+        lda rsf
+        bne arj2                ; N - 1: header-proven,
         lda s
         cmp an
-        beq fa4                 ; the anchor: the chain's own
-fa3:    lda k
-        cmp nn
-        bcs arj2                ; past N - 1
-        clc
-        adc #1
-        cmp nn
-        bne fa4
-        lda BUFP                ; at N - 1: the last block only
         bne arj2
-fa4:    lda rsf
-        beq fa8
-        ldx ii                  ; a rescued block: its link must agree with the prediction
-        inx
-        stx dsv
-        lda BUFP
-        bne fa5
-        lda grow                ; the end: the file's last
-        bne fa8
-        lda k
-        clc
-        adc #1
-        cmp nn
+        lda k                   ; the walk's anchor
+        cmp jj
         beq fa8
 arj2:   jmp arj
-fa5:    cmp trk
-        bne fa6
-        ldx BUFP + 1            ; the same track: the sector predicted next
+fa3:    lda BUFP
+        beq arj2                ; an end before N - 1
+        ldx rsf
+        beq fa8
+        cmp trk                 ; a rescued block: only inside a track, its link the sector predicted next
+        bne arj2
+        ldx BUFP + 1
         cpx nsc
         bcs arj2
-        lda pos,x
-        cmp dsv
-        beq fa8
+        ldy ii
+        iny
+        tya
+        cmp pos,x
         bne arj2
-fa6:    ldx nsc                 ; another track: nothing predicted after it here
-        dex
-fa7:    lda pos,x
-        cmp dsv
-        beq arj2
-        dex
-        bpl fa7
 fa8:    lda k
         bne fb0
         ldy #4                  ; block 0: the whole XOR first, then the load address
@@ -1249,16 +1229,16 @@ fbt:    lda tsrc,x
         lda s01
         sta ts01
         jmp tramp
-fb9:    lda #0                  ; NEW (LD's stub at $0801 is gone), READY; rst says why
+fb9:    lda #0                  ; NEW (LD's stub at $0801 is gone), ?DEVICE NOT PRESENT; rst says why
         sta $0801
         sta $0802
         lda #<$0803
         ldx #>$0803
         jsr ptrs
-        jmp ready
+        jmp dnp
 
 ; tramp: at $033C (the cassette buffer: the KERNAL's disk LOAD does not use it). LOAD"NAME",8,1; on an error
-; NEW and READY; else BASIC's end pointers, BASIC back, and RUN if a program landed at $0801 ($0801/2 were
+; NEW and BASIC's error for it (?FILE NOT FOUND); else BASIC's end pointers, BASIC back, and RUN if a program landed at $0801 ($0801/2 were
 ; zeroed), else READY
 tsrc:
         .org $033c
@@ -1276,6 +1256,7 @@ tramp:  lda #0
         lda #0
         jsr LOAD
         bcc tr1
+        sta tec + 1             ; BASIC's LOAD error, as its LOAD reports it (0: BREAK)
         lda #0
         sta $0801
         sta $0802
@@ -1293,7 +1274,11 @@ ts01    = ts0 + 1
         beq tr2
         jsr $a659               ; CLR and the text pointer to the start
         jmp $a7ae               ; NEWSTT: RUN
-tr2:    jmp ($a002)             ; READY
+tr2:    jsr $a67a               ; the stack reset
+tec:    ldx #$80                ; $80: READY; else the error's number
+        bne tr3
+        ldx #$1e
+tr3:    jmp ($0300)             ; IERROR: ?FILE NOT FOUND  ERROR (4), ... and READY
 tnm:    .include "ldname.inc"
 trend:
 TRN     = trend - tramp
@@ -1439,7 +1424,6 @@ jb:     .byte 0                 ; the index of trk's first block
 nsc:    .byte 0                 ; trk's sectors
 kil:    .byte 0                 ; the interleave, kkn: learnt
 kkn:    .byte 0
-grow:   .byte 0
 ldk:    .byte 0                 ; the load address known (block 0 checked)
 ldl:    .byte 0
 ldh:    .byte 0
@@ -1485,9 +1469,11 @@ ptrs:   sta $2d                 ; BASIC's end pointers as LOAD sets them, A/X th
         stx $2e
         stx $af
         rts
-ready:  lda s01
+dnp:    lda s01                 ; the drive does not answer: ?DEVICE NOT PRESENT  ERROR and READY
         sta $01
-        jmp ($a002)             ; READY
+        jsr $a67a
+        ldx #5
+        jmp ($0300)
 rend:
 .assert ip = src, error, "ld: h4's ip"
 .assert run >= $c000, error, "ld: run under BASIC's ROM"
