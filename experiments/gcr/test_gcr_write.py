@@ -2432,7 +2432,7 @@ def drive_roms():
 class Quit5(unittest.TestCase):
     """quit5.s (ld.s's QUIT) on py65 against each 1541 ROM at hand: from RAM full of noise, the stub (its
     seek an RTS) reaches $EB25 (past $EB22's LDX #$45, TXS) with $0000-$07FF, VIA 1's ports and A/X/Y/SP/P as the
-    ROM's own reset from $EAA0 leaves them but $22 (the parked track by VIA 2's phase: 16, 17 or 0); GBAD, or one byte of the self-test changed, or $EB22 not a stock
+    ROM's own reset from $EAA0 leaves them but $22 (the parked track: srv5's cur, at most 17, a track on by VIA 2's phase, or 0); GBAD, or one byte of the self-test changed, or $EB22 not a stock
     entry: the stub takes jmp ($fffc) and never runs $EAEA."""
 
     def run_to(self, mem, pc, stops, limit=4000000):
@@ -2450,7 +2450,7 @@ class Quit5(unittest.TestCase):
     def stub(self, gbad=False):
         from test_gcr_drive import build_org
         with tempfile.TemporaryDirectory() as tmp:
-            q, qa, ql = build_org(os.path.join(LAB, "quit5.s"), tmp, ("SEEK=$0300",) + (("GBAD",) if gbad else ()))
+            q, qa, ql = build_org(os.path.join(LAB, "quit5.s"), tmp, ("SEEK=$0300", "CUR=$02") + (("GBAD",) if gbad else ()))
         return q, qa
 
     def image(self, rom, q, qa, seed):
@@ -2473,16 +2473,18 @@ class Quit5(unittest.TestCase):
         print("quit5: %d bytes; ROMs %s" % (len(q), sorted(roms)), file=sys.stderr)
         for name, rom in sorted(roms.items()):
             for seed in (1, 2):
-                for ph, park in ((0, 16), (1, 0), (2, 17), (3, 0)):     # VIA 2's phase at PARK: $22 after it
+                for cur, ph, park in ((9, 0, 9), (9, 2, 10), (9, 1, 0), (17, 0, 17), (17, 2, 16), (30, 0, 17),
+                                      (30, 2, 16), (16, 3, 0)):    # srv5's cur, VIA 2's phase: $22 after
                     mem = self.image(rom, q, qa, seed)
                     mem[0x1C00] = mem[0x1C00] & 0xFC | ph
+                    mem[0x02] = cur
                     ref, _, cref = self.run_to(mem, 0xEAA0, (0xEB25,))
                     got, _, cgot = self.run_to(mem, qa, (0xEB25, 0xEAA0))
                     self.assertEqual(got.pc, 0xEB25, "%s: the guard refused a stock ROM" % name)
                     want = list(self.state(ref))
                     self.assertEqual(want[0][0x22], 0, "%s: the reset's $22" % name)
                     want[0] = want[0][:0x22] + bytes([park]) + want[0][0x23:]
-                    self.assertEqual(self.state(got), tuple(want), "%s phase %d: the state at $EB25" % (name, ph))
+                    self.assertEqual(self.state(got), tuple(want), "%s cur %d phase %d: the state at $EB25" % (name, cur, ph))
                 print("quit5 %s seed %d: the reset %d cycles, the stub %d" % (name, seed, cref, cgot), file=sys.stderr)
             refuse = [("GBAD", self.stub(True)[0], rom)]
             for a in (0xEAA0, 0xEAB4, 0xEAE9, 0xEAEA, 0xEB21, 0xFF10, 0xFF1F, 0xEB23, 0xEB24):

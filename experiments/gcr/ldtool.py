@@ -66,6 +66,9 @@ def assemble(tmp, defs):
         return f.read(), labels_of(lbl)
 
 
+SRV5_CUR = 0x02                                    # srv5.s's cur (asserted below)
+
+
 def drive_side(gbad=False, split=False):
     """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
     its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
@@ -76,9 +79,10 @@ def drive_side(gbad=False, split=False):
     s5 = tw.Srv5("test_boot_and_read")
     c = s5.build()
     sl = c["srvl"]
+    assert "\ncur   = $02" in open(os.path.join(LAB, "srv5.s")).read()
     with tempfile.TemporaryDirectory() as tmp:
         q, qa, _ = build_org(os.path.join(LAB, "quit5.s"), tmp,
-                             ("SEEK=%d" % sl["seek"],) + (("GBAD",) if gbad else ()))
+                             ("SEEK=%d" % sl["seek"], "CUR=%d" % SRV5_CUR) + (("GBAD",) if gbad else ()))
         img, fast = c["imga"] + c["imgb"], b""
         if split:
             slow = [(a, d) for a, d in c["chunks"] if a == sl["pg6"]]
