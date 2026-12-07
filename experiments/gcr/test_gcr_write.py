@@ -2486,9 +2486,12 @@ class Hook(unittest.TestCase):
                "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
                "ti": self.cycles(tms[20:24]), "err": g("derr", 2)}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
-        after = self.peek(v, 0x0200, 0x1E00)  # $0200-$1FFF but the driver's variables and the stub's
+        # $0200-$1FFF but the driver's variables, the stub's, and the file tables' first entry (the driver's
+        # OPEN 15 for the error channel; CLOSE leaves its bytes)
+        after = self.peek(v, 0x0200, 0x1E00)
         rec["low"] = [i + 0x0200 for i in range(len(low)) if low[i] != after[i] and
-                      not L["drdy"] <= i + 0x0200 < L["dend"] and not 0x02A7 <= i + 0x0200 < 0x033C]
+                      not L["drdy"] <= i + 0x0200 < L["dend"] and not 0x02A7 <= i + 0x0200 < 0x033C and
+                      i + 0x0200 not in (0x0259, 0x0263, 0x026D)]
         return rec
 
     def hz(self):
