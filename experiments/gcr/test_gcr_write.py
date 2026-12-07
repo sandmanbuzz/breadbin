@@ -2384,6 +2384,23 @@ class LdBig(Ld):
     test_no_session = None
 
 
+class LdDrive9(Ld):
+    """Lane H: a 1541 as drive 9 (a blank disk). LD's bus probe finds it before drive 8 leaves its DOS (rst 11)
+    and the KERNAL loads X from the cassette buffer and RUNs it."""
+    D9 = os.path.join(ROOT, "build", "ld_LdDrive9_d9.d64")
+    EXTRA = ("-drive9type", "1541", "-9", D9)
+    RST = 11
+    test_bench = None
+    test_fallback = None
+    test_no_session = None
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.dirname(self.D9), exist_ok=True)
+        with open(self.D9, "wb") as f:
+            f.write(blank_d64())
+
+
 class LdMissing(Ld):
     """A name not in the directory: rst 6, the KERNAL's LOAD fails too (FILE NOT FOUND): NEW, READY, no hang."""
     PATTERN = b"NOPE"
@@ -2582,8 +2599,9 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.peek(v, L["rg15"])[0], self.RG15, "the clock's RG")
         return v, r, prg
 
-    def step(self, v, L, name=b"X", sa=0, xy=0x2000, ver=0, fill=True, dev=8, secs=300):
-        """One LOAD by the driver; returns its record."""
+    def step(self, v, L, name=b"X", sa=0, xy=0x2000, ver=0, fill=True, dev=8, secs=300, edv=8):
+        """One LOAD by the driver (then device edv's error channel, after a success); returns its record."""
+        self.poke(v, L["dedv"], bytes([edv]))
         self.poke(v, L["dnm"], name)
         self.poke(v, L["dnl"], bytes([len(name)]))
         self.poke(v, L["dfil"], bytes([1 if fill else 0, dev, sa, ver, xy & 255, xy >> 8]))
@@ -2612,7 +2630,7 @@ class Hook(unittest.TestCase):
     def hz(self):
         return 985248 if not self.RG15 else 1022727
 
-    def check_dtb(self, v, prg, rec, what, base=0x2000):
+    def check_dtb(self, v, prg, rec, what, base=0x2000, err=(b"00",)):
         n = len(prg) - 2
         end = base + n
         print("hook %s: %s" % (what, rec), file=sys.stderr)
@@ -2622,7 +2640,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(rec["st"] & 0xBF, 0, what + ": ST")
         self.assertEqual(rec["01"], 0x37, what + ": $01")
         self.assertEqual(rec["jiffy"], 1, what + ": the jiffy clock after the return")
-        self.assertEqual(rec["err"], b"00", what + ": the error channel after it (DTB reads it)")
+        self.assertIn(rec["err"], err, what + ": the error channel after it (DTB reads it)")
         self.assertEqual(rec["low"], [], what + ": $0200-$1FFF outside the driver's variables and the stub")
         self.assertEqual(self.peek(v, base, n), prg[2:], what + ": the loaded memory")
         hi = self.peek(v, end, 0xD000 - end)
@@ -2785,30 +2803,51 @@ class Hook(unittest.TestCase):
         finally:
             v.close()
 
-    def test_drive9(self):
-        """Out of contract (the hook needs drive 8 alone on the bus): drive 9, a 1541 with a blank disk, left in
-        its DOS, so it answers every ATN edge of the fast stage and the session. The LOAD must end with an
-        error or with the file byte-exact, never a success with other bytes, and must not hang. It ends with
-        DEVICE NOT PRESENT in about 8 s (reason 10): drive 8 is left out of its DOS, and a second LOAD hangs.
-        Lane F's tree (2753e50, this test ported) does the same: reason 6, DEVICE NOT PRESENT in 13.3 s, then
-        the hang; so one LOAD here."""
-        blank = os.path.join(ROOT, "build", "hook_%s_d9.d64" % type(self).__name__)
-        with open(blank, "wb") as f:
-            f.write(blank_d64())
-        v, r, prg = self.start("d9" + ("15" if self.RG15 else ""), extra=("-drive9type", "1541", "-9", blank))
+    def others(self, tag, extra, edv=None):
+        """Another device on the bus (fast2.md, lane H): the bus probe finds it before drive 8 leaves its DOS
+        (reason 11), and the ROM's LOAD loads the file, byte-exact, twice. With edv, that device's error
+        channel is read after each LOAD: it answers ('73', its power-on message, unread, then '00')."""
+        v, r, prg = self.start(tag + ("15" if self.RG15 else ""), extra=extra)
         L = r["labels"]
-        n = len(prg) - 2
         try:
-            for what in ("drive 9",):
+            for i, what in enumerate(("%s first" % tag, "%s second" % tag)):
                 self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900, edv=edv or 8)
+                print("hook %s: reason %d, %.3f s, device %d's error channel %r" % (
+                    what, rec["rst"], rec["cycles"] / self.hz(), edv or 8, rec["err"]), file=sys.stderr)
+                self.assertEqual(rec["rst"], 11, what + ": the bus probe (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what, err=(b"73", b"00") if edv and not i else (b"00",))
+            if edv:     # and drive 8's, as DTB reads it
                 rec = self.step(v, L, secs=900)
-                got = self.peek(v, 0x2000, n)
-                print("hook %s: %s, %.3f s, %d bytes differ" % (what, rec, rec["cycles"] / self.hz(),
-                      sum(a != b for a, b in zip(got, prg[2:]))), file=sys.stderr)
-                if rec["c"] == 0:
-                    self.assertEqual(got, prg[2:], what + ": a success with other bytes")
+                self.assertEqual(rec["rst"], 11)
+                self.check_dtb(v, prg, rec, tag + " third")
         finally:
             v.close()
+
+    def blank(self, d81=False):
+        p = os.path.join(ROOT, "build", "hook_%s_d9.%s" % (type(self).__name__, "d81" if d81 else "d64"))
+        with open(p, "wb") as f:
+            f.write(blank_d81() if d81 else blank_d64())
+        return p
+
+    def test_drive9(self):
+        """A 1541 as drive 9 (a blank disk), left in its DOS: it would answer every ATN edge of the fast
+        stage and the session (before lane H: DEVICE NOT PRESENT, drive 8 left out of its DOS, a second LOAD
+        hung)."""
+        self.others("d9", ("-drive9type", "1541", "-9", self.blank()), edv=9)
+
+    def test_drive9_1581(self):
+        """A 1581 as drive 9 (the owner's bench has a 1581-compatible on the bus all the time)."""
+        self.others("d81", ("-drive9type", "1581", "-9", self.blank(d81=True)), edv=9)
+
+    def test_drive11(self):
+        """A 1541 as drive 11 (above 8: the probe covers the whole range)."""
+        self.others("d11", ("-drive11type", "1541", "-11", self.blank()), edv=11)
+
+    def test_printer(self):
+        """A printer as device 4 (VICE's IEC-level emulation, text to print.dump)."""
+        self.others("pr4", ("-device4", "1", "-iecdevice4", "+virtualdev4", "-pr4drv", "ascii",
+                            "-pr4output", "text"))
 
     def test_semantics(self):
         """SA 1 (the file's address, X/Y ignored), SA 0 to $1800 (X/Y), a missing name (the fallback, then

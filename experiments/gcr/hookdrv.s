@@ -84,7 +84,7 @@ dd3:    cmp $a2
         bne dd3
         beq dd5
 dd4:    inc dj
-dd5:    lda #0                  ; after a load from device 8: the error channel's first two bytes, as DTB reads it
+dd5:    lda #0                  ; after a load from device 8: device dedv's error channel (8: as DTB reads it)
         sta derr
         sta derr + 1
         lda dp
@@ -95,7 +95,7 @@ dd5:    lda #0                  ; after a load from device 8: the error channel'
         bne dd7
         lda #15
         tay
-        ldx #8
+        ldx dedv
         jsr SETLFS
         lda #0
         jsr SETNAM
@@ -135,4 +135,5 @@ db9:    .byte 0
 d01:    .byte 0
 dj:     .byte 0
 derr:   .byte 0, 0
+dedv:   .byte 8                 ; the device whose error channel is read
 dend:

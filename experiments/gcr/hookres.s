@@ -69,7 +69,12 @@ hm5:    lda pat
         lda pat + 1
         cmp #$a0
         beq hpv
-hm6:    lda $b9                 ; ours from here: the state that is put back on every way out
+hm6:    jsr hbus                ; another device on the bus would answer the up-link's ATN edges: rst 11, the
+        bcs hm9                 ; original ILOAD before drive 8 leaves its DOS
+        lda #11
+        sta rst
+        bne hpv
+hm9:    lda $b9                 ; ours from here: the state that is put back on every way out
         sta hsa
         lda $02
         sta hz
@@ -275,6 +280,8 @@ uhi:    .byte >UT1, >UT2, >UT3, >UT4
 ubs:    .byte $07, $0f, $07, $0f
 umc:    .byte $40, $80, $04, $08
 umd:    .byte $10, $20, $01, $02
+
+        .include "bus.inc"      ; hbus
 
 ; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): M-R $22, 1 (the DOS's track
 ; for drive 0: srv5 starts from it, fast2.md lane G; quit5 parks and sets it). 0 (the DOS reset and never

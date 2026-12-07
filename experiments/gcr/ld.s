@@ -88,7 +88,11 @@ rl:     lda (src),y
         jsr clock
         jsr mkut
         jsr t0go
-        jsr kboot
+        jsr hbus
+        bcs kb0
+        lda #11                 ; another device on the bus: drive 8 still in its DOS
+        jmp fback
+kb0:    jsr kboot
         bcc kb1
         lda #1                  ; a KERNAL call or the ID failed: the drive is still in its DOS
         jmp fback
@@ -204,6 +208,12 @@ ubs:    .byte $07, $0f, $07, $0f
 umc:    .byte $40, $80, $04, $08
 umd:    .byte $10, $20, $01, $02
 
+LISTEN = $ffb1
+UNLSN  = $ffae
+.macro kcall t
+        jsr t
+.endmacro
+        .include "bus.inc"
 kf:     jsr CLRCHN
         sec
         rts
@@ -1578,7 +1588,8 @@ logn:   .byte 0
 
 ; the results (the test reads them by label)
 rst:    .byte 0                 ; 0 fast; else the fallback's reason (1 KERNAL/ID, 2 boot, 3 session, 4 a track,
-                                ; 5 the DOS, 6 the directory, 7 the load address or size, 8 the chain)
+                                ; 5 the DOS, 6 the directory, 7 the load address or size, 8 the chain,
+                                ; 9 RUN/STOP and 10 the ID (HOOK), 11 another device on the bus)
 rg15:   .byte 0
 frm:    .word 0
 tms:    .res 20                 ; tb, tr, tq, tk (BENCH), td
