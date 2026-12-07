@@ -112,6 +112,8 @@ hm8:    lda $fffa,x             ; for the load, an RTI each
         jsr hcp1
         jsr kboot
         bcc hb1
+        lda #1                  ; rst 1: a KERNAL call, the error channel or the ID
+        sta rst
         jmp hpass               ; the DOS untouched (I0 aside): the original ILOAD
 hb1:    ldx #12
         jsr snap                ; tk: the I0, the M-W and the M-E
