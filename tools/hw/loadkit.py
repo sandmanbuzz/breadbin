@@ -52,6 +52,7 @@ INSTALL = {0: "ok", 1: "the ROM's LOAD of H failed", 2: "H's bytes differ from t
 SOFTIEC = ("SoftIEC Drive Settings", "IEC Drive")
 BUSID = ("Drive A Settings", "Drive Bus ID")
 KERNALROM = ("C64 and Cartridge Settings", "Kernal ROM")
+LOGONLY = (("U64 Specific Settings", "System Mode"), ("U64 Specific Settings", "CPU Speed"))
 
 
 def pattern(n, seed=SEED):
@@ -246,6 +247,7 @@ def run(u, kit, wait, log, writer=None, sleep=time.sleep, clock=time.time):
     saved = snapshot(u)
     log("before: drives %s, software IEC %s, drive A bus %s, KERNAL %s" % (
         saved["drives"], saved["config"][SOFTIEC], saved["config"][BUSID], cfg_get(u, KERNALROM)))
+    log(", ".join("%s %r" % (i[1], cfg_get(u, i)) for i in LOGONLY))
     res, code, restored = None, 2, False
     try:
         if writer:

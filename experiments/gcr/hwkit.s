@@ -102,26 +102,6 @@ s1:     ldx #$ff
         jsr SETMSG              ; no KERNAL messages
         lda #147
         jsr CHROUT
-        ldx #0
-        lda #>RES
-        sta s1c + 2
-        lda #0
-s1c:    sta RES,x
-        inx
-        bne s1c
-        inc s1c + 2
-        ldy s1c + 2
-        cpy #>BASE0
-        bne s1c
-        ldx #3
-s1m:    lda magic,x
-        sta RES,x
-        dex
-        bpl s1m
-        lda $02a6
-        sta RES + H_VIDEO
-        lda #SOAK
-        sta RES + H_SOAK
         lda $dd0e               ; CIA 2's TOD from 0: wall time per step (50 Hz on PAL)
         and #$7f
         ldx $02a6
@@ -158,7 +138,7 @@ s1w:    lda $a2
         lda #0
         jsr LOAD
         bcc s1l
-        sta RES + H_INSTA
+        sta insta
         lda #1
         jmp ifail
 s1l:    lda $ae
@@ -208,7 +188,8 @@ s1i:    jsr $080d               ; the installer: returns with ILOAD hooked
         beq s1go
 s1nh:   lda #3
         jmp ifail
-s1go:   lda #<mainsrc
+s1go:   jsr hinit
+        lda #<mainsrc
         sta ptr
         lda #>mainsrc
         sta ptr + 1
@@ -227,7 +208,12 @@ s1v:    lda (ptr),y
         dex
         bne s1v
         jmp main
-ifail:  sta RES + H_INST
+ifail:  pha
+        jsr hinit
+        pla
+        sta RES + H_INST
+        lda insta
+        sta RES + H_INSTA
         lda #'F'
         sta RES + H_PASS
         lda #$0d
@@ -238,6 +224,28 @@ ifail:  sta RES + H_INST
         lda #2
         sta $d020
 ihang:  jmp ihang
+; hinit: the header and the records. Not before H is in and gone: H's PRG spans $0801-$2522.
+hinit:  lda #>RES
+        sta s1c + 2
+        lda #0
+        tax
+s1c:    sta RES,x
+        inx
+        bne s1c
+        inc s1c + 2
+        ldy s1c + 2
+        cpy #>BASE0
+        bne s1c
+        ldx #3
+s1m:    lda magic,x
+        sta RES,x
+        dex
+        bpl s1m
+        lda $02a6
+        sta RES + H_VIDEO
+        lda #SOAK
+        sta RES + H_SOAK
+        rts
 s1pr:   stx s1p + 1
         sty s1p + 2
         ldx #0
@@ -249,6 +257,7 @@ s1p:    lda $ffff,x
 s1pe:   rts
 f1:     .byte 0
 f2:     .byte 0
+insta:  .byte 0
 magic:  .byte "HWK1"
 hname:  .byte "H"
 title:  .byte "LOADKIT: INSTALL H, THEN LOAD AND CHECK", 13, 0
@@ -258,7 +267,8 @@ mainsrc:
 ; ---- the main part, at $0900 (below SA 0's area; H's transient part is done with) ----
         .org $0900
 mstart:
-main:   lda #0
+main:   jsr todhz               ; the installer's frame clock wrote CRA
+        lda #0
         sta idx
 next:   ldx idx
         cpx #NFIX
@@ -424,6 +434,7 @@ ds5:    lda $dd04,x
         sta cur + 20,x
         dex
         bpl ds5
+        jsr todhz
         lda $90
         sta cur + 8
         lda $ae
@@ -471,6 +482,15 @@ ds6:    jsr judge
         inc RES + H_FAILS
 ds7:    jsr commit
         jmp report
+
+; todhz: CIA 2's TOD input is 50 Hz on PAL (CRA bit 7; the hook's own writes of $DD0E clear it)
+todhz:  lda $dd0e
+        and #$7f
+        ldx $02a6
+        beq th1
+        ora #$80
+th1:    sta $dd0e
+        rts
 
 ; commit: cur to record H_NREC - 1
 commit: lda RES + H_NREC
@@ -765,7 +785,6 @@ rp0:    lda cur + 20,x
         sta tens
         sta tens + 1
         ldx #0
-        lda cur
         lda $02a6
         bne rp1
         ldx #4
@@ -800,7 +819,7 @@ rp1:    sec
         cld
         jmp rp1
 rp2:    lda tens + 1            ; sss.t
-        jsr pnib
+        jsr phex
         lda tens
         lsr
         lsr
