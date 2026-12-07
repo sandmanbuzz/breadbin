@@ -957,6 +957,27 @@ de8:    lda zp
 ; to its d1; own[i] is $FF while they are written and s once the XOR holds.
 arj1:   jmp arj
 facc:
+.ifdef RSCT
+        lda trk                 ; a test's fault on track RSCT: every other record marked rescued (srv5's
+        cmp #RSCT               ; late block, which VICE never sends), and once, sector MISS labelled MISSL
+        bne fai                 ; (the drive's window off)
+        lda #1
+        sta rsf
+        lda s
+        cmp #MISS
+        bne fat
+        lda mso
+        bne fat
+        inc mso
+        lda #MISSL
+        sta s
+        bne fai
+fat:    lda rtg
+        eor #1
+        sta rtg
+        sta rsf
+fai:
+.endif
 .ifdef BADT
         lda trk                 ; the fallback's test: one sector never accepted
         cmp #BADT
@@ -1395,6 +1416,10 @@ nacc:   .byte 0                 ; blocks the walk accepted
 nplc:   .byte 0                 ; blocks placed (a block asked again counts again)
 nrej:   .byte 0
 nres:   .byte 0
+.ifdef RSCT
+mso:    .byte 0
+rtg:    .byte 0
+.endif
 sesf:   .byte 0
 s01:    .byte 0
 sdd00:  .byte 0
