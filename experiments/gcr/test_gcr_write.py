@@ -2415,6 +2415,102 @@ def dtb_file(seed=918):
     return bytes([0x00, 0x20]) + bytes(rnd.randrange(256) for _ in range(0xCF9C - 0x2000))
 
 
+def drive_roms():
+    """{name: bytes} of the 1541 ROMs at hand: VICE's (the container's), tools/ci's ROM and JiffyDOS dirs."""
+    out = {}
+    home = os.path.expanduser("~/.cache/breadbin-ci")
+    for d in ("/usr/share/vice/DRIVES", os.path.join(home, "roms", "DRIVES"), "/jiffy", os.path.join(home, "jiffy")):
+        for n in ("dos1541-325302-01+901229-05.bin", "dos1541ii-251968-03.bin", "JiffyDOS_1541-II.bin"):
+            p = os.path.join(d, n)
+            if n not in out and os.path.isfile(p):
+                with open(p, "rb") as f:
+                    out[n] = f.read()
+    return out
+
+
+class Quit5(unittest.TestCase):
+    """quit5.s (ld.s's QUIT) on py65 against each 1541 ROM at hand: from RAM full of noise, the stub (its
+    seek an RTS) reaches $EB25 (past $EB22's LDX #$45, TXS) with $0000-$07FF, VIA 1's ports and A/X/Y/SP/P as the
+    ROM's own reset from $EAA0 leaves them; GBAD, or one byte of the self-test changed, or $EB22 not a stock
+    entry: the stub takes jmp ($fffc) and never runs $EAEA."""
+
+    def run_to(self, mem, pc, stops, limit=4000000):
+        from py65.devices.mpu6502 import MPU
+        m = MPU()
+        m.memory[:] = mem
+        m.pc = pc
+        n = 0
+        while m.pc not in stops and n < limit:
+            m.step()
+            n += 1
+        self.assertIn(m.pc, stops, "py65: no stop within %d instructions" % limit)
+        return m, n, m.processorCycles
+
+    def stub(self, gbad=False):
+        from test_gcr_drive import build_org
+        with tempfile.TemporaryDirectory() as tmp:
+            q, qa, ql = build_org(os.path.join(LAB, "quit5.s"), tmp, ("SEEK=$0300",) + (("GBAD",) if gbad else ()))
+        return q, qa
+
+    def image(self, rom, q, qa, seed):
+        rnd = random.Random(seed)
+        mem = [rnd.randrange(256) for _ in range(0x10000)]
+        mem[0x10000 - len(rom):] = list(rom)
+        mem[0x0300] = 0x60                      # SEEK: an RTS
+        mem[qa:qa + len(q)] = list(q)
+        return mem
+
+    def state(self, m):
+        return (bytes(m.memory[0:0x0800]), bytes(m.memory[0x1800:0x1804]), m.a, m.x, m.y, m.sp, m.p)
+
+    def test_quit5(self):
+        roms = drive_roms()
+        if not roms:
+            self.skipTest("no 1541 ROM (tools/setup-vice-roms.sh)")
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        q, qa = self.stub()
+        print("quit5: %d bytes; ROMs %s" % (len(q), sorted(roms)), file=sys.stderr)
+        for name, rom in sorted(roms.items()):
+            for seed in (1, 2):
+                mem = self.image(rom, q, qa, seed)
+                ref, _, cref = self.run_to(mem, 0xEAA0, (0xEB25,))
+                got, _, cgot = self.run_to(mem, qa, (0xEB25, 0xEAA0))
+                self.assertEqual(got.pc, 0xEB25, "%s: the guard refused a stock ROM" % name)
+                self.assertEqual(self.state(got), self.state(ref), "%s: the state at $EB25" % name)
+                print("quit5 %s seed %d: the reset %d cycles, the stub %d" % (name, seed, cref, cgot), file=sys.stderr)
+            refuse = [("GBAD", self.stub(True)[0], rom)]
+            for a in (0xEAA0, 0xEAB4, 0xEAE9, 0xEAEA, 0xEB21, 0xFF10, 0xFF1F, 0xEB23, 0xEB24):
+                r = bytearray(rom)
+                r[a - (0x10000 - len(rom))] ^= 0x01
+                refuse.append(("$%04x" % a, q, bytes(r)))
+            r = bytearray(rom)
+            o = 0x10000 - len(rom)
+            if r[0xEB22 - o] == 0x4C:
+                r[0xFF4C - o] ^= 0x01               # the 1541-II's TXS at $FF4C
+                refuse.append(("$ff4c", q, bytes(r)))
+            for what, qq, rr in refuse:
+                mem = self.image(rr, qq, qa, 3)
+                got, _, _ = self.run_to(mem, qa, (0xEAA0, 0xEAEA))
+                self.assertEqual(got.pc, 0xEAA0, "%s %s: the guard let a changed ROM through" % (name, what))
+
+    def test_frame(self):
+        """ld.s's QUIT frame: a LOAD (op 2) of quit5 to KR_PAGE that jumps there, with its check byte."""
+        sys.path.insert(0, LAB)
+        import ldtool
+        _, _, frame, q = ldtool.drive_side()
+        s5 = Srv5("test_boot_and_read")
+        self.assertEqual(len(frame), 26)
+        self.assertEqual(frame[0] & 1, 0)
+        self.assertNotEqual(frame[0], 0)
+        self.assertEqual((-frame[20] & 255 or 256), len(q))
+        self.assertEqual(frame[21] | frame[22] << 8, (s5.KR_PAGE - frame[20]) & 0xFFFF)
+        self.assertEqual(frame[23] | frame[24] << 8, s5.KR_PAGE)
+        x = Srv4.SEED
+        for v in frame:
+            x ^= v
+        self.assertEqual(x, 0)
+
+
 class Hook(unittest.TestCase):
     """The resident ILOAD hook (ld.s with HOOK; fast2.md, "Resident LOAD (loader lane F)"). VICE autostarts H
     (ldtool --test: the installer, then hookdrv.s waiting for a step) from a D64 that holds H and X, a
@@ -2445,9 +2541,9 @@ class Hook(unittest.TestCase):
             v._cmd("> %04x %s" % (a + i, " ".join("%02x" % b for b in data[i:i + 32])))
         v._cmd("x")
 
-    def start(self, tag):
+    def start(self, tag, gbad=False):
         prg = dtb_file()
-        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H")
+        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H", gbad=gbad)
         img = os.path.join(ROOT, "build", "hook_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2538,6 +2634,8 @@ class Hook(unittest.TestCase):
                 self.assertEqual(rec["nacc"], r["nblk"])
                 self.assertEqual(rec["b9"], 0x60)
                 self.check_dtb(v, prg, rec, what)
+                tq = (rec["t"][4] - rec["t"][3]) / self.hz()
+                self.assertLess(tq, 0.5, what + ": QUIT %.3f s: quit5's guard refused the stock ROM" % tq)
             fast = rec["cycles"]
             hook = self.peek(v, 0x0330, 2)
             self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
@@ -2546,6 +2644,22 @@ class Hook(unittest.TestCase):
             self.poke(v, 0x0330, hook)
             self.check_dtb(v, prg, rec, "ROM")
             print("hook: %.1fx the ROM's LOAD" % (rec["cycles"] / fast), file=sys.stderr)
+        finally:
+            v.close()
+
+    def test_guard(self):
+        """quit5's guard refusing (GBAD: a wrong sum): QUIT is the stock reset (its self-test, about 1 s more),
+        and the next LOAD still takes the fast path, byte-exact."""
+        v, r, prg = self.start("guard" + ("15" if self.RG15 else ""), gbad=True)
+        L = r["labels"]
+        try:
+            for what in ("guard first", "guard second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+                tq = (rec["t"][4] - rec["t"][3]) / self.hz()
+                self.assertGreater(tq, 1.0, what + ": QUIT %.3f s: the self-test ran" % tq)
         finally:
             v.close()
 

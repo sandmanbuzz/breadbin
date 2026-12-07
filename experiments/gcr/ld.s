@@ -1199,14 +1199,22 @@ fb6:    lda xs
         inc nres
 fb7:    jmp aex
 
+; quit: QUIT as a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without its
+; self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane G)
 quit:   ldx #CMDN - 1
 qu1:    lda qframe,x
         sta cmdb,x
         dex
         bpl qu1
+        lda #<qstub
+        sta ldp
+        lda #>qstub
+        sta ldp + 1
+        lda #<(qend - qstub)
+        sta nld
         lda #0
         sta nblk
-        jmp prd
+        jmp pld
 
 .ifndef HOOK
 ; rest: the KERNAL's state back: CIA 1 timer A (the jiffy IRQ: h4 ran it from $FFFF and stopped it), the
@@ -1532,7 +1540,7 @@ us:     .res 21
 tu:     .res 21
 l0:     .res 21
 l1:     .res 21
-        .include "ldres.inc"    ; ldtool.py: perm, qframe, pat (the name, 16 bytes, $A0 padded)
+        .include "ldres.inc"    ; ldtool.py: perm, qframe and qstub (QUIT: quit5.s), pat (the name, $A0 padded)
 .ifdef HOOK
         .include "hookres.s"
 .else

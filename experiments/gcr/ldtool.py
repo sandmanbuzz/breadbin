@@ -66,11 +66,19 @@ def assemble(tmp, defs):
         return f.read(), labels_of(lbl)
 
 
-def drive_side():
-    """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start)."""
+def drive_side(gbad=False):
+    """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
+    its LOAD frame and quit5.s for it). gbad: quit5's guard with a wrong sum (the fallback's test)."""
     import test_gcr_write as tw
-    c = tw.Srv5("test_boot_and_read").build()
-    return c["boot"], c["imga"] + c["imgb"]
+    from test_gcr_drive import build_org
+    s5 = tw.Srv5("test_boot_and_read")
+    c = s5.build()
+    with tempfile.TemporaryDirectory() as tmp:
+        q, qa, _ = build_org(os.path.join(LAB, "quit5.s"), tmp,
+                             ("SEEK=%d" % c["srvl"]["seek"],) + (("GBAD",) if gbad else ()))
+    assert qa == s5.KR_PAGE and 0 < len(q) <= 256, "ld: quit5 must fit KR_PAGE"
+    frame = s5.load(c["gen_tabs"], 0x02, 18, [0], len(q), qa, qa)
+    return c["boot"], c["imga"] + c["imgb"], frame, q
 
 
 def dir_first(d, name):
@@ -88,7 +96,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -97,7 +105,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     boot.s waits for more, no session (the test of reason 3). LD's directory entry goes first (autostart).
     hook: the resident ILOAD hook instead (ld.s with HOOK: hookins.s, hookres.s; fast2.md, "Resident LOAD
     (loader lane F)"), at $E000 under the KERNAL; test: with the VICE tests' driver (hookdrv.s). The hook finds
-    any name at run time: pattern only seeds pat.
+    any name at run time: pattern only seeds pat. gbad: quit5's guard refuses (drive_side).
     Returns {prg, d64, labels, chain, rbase, ...}."""
     base_defs = (("HOOK",) + (("TEST",) if test else ())) if hook else ()
     load = prg[0] | prg[1] << 8
@@ -115,16 +123,11 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.add(name, prg, k)
     for nm, data in after:
         disk.add(nm, data, k)
-    boot, img = drive_side()
+    boot, img, qframe, qstub = drive_side(gbad)
     if nostart:
         assert img[-3:] == bytes([1, 0, 0]), "ld: the stream's last record is not JSR $0100"
         img = img[:-3]
     g = gen_tabs
-    q = [0, 0, g.rd_perm(0), 0] + [0] * 21
-    x = 0xA5
-    for v in q:
-        x ^= v
-    qframe = bytes(q + [x])
     with tempfile.TemporaryDirectory() as tmp:
         g.write_rx(os.path.join(tmp, "rxtab.inc"), g.SND_KR)
         with open(os.path.join(tmp, "ld_boot.bin"), "wb") as f:
@@ -134,6 +137,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
+            f.write("qstub: .byte %s\nqend:\n" % ",".join(str(b) for b in qstub))
             f.write("pat: .byte %s\n" % ",".join(str(b) for b in pattern.ljust(16, b"\xa0")))
         with open(os.path.join(tmp, "ldname.inc"), "w") as f:
             f.write(".byte %s\n" % ",".join(str(b) for b in pattern))
