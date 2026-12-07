@@ -812,7 +812,7 @@ One command a track, no block rejected, no rescue (`nres` 0); the hook costs no 
 **What the numbers leave out.** LD itself is a 22 to 24-block PRG (566 bytes of transient code, boot.s 118, srv5's stream 1,770, the resident part 3.1 to 3.6 K: h4 1,849 with U and a 256-byte U2 that ships as zeros, the loader's own 876, the chain 2 bytes a block), and the KERNAL loads it at about 390 B/s: about 15 s before the table's first row. Counted from `LOAD"LD"`, 120 blocks take about 24 s against 77 (3.2×), 177 about 26.5 s against 117 (4.4×). Shrinking LD (a small first stage, no unused h4 entries, U2 built at run time) is the next lever, before any wire work.
 
 **Contracts and limits.**
-- The up-link is ATN, so drive 8 must be alone on the bus or every other device silenced; the loader does not silence anything (the VICE runs have drive 8 only). A silencer (sil.s, sil81.s) before the boot is the missing piece for a real bus.
+- The up-link is ATN, so drive 8 must be alone on the bus or every other device silenced; the loader does not silence anything (the VICE runs have drive 8 only). A silencer (sil.s, sil81.s) before the boot is the missing piece for a real bus. Lane H: LD now probes the bus first and falls back (rst 11) when another device answers.
 - Interrupts are off from the boot to QUIT, so the jiffy clock stops for about 8 s; the KERNAL's timer is restarted, not corrected. CIA 2's timers keep running and its interrupt mask is cleared (RS-232 unused). The file must end below the resident part (`$BB00` at 177 blocks; ldtool refuses otherwise), and `$CA00`-`$CFFF` is used.
 - No stop-offset learning (the Seeker): the drive count is the track, as srv5 keeps it from the DOS's `$22`. The physical 1541's stop offset (hardware-notes) would show as `$FF` records and then the fallback.
 - The checks are an XOR and the chain, not a CRC; the disk ID comes from the DOS's own memory (a disk swapped between the LOAD of LD and its run is not caught).
@@ -1226,7 +1226,7 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
   - CIA 1 timer A is restarted, not corrected.
   - TOD keeps running, so DTB's own timing is unaffected.
   - CIA 2's timers keep running.
-- *The bus:* drive 8 must be alone, or every other device silenced, because the up-link is ATN. This is lane B's limit, not handled here.
+- *The bus:* drive 8 must be alone, because the up-link is ATN. Since lane H the hook checks this first and gives the LOAD to the ROM when another device answers ("Other devices (lane H)").
 - *Unsupported:* RS-232 (CIA 2's NMIs go to the RTI).
 - *Untested:* JiffyDOS ROMs, sprites during the transfer, a second drive.
 
@@ -1314,3 +1314,68 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 8. *Deviations from the brief* (the `M-R $22`, the `I0` when it is 0; a swapped disk loads fast with its own ID). Brought to the owner; both stated above.
 9. *No disk and open door untested.* Fixed: `Hook.test_nodisk` (detached between LOADs): reason 10, FILE NOT FOUND, about 8 s, no hang; the disk back, the next LOAD fast.
 10. *ldtool's page-5 assert.* Fixed: no fast chunk may touch `$0500`-`$05FF`.
+
+## Other devices (lane H, 2026-12-07)
+
+**The failure.** Once its drive code runs, the hook (and LD) uses ATN as a data line. Every other device on the bus takes the ATN edges as the start of a command and holds DATA. With a second drive on the bus, the LOAD ended in DEVICE NOT PRESENT with drive 8 left outside its DOS, and a second LOAD hung. The owner's bench always has one: a 1581-compatible with JiffyDOS.
+
+**1. Never break: probe, then fall back** (`bus.inc`, `hbus`; used by `hookres.s` and by `ld.s` without `HOOK`).
+- *When:* before anything of ours reaches drive 8. In the hook it runs before the state save and the `M-R $22`. In LD it runs before `kboot`.
+- *How:* for n = 4 to 30, except 8: the KERNAL's `LISTEN n`, then `UNLSN`.
+  - `LISTEN` leaves ATN held. A device that is not n takes the byte, then lets go of DATA. So `UNLSN` finds no acknowledge (ST `$80`) unless n holds DATA as a listener (ST 0).
+  - Any other ST means that when `UNLSN` started, a device was still holding DATA over the LISTEN byte and nobody took the next byte (ST `$03`). VICE shows this with only drive 8 on the bus, right after autostart's LOAD and right after QUIT's DOS reset. The first version read "bit 7 clear" as present, so `Ld` and `HookNtsc.test_dtb` fell back about one run in three.
+  - That n is now asked again, up to 8 times. If it never gives `$80` or 0, it counts as present, so an unclear bus costs speed, never the bus.
+- *If a device answers:* rst 11, and the stock LOAD runs before drive 8 has left its DOS. The hook passes the call to the original `ILOAD`; LD takes `fback`, the KERNAL's LOAD from the cassette buffer and its RUN.
+- *Why `LISTEN`/`UNLSN` and not busscan's `LISTEN`/`SECOND 15`/`UNLSN`:* one byte fewer per device, and no secondary address reaches the device that answers. busscan's form is the one proven on hardware; this one has run only on VICE.
+- *Cost* (VICE, 26 devices absent, no retries): about 3.8 ms a device, about 0.1 s a LOAD. Bytes: the hook's resident part grows by 85 (5,712 to 5,797). LD's transient part grows by 63 (6,976 to 7,039 bytes on disk); its resident part is unchanged (4,446).
+- *Tests* (VICE, `Hook`, `HookNtsc`; each LOAD is byte-exact with the ROM's own result and checked with `check_dtb`):
+  - `test_drive9` (a 1541 as drive 9), `test_drive9_1581` (a 1581 as drive 9), `test_drive11` (a 1541 as drive 11): two LOADs each, both rst 11. The other drive's error channel answers `73` (its power-on message, unread) and then `00`. A third LOAD reads drive 8's channel: `00`.
+  - `test_printer`: VICE's IEC printer as device 4, two LOADs, both rst 11. Drive 8's error channel then reads `00`.
+  - `LdDrive9`: LD with a 1541 as drive 9: rst 11, then the KERNAL loads X and RUNs it.
+  - Each fallback is the ROM's speed, about 112 s for the 177-block DTB file.
+
+**2. Stay fast: silencing other drives. Not built. The reasons, by drive:**
+- *How Krill does it* (`krill-loader-v194`, BSD-3, read but not copied).
+  - The installer scans the bus (`drvlistn`, then `READSS`) and identifies each drive by `M-R`: `$E5C6` '4' is a 1541, '7' a 1570/71; `$FEA4` 'f'/'h' a CMD FD/HD; `$A6E9` '8' a 1581.
+  - It uploads a silencer to every passive drive. On a 1541 it mirrors ATN into ATNA; on a 1581 it clears the ATNA enable (`$4001` bit 4).
+  - A passive drive leaves its silencer through a watchdog, `jmp ($fffc)`: a reset, not a return to its DOS. A drive it cannot identify is an install error.
+- *1541, 1541-II and JiffyDOS 1541-II* (`sil.s`, ours, returns to the DOS): not clearly safe with srv5 and h4. It was proven against Srv3 and `rxs3` only. Not shown:
+  - the wake rule against `pss`'s DATA-level session start;
+  - its 13-cycle DATA glitch against the W2 up-link and `fs5`'s preambles;
+  - the "no ordinary IEC while live" rule. The hook's own `I0`, `M-R` and error-channel read are ordinary IEC to drive 8, so they would have to move before the install or after the exit. The install-order lesson ("Path step 3": 33 of 56 runs bad when `M-W` followed a live `sil.s`) shows that this is not free.
+- *1581, FNX-1591 and JiffyDOS 1581* (`sil81.s`): possible, not clearly safe.
+  - It leaves on 26.9 ms of CLK and DATA held with ATN released. h4's `pex` exit holds them for 50 ms, which would end it (fine as the last act, but not proven as the exit signal).
+  - Neither srv5's command waits nor the hook's error-channel read has been shown to stay under 26.9 ms of such a hold.
+  - It needs a `#` buffer opened without the caller's `OPEN` table, and closed again.
+  - It needs the exit signal on every way out: `rok`, `fback`, the RUN/STOP path and the error paths. A host lost mid-LOAD (a reset without the bus reset, as an Ultimate's menu can do) leaves the 1581 deaf until it is power-cycled.
+  - Never run with srv5 under VICE or on hardware.
+- *1570/1571, CMD FD/HD, SD2IEC, the Ultimate's software IEC, printers:* no silencer of ours, and no safe one known (Krill's reset-out is not "usable after LOAD" for a drive whose state the user has; a printer cannot be silenced at all). They keep the fallback.
+- *Decision:* the fallback stays for every device. Building `sil81` into the hook is a lane of its own: the hold analysis of h4/srv5/fs5 against 26.9 ms; the exit on every path; VICE with a 1581 as drive 9 under srv5; then hardware with the FNX-1591.
+
+**The standalone loader** gets the same probe (`LdDrive9`). Its `boot.s` test of `$1800` (the jumpers and ATN) stays as the second line of defence.
+
+**Measured** (VICE, `Hook.test_dtb`/`HookNtsc.test_dtb`, two LOADs of the 177-block DTB file; lane G's figures from d1ea07f):
+
+| tree | PAL first | PAL second | NTSC first | NTSC second | `I0`+`M-W`+`M-E` (PAL) |
+|---|---|---|---|---|---|
+| lane G (d1ea07f) | 9.122 s | 9.367 s | 9.112 s | 9.359 s | 0.27 s |
+| lane H (the probe) | 9.195 s | 9.459 s | 9.207 s | 9.470 s | 0.365 s |
+
+**DTB 1.1** (VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each): 5,764 B/s, 14.41x, PAL and NTSC (lane G: 5,838 B/s, 14.6x). LOAD 7.8 s; load and save verified, SAVE stock. The difference is the probe.
+
+**Not run.**
+- Hardware: no physical 1541, no FNX and no drive A in this lane.
+- JiffyDOS ROMs. `LISTEN` and `UNLSN` go through the KERNAL's vectors; a JiffyDOS KERNAL answers them with its own code, which is not tested.
+- A 1571 as the other device. The container has no 1571 ROM, so VICE's drive 9 never answered: a test with one hung in the KERNAL's `TKSA` turnaround on drive 9's error channel. It was dropped as no evidence either way.
+- CMD drives, SD2IEC.
+- Smoke: lab files only.
+
+**Review (hostile, by the author).**
+1. *A device switched on, or plugged in, after the probe.* Open. It answers the session's ATN edges: the old failure (DEVICE NOT PRESENT, drive 8 out of its DOS). The window is one LOAD, about 9 s.
+2. *The retry hides a present device.* Rebutted by the protocol. A device n that is present is addressed by the `LISTEN`, so it holds DATA while the KERNAL holds CLK before `UNLSN`'s byte (ST never `$80`) and takes the byte (ST 0). A slow n gives `$03` at worst, and after 8 tries that counts as present. Runs: `test_drive9`, `test_drive9_1581`, `test_drive11` and `test_printer` give rst 11 on every LOAD, PAL and NTSC.
+3. *The retry was found by accident.* Fixed. The first version (1d74c43) took any ST without bit 7 as present. It fell back on a bus with drive 8 alone: `Ld.test_bench`, `Ld.test_no_session`, `LdZones`, `LdMissing`, `LdK5.test_bench`, `LdName.test_run` and the second LOAD of `HookNtsc.test_dtb` failed, all with rst 11. A diagnostic build showed device 17 with ST `$03` right after autostart. With the retry, all 69 tests above pass on 81d0823.
+4. *On hardware, a busy drive 8 could give `$03` longer than 8 tries.* Open, but it fails safe: the stock LOAD, slow. Only hardware can show how often this happens.
+5. *The probe talks to every device.* Rebutted: `LISTEN` and `UNLSN` carry no data and no secondary address. The other drive's error channel reads `73` (its power-on message, still unread) and then `00`, so it was not disturbed.
+6. *0.1 s on every LOAD.* Accepted: DTB 5,838 to 5,764 B/s. Probing only 9 to 11 would save most of it, but a printer at 4 and a drive at 12 or above would then break the bus. Correctness first.
+7. *JiffyDOS KERNAL.* Open: the owner's machine has one. The probe uses the KERNAL vectors, so it should hold; not run.
+8. *Device numbers 0-3 and 31.* Rebutted: 0-3 are not IEC devices, and 31 is the UNLISTEN code itself.
