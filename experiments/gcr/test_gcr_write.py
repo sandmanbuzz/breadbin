@@ -2473,7 +2473,7 @@ class Hook(unittest.TestCase):
         self.poke(v, L["dnl"], bytes([len(name)]))
         self.poke(v, L["dfil"], bytes([1 if fill else 0, dev, sa, ver, xy & 255, xy >> 8]))
         self.poke(v, 0xFFFA, self.VEC)      # RAM: the caller's, to be put back
-        low = self.peek(v, 0x0800, 0x1800)
+        low = self.peek(v, 0x0200, 0x1E00)
         self.poke(v, L["ddone"], b"\x00")
         self.poke(v, L["dgo"], b"\x01")
         self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, secs, "the LOAD", L)
@@ -2485,9 +2485,9 @@ class Hook(unittest.TestCase):
                "jiffy": g("dj")[0], "cycles": self.cycles(g("dtm", 4)), "rst": g("rst")[0], "nacc": g("nacc")[0],
                "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)]}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
-        after = self.peek(v, 0x0800, 0x1800)
-        rec["low"] = [i + 0x0800 for i in range(len(low)) if low[i] != after[i] and
-                      not L["drdy"] <= i + 0x0800 < L["dend"]]
+        after = self.peek(v, 0x0200, 0x1E00)  # $0200-$1FFF but the driver's variables and the stub's
+        rec["low"] = [i + 0x0200 for i in range(len(low)) if low[i] != after[i] and
+                      not L["drdy"] <= i + 0x0200 < L["dend"] and not 0x02A7 <= i + 0x0200 < 0x033C]
         return rec
 
     def hz(self):
@@ -2503,7 +2503,7 @@ class Hook(unittest.TestCase):
         self.assertEqual(rec["st"] & 0xBF, 0, what + ": ST")
         self.assertEqual(rec["01"], 0x37, what + ": $01")
         self.assertEqual(rec["jiffy"], 1, what + ": the jiffy clock after the return")
-        self.assertEqual(rec["low"], [], what + ": $0800-$1FFF outside the driver's variables")
+        self.assertEqual(rec["low"], [], what + ": $0200-$1FFF outside the driver's variables and the stub")
         self.assertEqual(self.peek(v, base, n), prg[2:], what + ": the loaded memory")
         hi = self.peek(v, end, 0xD000 - end)
         self.assertEqual(hi, bytes(a >> 8 for a in range(end, 0xD000)), what + ": the fill past the end")
