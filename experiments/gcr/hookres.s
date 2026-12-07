@@ -281,26 +281,7 @@ ubs:    .byte $07, $0f, $07, $0f
 umc:    .byte $40, $80, $04, $08
 umd:    .byte $10, $20, $01, $02
 
-; hbus (fast2.md, lane H): LISTEN n, UNLISTEN for n = 4..30 but 8, by the KERNAL. Every device acknowledges
-; the LISTEN byte (ATN); all but n then let go of DATA, so the UNLISTEN byte finds no acknowledge (ST bit 7)
-; unless n answers. C clear: n (bo) answered; C set: none did. $90 left 0.
-hbus:   ldy #4
-hu1:    sty bo
-        cpy #8
-        beq hu2
-        tya
-        kcall LISTEN
-        kcall UNLSN
-        lda $90
-        ldx #0
-        stx $90
-        asl                     ; C: n absent
-        bcc hu3
-hu2:    ldy bo
-        iny
-        cpy #31
-        bcc hu1
-hu3:    rts
+        .include "bus.inc"      ; hbus
 
 ; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): M-R $22, 1 (the DOS's track
 ; for drive 0: srv5 starts from it, fast2.md lane G; quit5 parks and sets it). 0 (the DOS reset and never

@@ -2384,6 +2384,23 @@ class LdBig(Ld):
     test_no_session = None
 
 
+class LdDrive9(Ld):
+    """Lane H: a 1541 as drive 9 (a blank disk). LD's bus probe finds it before drive 8 leaves its DOS (rst 11)
+    and the KERNAL loads X from the cassette buffer and RUNs it."""
+    D9 = os.path.join(ROOT, "build", "ld_LdDrive9_d9.d64")
+    EXTRA = ("-drive9type", "1541", "-9", D9)
+    RST = 11
+    test_bench = None
+    test_fallback = None
+    test_no_session = None
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.dirname(self.D9), exist_ok=True)
+        with open(self.D9, "wb") as f:
+            f.write(blank_d64())
+
+
 class LdMissing(Ld):
     """A name not in the directory: rst 6, the KERNAL's LOAD fails too (FILE NOT FOUND): NEW, READY, no hang."""
     PATTERN = b"NOPE"
