@@ -18,6 +18,10 @@ LDR   = 1                       ; h4: no org, rts from the entries
 W2    = 1
 KRS   = 1
 BHOOK = acc
+.ifdef HOOK                     ; hook.s: the resident ILOAD hook (fast2.md, "Resident LOAD (loader lane F)")
+        .include "hookcfg.inc"
+.else
+LIMIT = RBASE                   ; a fast load ends below this
 UT1   = $ca00                   ; h4 sn's tables, built at run time (mkut)
 UT2   = $cb00
 UT3   = $cc00
@@ -25,6 +29,7 @@ UT4   = $cd00
 REC   = $ce80                   ; h4's records, 5 a block, 21 at most a command
 DEST  = $cf                     ; the block's page (acc puts pg back after each block)
 BUFP  = DEST * 256
+.endif
 MAXT  = 6                       ; commands without progress (a track, the directory) before the fallback
 
 SETLFS = $ffba
@@ -43,6 +48,9 @@ src    = $fb                    ; h4's ip
 zp     = $fd                    ; a pointer
 
 ; ---- the transient part ----
+.ifdef HOOK
+        .include "hookins.s"
+.else
         .org $07ff
         .word $0801
         .word bl1, 10
@@ -298,10 +306,15 @@ BOOTN   = * - boot
 .assert BOOTN < 256, error, "ld: boot.s"
 img:    .incbin "ld_img.bin"    ; srv5's records (test_gcr_write.Srv5.build: imga, then imgb)
 IMGN    = * - img
+.endif
 resld:
 
 ; ---- the resident part ----
         .org RBASE
+.ifdef HOOK
+hsig:   .byte SIG0, SIG1        ; the stub checks these before it jumps in
+        jmp hmain
+.endif
         .include "h4.s"
 
 ; Lane C: the file is found by name in the directory and read along its T/S chain by prediction (lane A's
@@ -613,7 +626,11 @@ jbase:  sta w1
         rts
 
 ; cmd: one READ of trk for the smap set; ncmd counts
-cmd:    jsr mkcmd
+cmd:
+.ifdef HOOK
+        jsr hstop               ; RUN/STOP between commands: QUIT and BREAK
+.endif
+        jsr mkcmd
         lda wcnt
         sta nblk
         lda #$80                ; no sector: no rescue on a first record
@@ -626,8 +643,10 @@ cmd:    jsr mkcmd
         rts
 
 rmain:  lda #0
+.ifndef HOOK
         sta $0801               ; RUN only if a program lands at $0801 (run)
         sta $0802
+.endif
         sta jj
         sta tries
         lda #$80
@@ -705,6 +724,7 @@ r7:     lda #7                  ; the load address or the size: not for the fast
 r8:     lda #8                  ; the chain is broken (a loop, a link off the disk), or nothing to ask
         jmp fback
 
+.ifndef HOOK
 rok:    ldx #4
         jsr snap                ; tr: every block read
         lda eb                  ; the end: base(eb - 1) + el + 1
@@ -736,6 +756,7 @@ rm5:    ldx #8
         lda fend
         ldx fend + 1
         jmp run
+.endif
 
 ; dwk: the directory walk from 18/1: A 0 more (a block not read yet), 1 found (ftk, fsc, nn); carry set: not
 ; found or the directory broken
@@ -1050,6 +1071,9 @@ fa9:    ldx BUFP,y
         bne fa9
         cmp ckw
         bne arj2
+.ifdef HOOK
+        jsr lafix               ; SA 0: the caller's address replaces the file's
+.endif
         lda BUFP + 3
         cmp #$04
         bcc fbad                ; below $0400: the KERNAL's tables, the stack, zero page
@@ -1059,7 +1083,7 @@ fa9:    ldx BUFP,y
         tax
         lda BUFP + 3
         adc #0
-        cmp #>RBASE
+        cmp #>LIMIT
         bcs fbad                ; block 0 must fit below the resident part
         lda BUFP + 2
         sta ldl
@@ -1070,11 +1094,11 @@ fa9:    ldx BUFP,y
         sta ldh
         sbc #0
         sta lm4h
-        lda #<(RBASE + 2)       ; jmx: blocks j < jmx fit whole (LOAD - 2 + 254 (j + 1) <= RBASE)
+        lda #<(LIMIT + 2)       ; jmx: blocks j < jmx fit whole (LOAD - 2 + 254 (j + 1) <= LIMIT)
         sec
         sbc ldl
         sta w0
-        lda #>(RBASE + 2)
+        lda #>(LIMIT + 2)
         sbc ldh
         sta w1
         ldx #0
@@ -1167,6 +1191,7 @@ qu1:    lda qframe,x
         sta nblk
         jmp prd
 
+.ifndef HOOK
 ; rest: the KERNAL's state back: CIA 1 timer A (the jiffy IRQ: h4 ran it from $FFFF and stopped it), the
 ; bus port as the KERNAL left it, the file table (lfn 15 was never closed: the drive reset it), IRQs on
 rest:   sei
@@ -1188,6 +1213,7 @@ re2:    sta $dc04
         sta $dd02
         cli
         jmp CLALL
+.endif
 
 ; dwait: the DOS back after QUIT (its reset). Not the KERNAL's LISTEN: an ATN that falls while the drive
 ; resets is an edge its DOS never sees, the 1541's ATN acknowledge holds DATA in hardware, and the KERNAL waits
@@ -1231,6 +1257,7 @@ dw6:    lda $dd00
         sta $dd00
         rts
 
+.ifndef HOOK
 ; fback: the fallback, A the reason: QUIT if a session ran, the KERNAL back, then LOAD"NAME",8,1 by the ROM
 ; from the cassette buffer (tramp): the file may be loaded over the resident part (too big for the fast path)
 fback:  sta rst
@@ -1312,9 +1339,13 @@ kload:  lda #1
         lda #0
         jmp LOAD
 name:   .include "ldname.inc"
+.endif
 
 ; snap: the 32-bit cycle count (CIA 2's timers, t0go) into tms + X (X 0, 4, 8, 12, 16), little-endian, counting
 ; down from $FFFFFFFF; stopped while it is read, a few cycles lost a snap
+.if .defined(HOOK) .and .not .defined(BENCH)
+snap:   rts                     ; the product hook leaves CIA 2's timers alone
+.else
 snap:   lda #$00
         sta $dd0e
         lda $dd04
@@ -1340,8 +1371,10 @@ t0go:   lda #$7f
         lda #$11
         sta $dd0e
         rts
+.endif
 
 .ifdef BENCH
+.ifndef HOOK
 ; bench: the test reads the file's memory (bst 1), pokes bgo 1; the KERNAL's LOAD of the same file, timed
 ; (tk, its end at kend); bst 2; the test compares again and pokes bgo 2; then RUN as usual
 bench:  inc bst
@@ -1359,6 +1392,7 @@ bn2:    lda bgo
         cmp #2
         bne bn2
         rts
+.endif
 ; blog: a command's record, 7 bytes: trk, n, h4's res, the first and the last record's end (REC + 2, + 3)
 blog:   ldx logn
         cpx #LOGMAX * 7
@@ -1391,7 +1425,9 @@ bl8:    txa
         sta logn
 bl9:    rts
 LOGMAX  = 28
+.ifndef HOOK
 log     = $0334                 ; the cassette buffer up to $03F7: the file loads at $0400 or above
+.endif
 bst:    .byte 0
 bgo:    .byte 0
 kend:   .word 0
@@ -1468,6 +1504,9 @@ tu:     .res 21
 l0:     .res 21
 l1:     .res 21
         .include "ldres.inc"    ; ldtool.py: perm, qframe, pat (the name, 16 bytes, $A0 padded)
+.ifdef HOOK
+        .include "hookres.s"
+.else
 ; run: A/X the end; BASIC's pointers as LOAD sets them, BASIC back in, RUN if a program landed at $0801
 ; (zeroed before the read), else READY. Last, above $C000: the store to $01 puts BASIC's ROM back over
 ; RBASE..$BFFF
@@ -1488,9 +1527,12 @@ ptrs:   sta $2d                 ; BASIC's end pointers as LOAD sets them, A/X th
 ready:  lda s01
         sta $01
         jmp ($a002)             ; READY
+.endif
 rend:
 .assert ip = src, error, "ld: h4's ip"
+.ifndef HOOK
 .assert run >= $c000, error, "ld: run under BASIC's ROM"
+.endif
 .ifndef SIZE                    ; ldtool's first pass, for the size
 .assert rend <= UT1, error, "ld: the resident part runs into UT1"
 .assert (RBASE & $ff) = 0 .and RBASE + ((rend - RBASE + 255) & $ff00) <= UT1, error, "ld: relocation's pages"
