@@ -2718,6 +2718,73 @@ class Hook(unittest.TestCase):
         finally:
             v.close()
 
+    def dmem(self, v, a):
+        """One byte of drive 8's RAM."""
+        out = v._cmd("m 8:%04x 8:%04x" % (a, a))
+        v._cmd("x")
+        m = re.search(r"8:%04x\s+([0-9a-f]{2})" % a, out)
+        self.assertTrue(m, "drive memory: %r" % out[-200:])
+        return int(m.group(1), 16)
+
+    def test_stale(self):
+        """$22 wrong between LOADs (poked into drive 8: the parked track +1, -1, +2, -2, then 0): each LOAD
+        byte-exact, by the fast path or a fallback (the head off: 18/0's check, reason 10), and the next LOAD
+        with $22 left alone takes the fast path again."""
+        v, r, prg = self.start("stale" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "stale first: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "stale first")
+            park = self.dmem(v, 0x22)
+            print("hook stale: $22 %d after QUIT, the file's last track %d" % (park, r["chain"][-1][0]),
+                  file=sys.stderr)
+            self.assertTrue(0 < park <= 17, "quit5's park: $22 %d" % park)
+            for d in (1, -1, 2, -2, None):
+                t = 0 if d is None else park + d
+                what = "stale $22 %d" % t
+                self.poke(v, L["rst"], b"\xee")
+                v._cmd("> 8:0022 %02x" % t)
+                v._cmd("x")
+                rec = self.step(v, L, secs=900)
+                print("hook %s: reason %d" % (what, rec["rst"]), file=sys.stderr)
+                self.assertIn(rec["rst"], (0, 10), what + ": reason %d" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L)
+                self.assertEqual(rec["rst"], 0, what + ", then: the fast path (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what + ", then")
+        finally:
+            v.close()
+
+    def test_nodisk(self):
+        """No disk between two LOADs (detached: no I0 when $22 is kept, so srv5 finds no sync): the LOAD ends
+        with an error, no hang, memory untouched; the disk back, the next LOAD takes the fast path."""
+        v, r, prg = self.start("nodisk" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "nodisk first: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "nodisk first")
+            v._cmd("detach 8")
+            v._cmd("x")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, fill=False, xy=0x1800, secs=900)
+            print("hook no disk: %s, %.3f s" % (rec, rec["cycles"] / self.hz()), file=sys.stderr)
+            self.assertEqual(rec["c"], 1, "no disk: an error")
+            self.assertNotEqual(rec["rst"], 0, "no disk: not the fast path")
+            self.assertEqual(self.peek(v, 0x2000, len(prg) - 2), prg[2:], "no disk: memory untouched")
+            v._cmd('attach "%s" 8' % r["img"])
+            v._cmd("x")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "disk back: the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "disk back")
+        finally:
+            v.close()
+
     def test_semantics(self):
         """SA 1 (the file's address, X/Y ignored), SA 0 to $1800 (X/Y), a missing name (the fallback, then
         FILE NOT FOUND from the ROM), a verify (the ROM's), another device (DEVICE NOT PRESENT), '$' (the ROM's)."""
