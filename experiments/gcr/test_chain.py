@@ -99,8 +99,8 @@ class ChainUnit(unittest.TestCase):
                 self.assertEqual(bytes(L.mem[a:e]), data[nm][2:], "k %d %s" % (k, nm))
                 self.assertEqual(L.K, k if k < gcr.sectors(ch[0][0]) else L.K)
                 tracks = len({t for t, _ in ch})
-                if nm != "MIX":     # alone on its tracks: one command a track, and the learning one
-                    self.assertEqual(L.cmds, tracks + 1, "k %d %s: %s" % (k, nm, L.log))
+                if nm != "MIX":     # alone on its tracks: one command a track, the learning one (block 0)
+                    self.assertEqual(L.cmds, tracks + 2, "k %d %s: %s" % (k, nm, L.log))  # and the last
 
     def test_shared_track_learns_the_other_file(self):
         """MIX on SMALL's last track at k 10: the DOS skipped SMALL's sectors; the walk marks them (FOR)
@@ -112,7 +112,8 @@ class ChainUnit(unittest.TestCase):
 
     def test_full_first_track_hides_the_interleave(self):
         """Nine 2-block files at k 4 fill track 17 but 17-19: the file's first pair (17 -> 18) fits K 1.
-        Learnt again on the next track, the file costs one command a track and the learning ones."""
+        Learnt again on the next track, the file costs one command a track, the learning ones and the
+        last block's."""
         d = d64lay.Disk()
         for i in range(9):
             d.add(b"F%d" % i, d64lay.rand_prg(2, 7 + i), 4)
@@ -122,7 +123,7 @@ class ChainUnit(unittest.TestCase):
         self.assertEqual([s for t, s in ch if t == 17], [17, 18, 19])
         self.assertEqual(bytes(L.mem[a:e]), data[2:])
         self.assertEqual(L.K, 4)
-        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 2, L.log)
+        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 3, L.log)
 
     def test_rescued_mislabel_is_never_accepted(self):
         """A rescued block that is really another sector (the window off by one): dropped by its link,
@@ -147,24 +148,85 @@ class ChainUnit(unittest.TestCase):
         self.assertEqual(bytes(L.mem[a:e]), data["BIG"][2:])
 
     def test_rescued_good_block_is_placed(self):
+        """Every block but the first rescued whenever the drive sends more than one (a rescue is a late
+        send after another block's): rescued blocks inside a track are taken, a track's last and the
+        file's last are asked again alone (header-proven)."""
         d, data = lab_disk(3)
         ch, _ = d64lay.chain_of(d.img, b"BIG")
         fd = cl.FakeDrive(d.img)
-        fd.rescue = set(ch[1:])
-        L, fd, a, e, _, _ = self.load(d.img, b"BIG", fd=fd)
+        got = []
+
+        def get(t, want):
+            fd.rescue = set(ch[1:]) if len(want) > 1 else set()
+            ok, out = fd.get(t, want)
+            got.extend(r for _, _, r in out)
+            return ok, out
+        L = cl.ChainLoad(ch[0][0], ch[0][1], len(ch))
+        a, e = L.load(get)
         self.assertEqual(bytes(L.mem[a:e]), data["BIG"][2:])
-        self.assertEqual(L.cmds, len({t for t, _ in ch}) + 1)
+        tracks = len({t for t, _ in ch})
+        self.assertGreater(sum(got), 100)
+        self.assertLessEqual(L.cmds, 2 * tracks + 2, L.log)
 
     def test_nothing_written_past_the_file(self):
-        """The directory's count wrong both ways: the file exact, not a byte written past its end."""
-        d, data = lab_disk(10)
-        ch, _ = d64lay.chain_of(d.img, b"BIG")
-        for n in (len(ch) - 30, len(ch) - 1, len(ch) + 1, len(ch) + 40):
-            mem = bytearray(b"\xee" * 65536)
-            L, fd, a, e, _, _ = self.load(d.img, b"BIG", mem=mem, n=n)
-            self.assertEqual(bytes(mem[a:e]), data["BIG"][2:], "n %d" % n)
-            self.assertEqual(bytes(mem[e:]), b"\xee" * (65536 - e), "n %d: written past the end" % n)
-            self.assertEqual(bytes(mem[:a]), b"\xee" * a, "n %d: written before the start" % n)
+        """The directory's count right: not a byte written outside the file, on a shared track too. Wrong
+        either way: a failure (the DOS loads it); too short, nothing outside the file; too long (only a
+        damaged directory), nothing past the extent the count claims but its last block's place."""
+        for k in (3, 10):
+            d, data = lab_disk(k)
+            for nm, _, _ in FILES:
+                ch, _ = d64lay.chain_of(d.img, nm.encode())
+                a = data[nm][0] | data[nm][1] << 8
+                e = a + len(data[nm]) - 2
+                for n in (len(ch) - 30, len(ch) - 1, len(ch), len(ch) + 1, len(ch) + 40):
+                    mem = bytearray(b"\xee" * 65536)
+                    if n == len(ch):
+                        self.assertEqual(self.load(d.img, nm.encode(), mem=mem, n=n)[2:4], (a, e))
+                        self.assertEqual(bytes(mem[a:e]), data[nm][2:])
+                    else:
+                        with self.assertRaises(cl.Fail, msg="k %d %s n %d" % (k, nm, n)):
+                            self.load(d.img, nm.encode(), mem=mem, n=n)
+                    top = max(e, a - 2 + 254 * (n - 1))   # a count too long (a damaged directory): the
+                    #                                       blocks predicted inside it, never its last
+                    self.assertEqual(bytes(mem[top:]), b"\xee" * (65536 - top), "k %d %s n %d: past" % (k, nm, n))
+                    self.assertEqual(bytes(mem[:a]), b"\xee" * a, "k %d %s n %d: before the start" % (k, nm, n))
+
+    def test_mislabel_never_loads_a_wrong_byte(self):
+        """Every sector of each file's tracks delivered once, rescued, with a neighbour's bytes (the window off by one
+        either way), at every interleave: the load is exact or fails (to the DOS); never a wrong program,
+        and never a byte written outside the file."""
+        bad, runs, fails = [], 0, 0
+        for k in range(1, 12):
+            d, data = lab_disk(k)
+            for nm, _, _ in FILES:
+                ch, _ = d64lay.chain_of(d.img, nm.encode())
+                for t, s in sorted({(t, x) for t, _ in ch for x in range(gcr.sectors(t))}):
+                    for dv in (1, -1):
+                        fd = cl.FakeDrive(d.img)
+                        fd.mislabel[(t, s)] = (s + dv) % gcr.sectors(t)
+                        get0 = fd.get
+
+                        def get(tt, want, fd=fd, get0=get0):
+                            ok, out = get0(tt, want)
+                            for key in [x for x in fd.mislabel if x[0] == tt]:
+                                del fd.mislabel[key]
+                            return ok, out
+                        mem = bytearray(b"\xee" * 65536)
+                        L = cl.ChainLoad(ch[0][0], ch[0][1], len(ch), mem=mem)
+                        a = data[nm][0] | data[nm][1] << 8
+                        e = a + len(data[nm]) - 2
+                        runs += 1
+                        try:
+                            L.load(get)
+                        except cl.Fail:
+                            fails += 1
+                        else:
+                            if bytes(mem[a:e]) != data[nm][2:]:
+                                bad.append((k, nm, t, s, dv, "wrong bytes"))
+                        if mem[:a] != b"\xee" * a or mem[e:] != b"\xee" * (65536 - e):
+                            bad.append((k, nm, t, s, dv, "outside"))
+        self.assertEqual(bad, [])
+        self.assertLess(fails, runs // 20, "the mislabel is re-asked, not a fallback, nearly always")
 
     def test_loop_fails(self):
         d, _ = lab_disk(10)
