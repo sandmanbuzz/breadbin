@@ -2469,10 +2469,8 @@ class Hook(unittest.TestCase):
             for what in ("first", "second"):
                 self.poke(v, L["rst"], b"\xee")
                 rec = self.step(v, L)
-                print("hook %s: %s, hid %s, pat %s" % (what, rec, self.peek(v, L["hid"], 6).hex(),
-                                                       self.peek(v, L["pat"], 16).hex()), file=sys.stderr)
-                if rec["rst"]:
-                    self.diag(v, L)
+                print("hook %s: %s, hid %s, kst %s" % (what, rec, self.peek(v, L["hid"], 6).hex(),
+                                                       self.peek(v, L["kst"], 2).hex()), file=sys.stderr)
                 self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
                 self.assertEqual(rec["nacc"], r["nblk"])
                 self.assertEqual(rec["b9"], 0x60)

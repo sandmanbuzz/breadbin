@@ -25,8 +25,9 @@ LDING  = $f5d2                  ; ILOAD's LOADING / VERIFYING (direct mode)
         jsr kc
 .endmacro
 
-; hmain: A 0 (the stub sent only loads)
-hmain:  sta $93                 ; ILOAD's own start
+; hmain: (the stub sent only loads; A is its signature's byte)
+hmain:  lda #0
+        sta $93                 ; ILOAD's own start
         sta $90
         tsx
         stx hsp
@@ -223,7 +224,9 @@ umd:    .byte $10, $20, $01, $02
 ; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): I0, the error channel's first
 ; two bytes "00"; M-R $12, 6 (the ID the DOS learnt and the last header's: they must agree); M-W boot.s (from
 ; BUFP) into $0500 in 32-byte pieces; M-E. Carry set on a failure (the DOS still in its DOS).
-kboot:  ldx #ci0 - ctab
+kboot:  lda #0
+        sta kst
+        ldx #ci0 - ctab
         ldy #2
         jsr kcmd
         bcs kf0
@@ -240,7 +243,9 @@ kboot:  ldx #ci0 - ctab
         bne kf0
         cmp hid + 1
         beq kb0
-kf0:    sec
+kf0:    lda $90
+        sta kst + 1
+        sec
         rts
 kb0:    ldx #cmr - ctab
         ldy #6
@@ -302,7 +307,9 @@ kb4:    ldy bo
         bne kbf
         clc
         rts
-kbf:    sec
+kbf:    lda $90
+        sta kst + 1
+        sec
         rts
 ; kcmd: LISTEN 8, SECOND 15, Y bytes of ctab from X, UNLISTEN (kcmd2: no UNLISTEN). Carry set: no device.
 kcmd:   jsr kcmd2
@@ -310,7 +317,8 @@ kcmd:   jsr kcmd2
         jsr unl
         clc
 kc9:    rts
-kcmd2:  stx bo + 1
+kcmd2:  inc kst
+        stx bo + 1
         sty bn + 1
         lda #8
         kcall LISTEN
@@ -333,7 +341,8 @@ ktalk:  lda #8
         lda #$6f
         kcall TKSA
         rts
-acp:    kcall ACPTR
+acp:    inc kst
+        kcall ACPTR
         rts
 unt:    kcall UNTLK
         rts
@@ -348,6 +357,7 @@ cmw:    .byte "M-W", $00, $05, $00
 cme:    .byte "M-E", $00, $05
 bo:     .byte 0, 0
 bn:     .byte 0, 0
+kst:    .byte 0, 0
 
 ; hstop (cmd's): RUN/STOP between commands, read from the keyboard (IRQs are off): QUIT, the state back,
 ; the DOS back, and BREAK as the ROM's ILOAD answers it (C set, A 0; the keyboard buffer emptied)
