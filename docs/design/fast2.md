@@ -1254,7 +1254,7 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
 
 Lane F's LOAD spent about 5 s of 12.6 outside the file: the `I0`, the slow stream, and a QUIT that reset the drive through its self-test. Lane G cuts three of these. All code is lab code in `experiments/gcr/`, and all of it is behind the hook (`ld.s` with `HOOK`); the standalone loader keeps lane C's path and its resident size (4,568 bytes at `$B800`).
 
-**1. QUIT without the self-test** (`quit5.s`, 161 bytes).
+**1. QUIT without the self-test** (`quit5.s`, 196 bytes with item 3's park).
 - The host LOADs the stub to `KR_PAGE` (`$0700`) with srv5's LOAD op and jumps there.
 - *The guard:* the 146 ROM bytes the reset would run before `$EB22` (`$EAA0`-`$EB21` and `$FF10`-`$FF1F`) must give the stock sums. The stock 1541, the 1541-II and JiffyDOS's 1541-II ROMs carry the same bytes there. `$EB22` must also hold one of the two stock entries: `A2 45 9A`, or `4C 49 FF` with `$FF49`'s seven bytes. Otherwise the stub does the stock reset, `jmp ($fffc)`.
 - *Past the guard:* the stub sets up the reset's own state at `$EAEA` and runs the ROM's RAM test and init from there. Only the zero-page test and the ROM checksum are skipped, about 0.9 s.
