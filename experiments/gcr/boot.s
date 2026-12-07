@@ -26,6 +26,9 @@ body:
         .org BODY
         lda $22
         sta btrk
+        lda $1c00
+        ora #$0c                ; motor and LED on: it spins up during the stream, so the server's first
+        sta $1c00               ; READ finds it running (srv5 turns it off after 1.5 s without a session)
         lda #$02
         sta PB                  ; up
 h1:     lda PB
