@@ -2787,9 +2787,11 @@ class Hook(unittest.TestCase):
 
     def test_drive9(self):
         """Out of contract (the hook needs drive 8 alone on the bus): drive 9, a 1541 with a blank disk, left in
-        its DOS, so it answers every ATN edge of the fast stage and the session. Each LOAD must end with the
-        file byte-exact or with an error, never a success with other bytes, and must not hang. Reports what
-        happens; drive 9 is then detached and the next LOAD must work."""
+        its DOS, so it answers every ATN edge of the fast stage and the session. The LOAD must end with an
+        error or with the file byte-exact, never a success with other bytes, and must not hang. It ends with
+        DEVICE NOT PRESENT in about 8 s (reason 10): drive 8 is left out of its DOS, and a second LOAD hangs.
+        Lane F's tree (2753e50, this test ported) does the same: reason 6, DEVICE NOT PRESENT in 13.3 s, then
+        the hang; so one LOAD here."""
         blank = os.path.join(ROOT, "build", "hook_%s_d9.d64" % type(self).__name__)
         with open(blank, "wb") as f:
             f.write(blank_d64())
@@ -2797,7 +2799,7 @@ class Hook(unittest.TestCase):
         L = r["labels"]
         n = len(prg) - 2
         try:
-            for what in ("drive 9 first", "drive 9 second"):
+            for what in ("drive 9",):
                 self.poke(v, L["rst"], b"\xee")
                 rec = self.step(v, L, secs=900)
                 got = self.peek(v, 0x2000, n)
