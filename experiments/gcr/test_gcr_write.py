@@ -1329,7 +1329,7 @@ class Srv5(Srv4):
             seed = re.search(r"^SEED\s*=\s*\$([0-9a-f]{2})", f.read(), re.M | re.I)
         self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
         names = [("n3", "n3e"), ("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"),
-                 ("kg1", "kg1e"), ("kg2", "kg2e"), ("kg3", "kg3e"), ("pg6", "pg6e"), ("ini", "iniend")]
+                 ("kg1", "kg1e"), ("kg2", "kg2e"), ("kg3", "kg3e"), ("pst", "pste"), ("pg6", "pg6e"), ("ini", "iniend")]
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -2182,8 +2182,8 @@ class Ld(unittest.TestCase):
             for i in range(n):
                 trk, nr, res, a, b, c, d = log[7 * i:7 * i + 7]
                 ms = (t(c, d) - t(a, b)) / (nr - 1) / (hz / 1000) if nr > 1 else 0
-                per.append((trk, nr, res, round(ms, 2)))
-            print("ld commands (track, records, res, ms a block first to last): %s" % per, file=sys.stderr)
+                per.append((trk, nr, res, round(ms, 2), round(t(a, b) / (hz / 1000), 1)))
+            print("ld commands (track, records, res, ms a block first to last, ms command to first record): %s" % per, file=sys.stderr)
             tb, tr, tq, _ = st["t"]
             nbytes = len(prg) - 2
             print("ld: boot %.3f s (KERNAL M-W, M-E, stream, session), read %.3f s (%d blocks: %.2f ms a block, "

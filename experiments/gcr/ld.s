@@ -398,7 +398,18 @@ mkcmd:  lda trk
         ldx #0
 mc1:    txa
         ora #$1f
-        sta cmdb
+        ldy trk                 ; srv5's pre-step (pst) after the track, by the DOS's rule (away from 18):
+        cpy #18                 ; op bit 4 clear, bit 3 the direction; none on 18, 1 (the stop) and 35 up
+        beq mc1b
+        bcc mco
+        cpy #35
+        bcs mc1b
+        and #$ef                ; in
+        bne mc1b                ; always
+mco:    cpy #2
+        bcc mc1b
+        and #$e7                ; out
+mc1b:   sta cmdb
         lda trk
         sta cmdb + 1
         tax

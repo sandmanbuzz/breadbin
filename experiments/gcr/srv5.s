@@ -47,6 +47,9 @@ lflag = $e9                     ; $80: the last block was read and sent (a late 
                                 ; next sector's); 0 after find took one as that; 1 after a header hit
 pv    = $ea                     ; rd_perm(the last block's sector)
 zn    = $eb                     ; the density index (rd2's X)
+pdir  = $ec                     ; pst's step: 0 none, 1 in, $FF out (rd2 sets it from op)
+SSD   = 13                      ; pst: 256-cycle units from dr2's T2 restart to the second half-step (Krill's
+                                ; SINGLESTEPSPEED + 1: about 3.4 ms)
 N3    = $40                     ; rd_perm(s) -> rd_perm(s + 3) at N3 - $20 + rd_perm(s), s 0..17
 SEED  = $a5
 RDP0  = $21                     ; rd_perm(0): 'no header', the host unperms it to 0
@@ -222,7 +225,11 @@ dr2:    ldx #$ff
         lda want-1,y
         sta want-1,x
         dec nwant
-        lda #$80
+        bne dr3
+        lda pdir
+        beq dr3
+        jmp pst                 ; the last wanted block, a pre-step asked (op bit 4 clear): pst, then the send
+dr3:    lda #$80
         sta lflag               ; armed
         ldx #0
         txs                     ; the send's PLAs: $0101.. (d254..d0), then $0100 (d255)
@@ -307,9 +314,8 @@ cx:     eor op,x
                                 ; (as far back as track -2, hardware-notes.md) still lands in zone 1
         jmp ($fffc)             ; the DOS's reset
 c3:     lsr
-        bcc c4
-        jmp rng                 ; op bit 0: READ
-c4:     jmp ld0                 ; else LOAD
+        bcs wj                  ; op bit 0: READ (w3's jmp rng)
+        jmp ld0                 ; else LOAD
 bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
 w3:     lda #$10
         bit VIA2
@@ -320,8 +326,7 @@ w3:     lda #$10
         sta nwant               ; one wanted header, whatever the frame says
         lda #$80
         sta wfl
-        ldx #$ff                ; rd0's spin-up
-        jmp rng
+wj:     jmp rng                 ; (rd0 sets X for its spin-up)
 pg3e:
 .assert pg3e <= $0400, error, "srv5: page 3"
 
@@ -337,11 +342,14 @@ rng:    ldy nwant               ; READ: nwant 1-21, trk 1-42, else the $FF recor
         bcc rd0
 rbad:   jmp tmo
 rd0:    lda VIA2                ; motor and LED on
+        tay
         ora #$0c
-        cmp VIA2
         sta VIA2
-        beq rd3
-        jsr dly                 ; they were off: X is $FF from the check, 330 ms to spin up
+        tya
+        and #$04                ; the motor's bit alone: a compare of the port saw SYNC (bit 7) change
+        bne rd3                 ; and spun up for 330 ms on a running motor
+        ldx #$ff
+        jsr dly                 ; it was off: 330 ms to spin up
 rd3:    bit op
         bpl rd2
         lda #42                 ; recalibrate: out from 42 to the stop, then track 1's phase
@@ -357,11 +365,10 @@ rd2:    ldy trk
         eor op
         sta VIA2
         and #$60                ; kr's loop for it: the density switches, the entry's pad
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
+        asl
+        rol
+        rol
+        rol                     ; bits 6, 5 to 1, 0
         tax
         stx zn
         lda dsw0,x
@@ -374,6 +381,16 @@ rd2:    ldy trk
         sta densty11sw
         lda dpad,x
         sta pad
+        lda op                  ; pdir for pst: op bit 4 clear, a pre-step out (bit 3 clear) or in (set)
+        and #$18
+        cmp #$10
+        bcs pn
+        lsr
+        lsr
+        sbc #0                  ; (C clear) $FF out, $01 in
+        .byte $2c               ; bit abs: skips the lda
+pn:     lda #0                  ; bit 4 set (every host before this): none
+        sta pdir
         jmp ck0
 ; a late block (lflag 0 at drt: find took a data block, its header missed, as the next sector's): it
 ; is the last block's sector + 3 if the time since that one's drt is 2.5 to 3.5 slots (T2 not run out),
@@ -461,12 +478,6 @@ seek:   tya                     ; to track Y from cur: two half-steps (10 ms eac
 s0:     sty dir
         asl
         sta tgt                 ; half-steps
-        jmp hs
-dr:     rts
-mof:    lda VIA2                ; motor and LED off
-        and #$f3
-        sta VIA2
-        rts
 hs:     lda VIA2                ; a half-step: the phase (bits 0, 1) + dir
         clc
         adc dir
@@ -484,6 +495,10 @@ d1:     dey
         bne d1
         dex
         bne dly
+dr:     rts
+mof:    lda VIA2                ; motor and LED off
+        and #$f3
+        sta VIA2
         rts
 ap:     eor VIA2                ; phase A (bits 0, 1), then 41 ms
         and #$03
@@ -504,13 +519,12 @@ iex:    ldx #9                  ; CLK and DATA held: 9 x 256 polls of 15 cycles,
 ie1:    lda PB
         and #$85
         cmp #$05
-        bne ix
+        bne idle
         dey
         bne ie1
         dex
         bne ie1
-        jmp out
-ix:     jmp idle
+        beq out                 ; always
 out:    jsr mof
 o0:     ldx #64
 o1:     lda PB
@@ -560,8 +574,7 @@ i3:     and #$05
         cmp #$04                ; CLK alone: a session start (the host's every command opens with one)
         beq os
         cmp #$05
-        bne i2
-        jmp iex
+        beq iex
 i2:     dex
         bne i1
         dey
@@ -610,6 +623,38 @@ TL3 .set TL3 + RWIN
 tb:     .byte 256 - TH0, 256 - TH1, 256 - TH2, 256 - TH3
 tw:     .byte TH0 - TL0, TH1 - TL1, TH2 - TL2, TH3 - TL3
 kg3e:
+
+; pst (from dr2, the last wanted block read, before its send): Shrydar stepping, as Krill's loader does it
+; (drivecode1541.s, "Shrydar Stepping", Loader by Krill, BSD-3; the idea Shrydar's): a half-step toward
+; the next track, SSD x 256 cycles while the head gains momentum, the second half-step long before the head
+; reaches the intermediate magnet, then the block's send (about 20 ms) while the head moves on and settles.
+; The next READ of the new track then seeks nothing. The host asks for it (op bit 4 clear, bit 3 the
+; direction) only when it knows the next track: a wrong guess costs a normal seek back, never a wrong
+; block (cur follows the head). No JSR here: the block is in the stack page. The host must not ask for an
+; out-step on track 1 (the stop: cur would leave the head). A write's op keeps bit 4 set (else it
+; pre-steps after the read-back). Lab stubs LOADed at BUF (probe5) overwrite pst: a session that ran one
+; must not ask for a pre-step. Under VICE the head moves at once: only hardware can show the settle.
+        .org BUF + 325 - NB2
+pst:    sta dir                 ; A: pdir, not 0 (dr2 checked)
+        clc
+        adc cur
+        sta cur
+        ldy #2
+ph:     lda VIA2                ; a half-step: the phase (bits 0, 1) + dir
+        clc
+        adc dir
+        eor VIA2
+        and #$03
+        eor VIA2
+        sta VIA2
+pw:     lda $1809               ; T2H, $FF at dr2: wait for SSD units (the second pass falls through)
+        cmp #$100 - SSD
+        bcs pw
+        dey
+        bne ph
+pz:     jmp dr3
+pste:
+.assert pste <= RCV, error, "srv5: pst runs into page 6's receive"
 
 ; LOAD (op even, not 0): DATA held, CLK released: ready for the data; -want[16] bytes (0: 256) by rcv to
 ; want[17..18] + want[16] (the host subtracts), then jmp (want[19..20]). A bad frame got the $FF record before this.
