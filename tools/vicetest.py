@@ -249,7 +249,9 @@ class Vice(Target):
         # extra emulator options for a whole run, e.g. other ROM images kept outside
         # the repo: BREADBIN_VICE_ARGS="-kernal /path/kernal.bin -dos1541II /path/drive.bin"
         args += shlex.split(os.environ.get("BREADBIN_VICE_ARGS", ""))
-        if boot_device == 8:
+        if boot_device is None:     # attach to drive 8, boot nothing: the caller types at BASIC
+            args += ["-8", image]
+        elif boot_device == 8:
             args += ["-autostart", image]
         else:       # attach to that drive and LOAD from it ourselves once BASIC is up
             args += [f"-drive{boot_device}type", "1541", f"-{boot_device}", image]
@@ -268,7 +270,7 @@ class Vice(Target):
         if not self.sock:
             raise RuntimeError("could not connect to VICE monitor")
         self._cmd("x")
-        if boot_device != 8:
+        if boot_device not in (8, None):
             self.wait_for("ready.", timeout=30)
             self.type(f'load"*",{boot_device},1\n')
             self.wait_for("ready.", timeout=120, after="load")

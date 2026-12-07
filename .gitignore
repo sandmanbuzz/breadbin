@@ -34,3 +34,6 @@ tools/hw/keym.d.nibbler.prg
 # fleet/ is local-only coordination (roster, handoffs, logs); it is never tracked on main
 /fleet/
 .blocks/leak-scan.patterns
+
+# DTB benchmark download and local loader builds (licence unstated; keep local)
+/.dtb/
