@@ -2121,7 +2121,7 @@ class Ld(unittest.TestCase):
         print("ld: %d bytes (%d blocks), resident $%04x+%d, X %d blocks to $%04x on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"], r["file_end"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
-        v = Vice(img, warp=True, extra=self.EXTRA)
+        v = Vice(img, warp=True, extra=self.EXTRA + tuple(extra))
         try:
             v._cmd("r", timeout=5)          # into the monitor; just after the start only the entry prompt comes
         except TimeoutError:
@@ -2564,13 +2564,13 @@ class Hook(unittest.TestCase):
         r["img"] = img
         return r, img
 
-    def start(self, tag, gbad=False, badid=False):
+    def start(self, tag, gbad=False, badid=False, extra=()):
         prg = dtb_file()
         r, img = self.image(tag, prg, gbad=gbad, badid=badid)
         print("hook: H %d bytes (%d blocks), resident $%04x+%d, X %d blocks on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
-        v = Vice(img, warp=True, extra=self.EXTRA)
+        v = Vice(img, warp=True, extra=self.EXTRA + tuple(extra))
         try:
             v._cmd("r", timeout=5)
         except TimeoutError:
@@ -2782,6 +2782,29 @@ class Hook(unittest.TestCase):
             rec = self.step(v, L)
             self.assertEqual(rec["rst"], 0, "disk back: the fast path (reason %d)" % rec["rst"])
             self.check_dtb(v, prg, rec, "disk back")
+        finally:
+            v.close()
+
+    def test_drive9(self):
+        """Out of contract (the hook needs drive 8 alone on the bus): drive 9, a 1541 with a blank disk, left in
+        its DOS, so it answers every ATN edge of the fast stage and the session. Each LOAD must end with the
+        file byte-exact or with an error, never a success with other bytes, and must not hang. Reports what
+        happens; drive 9 is then detached and the next LOAD must work."""
+        blank = os.path.join(ROOT, "build", "hook_%s_d9.d64" % type(self).__name__)
+        with open(blank, "wb") as f:
+            f.write(blank_d64())
+        v, r, prg = self.start("d9" + ("15" if self.RG15 else ""), extra=("-drive9type", "1541", "-9", blank))
+        L = r["labels"]
+        n = len(prg) - 2
+        try:
+            for what in ("drive 9 first", "drive 9 second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                got = self.peek(v, 0x2000, n)
+                print("hook %s: %s, %.3f s, %d bytes differ" % (what, rec, rec["cycles"] / self.hz(),
+                      sum(a != b for a, b in zip(got, prg[2:]))), file=sys.stderr)
+                if rec["c"] == 0:
+                    self.assertEqual(got, prg[2:], what + ": a success with other bytes")
         finally:
             v.close()
 
