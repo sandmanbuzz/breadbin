@@ -37,22 +37,39 @@ def assemble(src, inc, defs=()):
             return f.read(), ldtool.labels_of(lbl)
 
 
-def stage(t0, s0, ld2name):
-    cfg = "T0 = %d\nS0 = %d\nLD2N = %d\n.define LD2NAME %s\n" % (t0, s0, len(ld2name), ",".join(str(b) for b in ld2name))
+SIG = bytes((0xa9, 0x80, 0xd0))   # the 1541's ROM at $D586 (stock 1541 and 1541-II, JiffyDOS 1541-II)
+
+
+def stage(t0, s0, ld2name, blocks, ck, sig=SIG):
+    cfg = "T0 = %d\nS0 = %d\nLD2N = %d\nLD2B = %d\nCK = %d\n" % (t0, s0, len(ld2name), blocks, ck)
+    cfg += "".join("SIG%d = %d\n" % (i, b) for i, b in enumerate(sig))
+    cfg += ".define LD2NAME %s\n" % ",".join(str(b) for b in ld2name)
     return assemble(os.path.join(LAB, "ldb.s"), {"ldbcfg.inc": cfg})
 
 
-# LD2's interleave. The DOS's job loop (on its ~20 ms timer IRQ) reads a header and starts a read only
+def chain_xor(img, chain):
+    """The XOR of the 254 data bytes of each block of chain, as the drive part sends them."""
+    x = 0
+    for t, s in chain:
+        o = d64lay.offset(t, s)
+        for b in img[o + 2:o + 256]:
+            x ^= b
+    return x
+
+
+# LD2's interleave. The DOS's job loop (on its timer IRQ, 14.85 ms) reads a header and starts a read only
 # when the target sector is 2..7 sectors past it; a read returns ~36 ms after its data passed (GCR decode)
 # and the send takes ~38 ms: under 12 sectors the next block misses a revolution (VICE: IL 11 218 ms a
 # block, 12 150, 13 160; 4 252). 13 is one sector of margin past the edge.
 IL = 13
 
 
-def build(prg, name=b"X", il=IL, reserve=(), k=10, before=(), ldname=b"LD", ld2name=b"LD2", **kw):
+def build(prg, name=b"X", il=IL, reserve=(), k=10, before=(), ldname=b"LD", ld2name=b"LD2", ck_xor=0, sig=SIG,
+          **kw):
     """prg: the file, at interleave k after the files in before (as ldtool.build). Returns ldtool.build's
     dict (LD2 is its LD, built for the same name) with d64 replaced and: stage (LD's bytes), stage_blocks,
-    stage_chain, ld2 (LD2's bytes), ld2_chain, stage_labels."""
+    stage_chain, ld2 (LD2's bytes), ld2_chain, stage_labels. ck_xor, sig: a test's faults (a wrong CK, a
+    wrong ROM signature)."""
     r = ldtool.build(prg, name, reserve=reserve, k=k, before=before, ldname=ld2name, **kw)
     disk = d64lay.Disk(name=b"LDLAB", ident=ldtool.ID)
     for t in reserve:
@@ -62,7 +79,7 @@ def build(prg, name=b"X", il=IL, reserve=(), k=10, before=(), ldname=b"LD", ld2n
     chain = disk.add(name, prg, k)
     ld2 = r["prg"]
     c2 = disk.add(ld2name, ld2, il)
-    code, lb = stage(c2[0][0], c2[0][1], ld2name)
+    code, lb = stage(c2[0][0], c2[0][1], ld2name, len(c2), chain_xor(disk.img, c2) ^ ck_xor, sig)
     sc = disk.add(ldname, code, 10)
     ldtool.dir_first(disk, ldname)          # LD first: autostart loads it
     r.update(d64=bytes(disk.img), chain=chain, stage=code, stage_blocks=len(sc), stage_chain=sc, ld2=ld2,

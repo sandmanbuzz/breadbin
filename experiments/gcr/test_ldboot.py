@@ -122,8 +122,13 @@ class LdBoot(unittest.TestCase):
         self.ldtool, self.ldboot = ldtool, ldboot
         self.il = self.IL
 
-    def timed(self, d64, tag, labels, rcv=None):
-        """LOAD to X's RUN: {t_stage (the first stage's start at 2061), t_ld (LD/LD2 clears $03FC), t_x}."""
+    IDLE = False            # 5.3 s between the stage's start and its work: the drive's motor is off
+    # (a delay loop at $CF00, then the stage again), as when RUN is typed a while after the LOAD
+
+    def timed(self, d64, tag, labels, rcv=None, ld2=None):
+        """LOAD to X's RUN: {t_stage (the first stage's start at 2061), t_ld (LD/LD2 clears $03FC), t_x}.
+        With rcv (the two-stage): t_rcv (unless the prologue fell back), LD2's bytes at its entry (checked
+        against ld2) and flag (the stage's fallback flag)."""
         img = os.path.join(ROOT, "build", "ldb_%s.d64" % tag)
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -140,10 +145,24 @@ class LdBoot(unittest.TestCase):
             self.step(m, 120, "the stage's start")
             t = {"t_stage": m.sw()}
             m.cmd("del")
-            if rcv is not None:     # the stage's receiver starts: the M-W and M-E are done
+            if self.IDLE:
+                m.cmd("> cf00 a0 00 a2 00 ca d0 fd 88 d0 f8 ce 20 cf d0 f1 4c 0d 08")
+                m.cmd("> cf20 10")
+                m.cmd("r pc = cf00")
+                m.cmd("break exec 080d")
+                self.step(m, 60, "the stage again")
+                t["t_idle"] = m.sw()
+                m.cmd("del")
+            if rcv is not None:     # the receiver's start (the M-W and M-E are done), then LD2's entry
                 m.cmd("break exec %04x" % rcv)
-                self.step(m, 60, "the receiver's start")
-                t["t_rcv"] = m.sw()
+                m.cmd("break exec 080d")
+                out = self.step(m, 60, "the receiver or LD2")
+                if int(PROMPT.search(out).group(1), 16) == rcv:
+                    t["t_rcv"] = m.sw()
+                    out = self.step(m, 60, "LD2's entry")
+                self.assertEqual(int(PROMPT.search(out).group(1), 16), 0x080d, "not at LD2's entry")
+                self.assertEqual(m.mem(0x0801, len(ld2) - 2), ld2[2:], "LD2 at its entry")
+                t["flag"] = m.mem(0x02a7, 1)[0]
                 m.cmd("del")
             print("ldboot watch: %r" % m.cmd("watch store 03fc")[-100:], file=sys.stderr)
             self.step(m, self.WAIT, "LD's start")
@@ -172,7 +191,7 @@ class LdBoot(unittest.TestCase):
             pass
         try:
             print("ldboot diag (%s): c64 %s" % (what, " ".join(m.cmd("r").split()[-14:])), file=sys.stderr)
-            for a, b in ((0x0334, 0x03ff), (0x0801, 0x0840), (0x00f8, 0x00ff)):
+            for a, b in ((0xc000, 0xc0ff), (0x0801, 0x0840), (0x00f8, 0x00ff), (0x0002, 0x0002), (0x02a7, 0x02a7)):
                 print("ldboot diag: c64 %04x: %s" % (a, m.mem(a, b - a + 1).hex()), file=sys.stderr)
             m.cmd("device 8:")
             print("ldboot diag: drive %s" % " ".join(m.cmd("r").split()[-14:]), file=sys.stderr)
@@ -183,25 +202,38 @@ class LdBoot(unittest.TestCase):
             print("ldboot diag failed: %r" % e, file=sys.stderr)
         self.fail("timed out: " + what)
 
+    ONLY_NEW = False        # the two-stage alone (a fault or a path, not a timing against LD)
+    FAULT = {}              # ldboot.build's faults
+    FLAG = 0                # the stage's fallback flag expected
+
     def test_vs_ld(self):
         prg = self.ldtool.test_file(self.BLOCKS)
         old = self.ldtool.build(prg, b"X", reserve=self.RESERVE)
-        new = self.ldboot.build(prg, b"X", il=self.il, reserve=self.RESERVE)
+        new = self.ldboot.build(prg, b"X", il=self.il, reserve=self.RESERVE, **self.FAULT)
         self.end = old["file_end"]
         self.assertEqual(old["prg"], new["ld2"], "LD2 is LD")
         sec = lambda c: c / self.HZ  # noqa: E731
         res = {}
-        for tag, r in (("new", new), ("old", old)):
+        for tag, r in (("new", new),) + (() if self.ONLY_NEW else (("old", old),)):
             t = self.timed(r["d64"], "%s%s" % (tag, self.__class__.__name__.lower()), r["labels"],
-                           r["stage_labels"]["rcv"] if tag == "new" else None)
+                           r["stage_labels"]["rcv"] if tag == "new" else None, r.get("ld2"))
             mem = t.pop("mem")
             print("ldboot %s %s: %s" % (self.__class__.__name__, tag, {k: v for k, v in t.items() if k != "a"}),
                   file=sys.stderr)
             self.assertEqual(t["a"], b"\xa5", "%s: X did not run" % tag)
             self.assertEqual(t["rst"], 0, "%s: LD fell back (reason %d)" % (tag, t["rst"]))
             self.assertEqual(mem, prg[2:], "%s: the loaded memory" % tag)
+            if tag == "new":
+                self.assertEqual(t["flag"], self.FLAG, "the stage's fallback flag")
             res[tag] = t
-        n, o = res["new"], res["old"]
+        n = res["new"]
+        if self.ONLY_NEW:
+            print("ldboot %s: LD %d blocks (%d B); LOAD to stage %.3f s, to LD2 %.3f s, to X running %.3f s%s" % (
+                self.__class__.__name__, new["stage_blocks"], len(new["stage"]), sec(n["t_stage"]), sec(n["t_ld"]),
+                sec(n["t_x"]), ", idle to X %.3f s" % sec(n["t_x"] - n["t_idle"]) if self.IDLE else ""),
+                file=sys.stderr)
+            return
+        o = res["old"]
         print("ldboot %s: LD %d blocks (%d B), LD2 %d blocks at interleave %d, X %d blocks" % (
             self.__class__.__name__, new["stage_blocks"], len(new["stage"]), len(new["ld2_chain"]), self.il,
             self.BLOCKS), file=sys.stderr)
@@ -220,6 +252,33 @@ class LdBoot(unittest.TestCase):
 class LdBootNtsc(LdBoot):
     EXTRA = ("-ntsc",)
     HZ = 1022727.0
+
+
+class LdBootDrean(LdBoot):
+    """PAL-N (65 cycles a line, 312 lines, 1.023 MHz): NTSC's read timing, by the frame's cycle count."""
+    EXTRA = ("-model", "drean")
+    HZ = 1023440.0
+    ONLY_NEW = True
+
+
+class LdBootIdle(LdBoot):
+    """RUN 5.3 s after the LOAD: the drive's motor is off, the first block waits for its spin-up."""
+    IDLE = True
+    ONLY_NEW = True
+
+
+class LdBootBadCk(LdBoot):
+    """The data's XOR is not CK: the KERNAL's LOAD of LD2, X loads as before."""
+    FAULT = {"ck_xor": 1}
+    FLAG = 1
+    ONLY_NEW = True
+
+
+class LdBootSig(LdBoot):
+    """The drive's ROM at $D586 is not the expected one: the KERNAL's LOAD of LD2 before any M-W."""
+    FAULT = {"sig": b"\xa9\x80\xd1"}
+    FLAG = 1
+    ONLY_NEW = True
 
 
 class LdBootProbe(LdBoot):
@@ -253,9 +312,9 @@ class LdBootProbe(LdBoot):
 
 
 class LdBootDrive(LdBoot):
-    """The drive's job loop per read: the drive part posts the job (DRV + $12), the controller decides on a
+    """The drive's job loop per read: the drive part posts the job (jq), the controller decides on a
     header it has read ($F423: $19 the header's sector), leaves with no job near ($F48A), the job returns
-    (DRV + $15). Drive cycles (1 MHz), for a few blocks."""
+    (jd). Drive cycles (1 MHz), for a few blocks."""
     IL = 10
     EVENTS = 60
 
@@ -265,7 +324,8 @@ class LdBootDrive(LdBoot):
         with open(img, "wb") as f:
             f.write(r["d64"])
         m = Mon(img, self.EXTRA)
-        names = {0x0512: "post", 0xf423: "hdr", 0xf48a: "none", 0x0515: "done"}
+        lb = r["stage_labels"]
+        names = {lb["jq"]: "post", 0xf423: "hdr", 0xf48a: "none", lb["jd"]: "done"}
         try:
             m.cmd("break exec %04x" % r["stage_labels"]["rcv"])
             self.step(m, 120, "the receiver")
