@@ -2737,6 +2737,7 @@ class Hook(unittest.TestCase):
             rec = self.step(v, L)
             self.assertEqual(rec["rst"], 0, "the fast path (reason %d)" % rec["rst"])
             self.check_dtb(v, prg, rec, "jiffy layout")
+            self.cmdlog(v, L, "jiffy layout")
             self.assertLessEqual(rec["ncmd"], len({t for t, _ in r["chain"]}) + 4, "commands")
         finally:
             v.close()

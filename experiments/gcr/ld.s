@@ -581,8 +581,14 @@ wk3n:   inc kv
         bcc wk3
         bcs wk6
 wk3y:   lda kv
+        cmp kil
+        beq wk3s
         sta kil
-        inc kkn
+        cmp #6                  ; a new interleave of 6 is JiffyDOS's 1541: its wrap rule with it (a wrong
+        bne wk3s                ; guess is put right at the first wrap, dnx2)
+        lda #0
+        sta kw
+wk3s:   inc kkn
         bne wk6
 wk4:    lda us,x                ; what the DOS skipped from an to lks is another file's
         and #$fd

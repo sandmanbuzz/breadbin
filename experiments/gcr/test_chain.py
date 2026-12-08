@@ -100,7 +100,8 @@ class ChainUnit(unittest.TestCase):
                 self.assertEqual(L.K, k if k < gcr.sectors(ch[0][0]) else L.K)
                 tracks = len({t for t, _ in ch})
                 if nm != "MIX":     # alone on its tracks: one command a track, the learning one (block 0)
-                    self.assertEqual(L.cmds, tracks + 2, "k %d %s: %s" % (k, nm, L.log))  # and the last
+                    # and the last. k 6 under the stock DOS costs one more: 6 is taken for JiffyDOS's
+                    self.assertEqual(L.cmds, tracks + 2 + (k == 6), "k %d %s: %s" % (k, nm, L.log))
 
     def test_shared_track_learns_the_other_file(self):
         """MIX on SMALL's last track at k 10: the DOS skipped SMALL's sectors; the walk marks them (FOR)
@@ -127,13 +128,13 @@ class ChainUnit(unittest.TestCase):
 
     def test_jiffydos_layout(self):
         """JiffyDOS's 1541 writes at interleave 6 and takes nothing off on a wrap: one command a track
-        once the rule is learnt (at the first wrap, one more)."""
+        and the interleave tells the rule before the first wrap does."""
         d = d64lay.Disk()
         data = d64lay.rand_prg(177, 1)
         d.add(b"X", data, 6, dec=0)
         L, fd, a, e, _, ch = self.load(d.img, b"X")
         self.assertEqual(bytes(L.mem[a:e]), data[2:])
-        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 3, L.log)
+        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 2, L.log)
 
     def test_rescued_mislabel_is_never_accepted(self):
         """A rescued block that is really another sector (the window off by one): dropped by its link,

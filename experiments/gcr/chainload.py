@@ -55,7 +55,7 @@ def learn_k(p, s, ns, used, last=None, dec=1):
                 return last, w
     for k in range(1, ns):
         if dos_next(p, k, ns, used, dec) == s:
-            return k, dec
+            return k, 0 if k == 6 != last else dec   # 6 is JiffyDOS's 1541: its wrap rule with it
     return None
 
 
