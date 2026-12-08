@@ -3035,11 +3035,13 @@ class HookRes(Hook):
 
     def rload(self, v, L, prg, what, t0):
         """A LOAD with srv5 resident: srv5 in a session within 0.2 s (an upload's is about 1 s), and the
-        whole at least 0.3 s under t0 (a first LOAD's seconds; a motor that idle stopped still spins up)."""
+        whole at least 0.2 s under t0 (a first LOAD's seconds; a motor that idle stopped still spins up). The
+        gain is 0.51 s stock but 0.30 s with JiffyDOS (its first LOAD's M-W is fast), and a first LOAD's
+        directory varies about 20 ms with the disk's rotation: 0.3 s passed or failed by 1-2 ms there."""
         rec = self.load(v, L, prg, what)
         self.assertEqual(rec["hrs"], 1, what + ": srv5 resident")
         self.assertLess(rec["t"][1] / self.hz(), 0.2, what + ": the upload skipped")
-        self.assertLess(rec["cycles"] / self.hz(), t0 - 0.3, what + ": faster than a first LOAD")
+        self.assertLess(rec["cycles"] / self.hz(), t0 - 0.2, what + ": faster than a first LOAD")
         return rec
 
     def test_res(self):
@@ -3202,6 +3204,83 @@ class HookResMore(HookRes):
                 self.check_dtb(v, prg, rec, what, err=(b"\x00\x00",))
             msg, st = self.direct(v, L, "d9on after")
             self.assertEqual(msg, b"00, OK,00,00\r")
+        finally:
+            v.close()
+
+
+    def dmr(self, v, a, n, unit=8):
+        """n bytes of a drive's RAM (unit 8 or 9)."""
+        out = v._cmd("m %d:%04x %d:%04x" % (unit, a, unit, a + n - 1))
+        v._cmd("x")
+        b = []
+        for m in re.finditer(r"%d:([0-9a-f]{4})\s+((?:[0-9a-f]{2} {1,2}){1,16})" % unit, out):
+            b += [int(x, 16) for x in m.group(2).split()]
+        self.assertGreaterEqual(len(b), n, "drive memory: %r" % out[-200:])
+        return b[:n]
+
+    def test_deaf_atn(self):
+        """The probe (srv5 deaf), then ATN held and never let go: srv5 hands the drive back while ATN is
+        still held (its deaf time is bounded by ATN time, not only ended by a quiet bus); after the release
+        the DOS answers (00, OK) and the next LOAD uploads."""
+        v, r, prg = self.start("deafatn")
+        L = r["labels"]
+        try:
+            t0 = self.load(v, L, prg, "deafatn load 0")["cycles"] / self.hz()
+            self.rload(v, L, prg, "deafatn load 1", t0)
+            self.assertNotEqual(sum(self.dmr(v, 0x0400, 32)), 0, "srv5 in page 4")
+            self.poke(v, L["dedv"], b"\x08")
+            self.poke(v, L["drel"], b"\x00")
+            self.poke(v, L["dhc"], b"\x00\x00")
+            self.poke(v, L["dmode"], b"\x06")
+            self.poke(v, L["ddone"], b"\x00")
+            self.poke(v, L["dgo"], b"\x01")
+            v._cmd("x")
+            time.sleep(3)
+            c = self.peek(v, L["dhc"], 2)
+            n = c[0] + 256 * c[1]
+            p4 = sum(self.dmr(v, 0x0400, 32))
+            print("hookres deafatn: ATN held: hand after %d polls (%.1f ms; 0: none), page 4 sum %d" % (
+                n, (n * 11 + 1300) / 985.248, p4), file=sys.stderr)
+            self.poke(v, L["drel"], b"\x01")
+            v._cmd("x")
+            self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, 60, "the KERNAL after the release")
+            self.poke(v, L["dmode"], b"\x00")
+            msg = self.peek(v, L["dbuf"], self.peek(v, L["dbl"])[0])
+            print("hookres deafatn: error channel %r" % msg, file=sys.stderr)
+            self.assertGreater(n, 0, "srv5 ignored a held ATN (still deaf)")
+            self.assertEqual(p4, 0, "the drive handed back while ATN was held")
+            self.assertEqual(msg, b"00, OK,00,00\r")
+            rec = self.load(v, L, prg, "deafatn after")
+            self.assertEqual(rec["hrs"], 0, "the DOS had the drive: the upload")
+        finally:
+            v.close()
+
+    def test_devnum(self):
+        """A drive whose device number software set (M-W $77/$78: a 1541 jumpered 9, set to 8): hook LOADs
+        from 8 leave srv5 resident, and the handback keeps 8 (the DOS's reset takes the jumpers' 9)."""
+        v, r, prg = self.start("devnum")
+        L = r["labels"]
+        try:
+            for c in ('detach 8', 'resourceset "Drive8Type" "0"', 'resourceset "Drive9Type" "1541"',
+                      'attach "%s" 9' % r["img"]):
+                print("hookres devnum: %s: %s" % (c, " ".join(v._cmd(c).split())[-80:]), file=sys.stderr)
+            v._cmd("x")
+            time.sleep(3)
+            print("hookres devnum: unit 9 $77/$78 %s (jumpers 9: 29 49)" % self.dmr(v, 0x77, 2, 9), file=sys.stderr)
+            v._cmd("> 9:0077 28 48")
+            v._cmd("x")
+            t0 = self.load(v, L, prg, "devnum load 0")["cycles"] / self.hz()
+            self.rload(v, L, prg, "devnum load 1", t0)
+            print("hookres devnum: resident: unit 9 $78 %02x" % self.dmr(v, 0x78, 1, 9)[0], file=sys.stderr)
+            try:
+                msg, st = self.direct(v, L, "devnum after the handback")
+            finally:
+                dv = self.dmr(v, 0x77, 2, 9)
+                print("hookres devnum: after: unit 9 $77/$78 %02x %02x" % tuple(dv), file=sys.stderr)
+            self.assertEqual(msg, b"00, OK,00,00\r", "device 8 after the handback")
+            self.assertEqual(dv, [0x28, 0x48])
+            rec = self.load(v, L, prg, "devnum after")
+            self.assertEqual(rec["hrs"], 0, "the DOS had the drive: the upload")
         finally:
             v.close()
 

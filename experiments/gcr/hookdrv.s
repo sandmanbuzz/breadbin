@@ -14,7 +14,9 @@ ddw:    lda dgo
         bne dm0                 ; handshake, 5 the hook's probe (each then left: a host lost there), 20 ms,
         jmp dd0                 ; then 1
 dm0:    cmp #2
-        beq dsvx
+        bne dsv2
+        jmp dsvx
+dsv2:
         cmp #1
         beq drx0
         sei
@@ -28,6 +30,29 @@ dm0:    cmp #2
         jmp dm6
 dm5:    ldy #2
         jsr hprb
+        lda dmode
+        cmp #6
+        bne dm6
+        lda $dd00               ; 6: the probe, then ATN held (bit 3) until drel: srv5 deaf must still hand
+        ora #$08                ; the drive back within its cap; dhc: 11-cycle polls from 1.3 ms after the
+        sta $dd00               ; ATN edge to the drive's ATN acknowledge (DATA held: handed back), 0 none
+        ldx #0
+dm9:    dex
+        bne dm9
+        ldy #0
+dm10:   bit $dd00
+        bpl dm11
+        inx
+        bne dm10
+        iny
+        bne dm10
+dm11:   stx dhc
+        sty dhc + 1
+dm8:    lda drel
+        beq dm8
+        lda $dd00
+        and #$f7
+        sta $dd00
 dm6:    lda dsv1
         sta $01
         cli
@@ -248,6 +273,8 @@ dscr:   .byte $1b               ; $d011 for the LOAD
 dspr:   .byte 0                 ; $d015 for the LOAD
 dvic:   .byte 0, 0              ; $d011, $d015 after it
 dmode:  .byte 0                 ; RES lab (above)
+drel:   .byte 0                 ; RES lab: mode 6 releases ATN when not 0
+dhc:   .word 0                 ; RES lab: mode 6's count (above)
 dsnd:   .word 0                 ; the SAVE's end (exclusive)
 dbl:    .byte 0
 dsp:    .byte 0
