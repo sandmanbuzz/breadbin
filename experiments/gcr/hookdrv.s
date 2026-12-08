@@ -54,6 +54,8 @@ dd1:    lda dnl
         sta $dc0a
         sta $dc09
         sta $dc08
+        lda dscr                ; the screen as the test wants it: $1b on, $0b blanked
+        sta $d011
         lda dver
         ldx dxy
         ldy dxy + 1
@@ -155,4 +157,5 @@ dj:     .byte 0
 derr:   .byte 0, 0
 dedv:   .byte 8                 ; the device whose error channel is read
 dtod:   .byte 0, 0, 0           ; TOD after the LOAD: minutes, seconds, tenths (BCD)
+dscr:   .byte $1b               ; $d011 for the LOAD
 dend:

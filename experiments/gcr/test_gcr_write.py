@@ -2201,7 +2201,7 @@ class Ld(unittest.TestCase):
             self.assertEqual(st["nacc"], r["nblk"])
             hz = 985248 if not self.RG15 else 1022727
             n = self.peek(v, L["logn"])[0] // 7
-            log = self.peek(v, L.get("log", 0x0334), 7 * n) if n else b""
+            log = self.peek(v, L.get("log", X), 7 * n) if n else b""
             t = lambda ahi, blo: 65536 * (255 - blo) + 256 * (255 - ahi)  # noqa: E731  (h4's REC + 2, + 3)
             per = []
             for i in range(n):
@@ -2657,6 +2657,17 @@ class Hook(unittest.TestCase):
                       what, tk / hz, (tb - tk) / hz, (td - tb) / hz, (tr - td) / hz, n / ((tr - td) / hz),
                       (tq - tr) / hz, (rec["cycles"] - tq) / hz), file=sys.stderr)
 
+    def cmdlog(self, v, L, what):
+        """blog's records: per READ command, its track, records, ms a block and ms from the command to the first."""
+        n = self.peek(v, L["logn"])[0] // 7
+        log = self.peek(v, 0xFF00, 7 * n) if n else b""
+        t = lambda ahi, blo: 65536 * (255 - blo) + 256 * (255 - ahi)  # noqa: E731  (h4's REC + 2, + 3)
+        k = self.hz() / 1000
+        per = [(log[i], log[i + 1], log[i + 2], round((t(log[i + 5], log[i + 6]) - t(log[i + 3], log[i + 4])) / k, 1),
+                round(t(log[i + 3], log[i + 4]) / k, 1)) for i in range(0, 7 * n, 7)]
+        print("hook %s commands (track, records, res, ms first to last record, ms command to first): %s" % (what, per),
+              file=sys.stderr)
+
     def test_dtb(self):
         """DTB's LOAD twice (the second after QUIT's DOS reset), then the ROM's LOAD of the same (ILOAD put
         back for one step) for the ratio."""
@@ -2672,6 +2683,7 @@ class Hook(unittest.TestCase):
                 self.assertEqual(rec["nacc"], r["nblk"])
                 self.assertEqual(rec["b9"], 0x60)
                 self.check_dtb(v, prg, rec, what)
+                self.cmdlog(v, L, what)
                 tq = (rec["t"][4] - rec["t"][3]) / self.hz()
                 self.assertLess(tq, 0.5, what + ": QUIT %.3f s: quit5's guard refused the stock ROM" % tq)
             fast, ftod = rec["cycles"], rec["tod"]
@@ -2687,6 +2699,20 @@ class Hook(unittest.TestCase):
             tod = lambda b: sum((x >> 4) * 10 + (x & 15) for x in b[:1]) * 60 + (b[1] >> 4) * 10 + (b[1] & 15) + b[2] / 10  # noqa: E731
             rom, hk = tod(rec["tod"]) / (rec["cycles"] / self.hz()), tod(ftod) / (fast / self.hz())
             self.assertAlmostEqual(hk / rom, 1.0, delta=0.03, msg="TOD per CPU second: hook %.3f, ROM %.3f" % (hk, rom))
+        finally:
+            v.close()
+
+    def test_blank(self):
+        """A caller that blanked the screen (no bad lines: the host runs about 5% faster) takes the fast path too."""
+        v, r, prg = self.start("blank" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["dscr"], b"\x0b")
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "blank")
+            self.cmdlog(v, L, "blank")
         finally:
             v.close()
 
