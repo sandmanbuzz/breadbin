@@ -928,9 +928,11 @@ start:  cld
 ; reset's before $EB22: its K1, K2), then every RAM byte srv5 runs or keeps, the upload as fs5 placed it
 ; (ldtool's ckb makes the whole 0, 0). Then $EB22's entry, stock or 1541-II's JMP $FF49 (quit5's). Only when
 ; both hold does hnd become JMP hand and the probe get its answer (oac); else srv5 serves this LOAD and the
-; hook QUITs (the stock reset). A wrong byte in the upload, its placement (the rest of RAM is the DOS's,
-; never srv5's: hand and quit clear it), this code or ckt fails the sum or only skips this check, which
-; runs once. Past $0180: in the hook's split upload boot.s's body is done by now (fs5 never returns to it).
+; hook QUITs (the stock reset). A wrong byte in what srv5 runs or keeps, in its placement (the rest of RAM
+; is the DOS's, never srv5's: hand and quit clear it) or in ckt fails the sum. Not covered: this code itself,
+; up to the decision, is the trust root. A wrong byte there can still end resident with a damaged table (the
+; read path's checks then fail the track and the stock LOAD takes over) or jam the drive. Past $0180: in the
+; hook's split upload boot.s's body is done by now (fs5 never returns to it).
         lda #0
         sta arm
         sta spf
