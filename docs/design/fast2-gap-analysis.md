@@ -31,8 +31,9 @@ means arithmetic or reasoning on top of those.
    9.3 kB/s (23x of 403 B/s) needs a faster link or two revolutions a track,
    which the send time rules out (INFERRED, section 3).
 4. **Two tranches reach the owner's target.** Zone 3 at 3 revolutions, then
-   less fixed cost (section 5). On the lane G measurement, that is about
-   7.2 kB/s. Either tranche alone does not reach it.
+   less fixed cost (section 5). On the headline DTB 1.1 clock, that is about
+   7.5 to 8.9 kB/s; T1 alone is about 7.5 kB/s (section 4). T1 is the one that
+   matters most for the target.
 
 ## 2. Where we stand
 
@@ -46,11 +47,10 @@ means arithmetic or reasoning on top of those.
 | physical 1541, tracks 1 to 17 | about 4.2 revolutions | rescue not run there | READ, wip.md |
 | Krill, published | 7.7 kB/s max, about 7 typical (19x and 17x of 403 B/s) | 1541, README claim | READ, Krill README |
 
-**A discrepancy to resolve before quoting numbers.** The DTB 1.1 headline says
-LOAD takes 7.7 s for 44,958 bytes. The `Hook.test_dtb` run on the same file
-takes 9.12 s, and lane G counts 7.55 s for the file phase alone. The two clocks
-may bracket different spans, or one may include the QUIT of the next LOAD.
-Every projection below is given on both bases. Decide the clock, then quote one.
+**The clock.** The headline is the DTB 1.1 number: LOAD takes 7.7 s for 44,958
+bytes (owner, 2026-12-08). The `Hook.test_dtb` run on the same file takes 9.12 s,
+and lane G counts 7.55 s for the file phase alone. That run is a different
+clock, and its fixed-cost figures are kept below for reference only.
 
 ## 3. Ceilings in zone geometry
 
@@ -91,18 +91,24 @@ Two steady-state projections:
 Fixed cost, from lane G (READ): QUIT 0.26, stream and session 0.63, `M-*`
 0.27, directory 0.47 to 0.67.
 
-Projected LOAD totals (INFERRED from the two bases):
+Projections on the headline clock, DTB 1.1 (owner, 2026-12-08: this is the
+number we quote; stock DTB 1.1, out of the box):
 
-| scenario | lane G basis (9.12 s now) | DTB 1.1 basis (7.7 s now) |
-|---|---|---|
-| now | 9.12 s, 4,930 B/s | 7.7 s, 5,838 B/s |
-| T1: zone 3 at 3 revs | 7.44 s, 6,040 B/s (15.0x) | 6.0 s, 7,470 B/s (18.5x) |
-| T2 alone: keep the drive | 7.9 s, 5,690 B/s (14.1x) | 6.5 s, 6,920 B/s (17.2x) |
-| T1 + T2 | 6.24 s, 7,200 B/s (17.9x) | not quoted: 4.8 s would beat the zone 3 ceiling of 8.9 kB/s (section 3), so this basis's fixed cost must be smaller than lane G's |
+| scenario | LOAD total | B/s (14.6x now) | basis |
+|---|---|---|---|
+| now | 7.7 s | 5,838 | READ, fast2.md "DTB 1.1" |
+| T1: zone 3 at 3 revs | 6.0 s | about 7,470 (18.5x) | INFERRED: the 1.68 s file saving carries over |
+| T2 alone: keep the drive | 6.74 s at most | 6,670 at most (16.5x) | INFERRED: floor is the zone 3 file at 4 revs, 6.74 s |
+| T1 + T2 | 5.06 to 6.0 s | 7,470 to 8,880 | INFERRED: T2's saving is bounded by the zone 3 ceiling |
 
-The 16x band (6,450 B/s) needs T1 plus about 0.6 s of T2 on the lane G basis.
-The 7k target needs T1 plus most of T2. The DTB 1.1 column cannot be right
-about its fixed cost, which is the reason to settle the clock.
+The T2 bound comes from section 3: with T1 in place the file cannot finish
+under 5.06 s, so T2 can save at most about 0.96 s on this clock. Lane G's fixed
+costs (1.57 s, section 4 above) were measured on `Hook.test_dtb`, a different
+clock, so T2's real saving on DTB 1.1 is not known until we measure it there.
+
+The 16x band (6,450 B/s) needs a LOAD of 6.97 s or less: T1 alone clears it,
+and T2 alone clears it only if it saves at least 0.73 s on this clock. The 7k
+target needs T1 with at least part of T2.
 
 ## 5. Levers, ranked
 
@@ -202,18 +208,22 @@ Each lever: what it is, gain, cost, gate, where in code, state.
 cycles or less at PAL, then the zone 3 window and the rescue checked on tracks 1
 to 17. Gate: hardware, drive A and drive 8 (JiffyDOS ROMs), 3.0 to 3.2
 revolutions on tracks 1 to 17 with the screen off, plus the DTB file end to end.
-Projected: 6.0 to 7.5 kB/s on the DTB file, depending on the clock. Owner
+Projected: about 7,470 B/s on the DTB 1.1 headline (6.0 s), 18.5x. Owner
 checkpoint: the NTSC answer (76 cycles is its floor).
 
-**Tranche B: fixed cost (T2 and T3).** Work: decide the keep-drive contract
-(owner), then build the resident session with the QUIT and stream removed, and a
-directory cache keyed by disk ID. Gate: stock `SAVE`, `$`, `OPEN` after a hook
-LOAD, byte-exact; VICE then hardware. Projected: about 1.2 to 1.6 s saved.
+**Tranche B: fixed cost (T2 and T3).** Approved by the owner (2026-12-08):
+keep the drive resident between LOADs, and plan for the next command after a
+LOAD being another LOAD. Work: the resident session with QUIT and the stream
+removed for a repeat LOAD, and a directory cache keyed by disk ID. Gate: stock
+`SAVE`, `$`, `OPEN` after a hook LOAD, byte-exact; VICE, then hardware. The saving
+is measured on DTB 1.1, not inferred from lane G (section 4 bounds it at about
+0.96 s when T1 has landed).
 
-**Tranche C: measurement.** Settle the DTB clock (section 2), then run the
-shipping benchmark on one agreed file, on hardware, with the screen blanked. Gate:
-the numbers quoted in one place, with the file, the revolution count and the
-conditions named.
+**Tranche C: measurement.** Run stock DTB 1.1, out of the box, on the headline
+clock, for the file in section 2. Owner (2026-12-08): this is equivalent to the
+leaderboard runs, which we believe use DTB defaults. Measure the fixed cost on
+that same clock first, since T2's saving depends on it. Gate: the numbers quoted
+in one place, with the file, the revolution count and the conditions named.
 
 **Not a tranche: 23x in the standard format.** Section 3 puts it out of reach at
 this link speed. If the owner wants it, the route is a faster link, which is a
