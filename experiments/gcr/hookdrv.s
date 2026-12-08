@@ -10,7 +10,83 @@ ddw:    lda dgo
         lda #0
         sta dgo
         sta drdy
-        lda dfil
+        lda dmode               ; RES lab: 1 the KERNAL's LISTEN/TALK by hand, 2 a SAVE; 3 srv5's session
+        bne dm0                 ; handshake, 5 the hook's probe (each then left: a host lost there), 20 ms,
+        jmp dd0                 ; then 1
+dm0:    cmp #2
+        beq dsvx
+        cmp #1
+        beq drx0
+        sei
+        ldx $01
+        stx dsv1
+        ldx #$35                ; the hook's code under the KERNAL
+        stx $01
+        cmp #3
+        bne dm5
+        jsr pss
+        jmp dm6
+dm5:    ldy #2
+        jsr hprb
+dm6:    lda dsv1
+        sta $01
+        cli
+        ldy #16                 ; about 20 ms
+        ldx #0
+dm7:    dex
+        bne dm7
+        dey
+        bne dm7
+drx0:   lda dedv                ; LISTEN dedv, SECOND 15, UNLSN (a wedge's '@'), then TALK dedv, TKSA 15,
+        jsr $ffb1               ; ACPTR to the CR, UNTLK: the error channel by the vectors' callees
+        lda #$6f
+        jsr $ff93
+        jsr $ffae
+        lda $90
+        sta dst
+        lda dedv
+        jsr $ffb4
+        lda #$6f
+        jsr $ff96
+        ldy #0
+drx1:    jsr $ffa5
+        sta dbuf,y
+        iny
+        cmp #13
+        beq drx2
+        cpy #40
+        bne drx1
+drx2:    sty dbl
+        jsr $ffab
+        lda $90
+        sta dst + 1
+        jmp dd7
+dsvx:    lda dnl                 ; SAVE dnm from dxy to dsnd (SETLFS 1, ddev, dsa), then the error channel
+        ldx #<dnm
+        ldy #>dnm
+        jsr SETNAM
+        lda #1
+        ldx ddev
+        ldy dsa
+        jsr SETLFS
+        lda dxy
+        sta zp
+        lda dxy + 1
+        sta zp + 1
+        lda #zp
+        ldx dsnd
+        ldy dsnd + 1
+        jsr $ffd8
+        sta da
+        php
+        pla
+        sta dsp                 ; the SAVE's P
+        and #$fe                ; dd5 reads the error channel when C is clear in dp
+        sta dp
+        lda $90
+        sta dst
+        jmp dd5
+dd0:    lda dfil
         beq dd1
         lda #$20
         sta zp + 1
@@ -116,6 +192,8 @@ dd4:    inc dj
 dd5:    lda #0                  ; after a load from device 8: device dedv's error channel (8: as DTB reads it)
         sta derr
         sta derr + 1
+        lda dedv                ; 0: no error channel read
+        beq dd7
         lda dp
         lsr
         bcs dd7
@@ -169,4 +247,10 @@ dtod:   .byte 0, 0, 0           ; TOD after the LOAD: minutes, seconds, tenths (
 dscr:   .byte $1b               ; $d011 for the LOAD
 dspr:   .byte 0                 ; $d015 for the LOAD
 dvic:   .byte 0, 0              ; $d011, $d015 after it
+dmode:  .byte 0                 ; RES lab (above)
+dsnd:   .word 0                 ; the SAVE's end (exclusive)
+dbl:    .byte 0
+dsp:    .byte 0
+dbuf:   .res 40
+dsv1:   .byte 0
 dend:

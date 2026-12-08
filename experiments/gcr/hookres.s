@@ -69,8 +69,25 @@ hm5:    lda pat
         lda pat + 1
         cmp #$a0
         beq hpv
-hm6:    jsr hbus                ; another device on the bus would answer the up-link's ATN edges: rst 11, the
+hm6:
+.ifdef RES
+        lda #0                  ; RES: srv5 still in drive 8 from the last LOAD? Asked before any ATN (any
+        sta hrs                 ; ATN hands it back): it answers the probe, then ignores ATN for about 5 ms,
+        ldy #2                  ; the bus scan's time
+        jsr hprb
+        bcc hm6a
+        jsr hbus
+        bcc hm6b                ; another device: srv5's deaf time out, then the original ILOAD's ATN hands
+        inc hrs                 ; drive 8 back
+        bne hm9
+hm6a:
+.endif
+        jsr hbus                ; another device on the bus would answer the up-link's ATN edges: rst 11, the
         bcs hm9                 ; original ILOAD before drive 8 leaves its DOS
+hm6b:
+.ifdef RES
+        jsr hdef
+.endif
         lda #11
         sta rst
         bne hpv
@@ -127,6 +144,15 @@ hm8:    lda $fffa,x             ; for the load, an RTI each
         kcall SRCHNG
         lda #$60                ; as ILOAD (its OPEN's secondary address)
         sta $b9
+.ifdef RES
+        lda hrs
+        beq hm10
+        ldx #12
+        jsr snap                ; tk: none (srv5 resident: no M-R, M-W, M-E, stream)
+        jsr mkut
+        jmp hb5
+hm10:
+.endif
         lda #<IMGB              ; boot.s to BUFP for the M-W
         ldx #>IMGB
         ldy #>BUFP
@@ -160,7 +186,7 @@ hb1:    ldx #12
 .endif
         jsr mkut                ; (UT1 was the stream's stage)
         jsr hfst
-        inc sesf                ; srv5 may run from here on: every way out QUITs first
+hb5:    inc sesf                ; srv5 may run from here on: every way out QUITs first
         lda #3
         sta tries
 hb3:    jsr pss
@@ -474,6 +500,15 @@ rok:    ldx #4
         lda w1
         adc #0
         sta $af
+.ifdef RES
+        ldy #8                  ; RES: srv5 stays if it answers the probe (its init's guard knows the ROM):
+        jsr hprb                ; any foreign ATN hands the drive back to the DOS (srv5.s hand), which then
+        bcc rq                  ; serves that ATN. No answer: QUIT, as without RES
+        jsr hrest
+        jsr hdef
+        jmp rk1
+rq:
+.endif
         jsr quit
         jsr hrest
         jsr dwait
@@ -574,6 +609,43 @@ hr2:    sta $dc04
         sta $dd02
         rts
 
+.ifdef RES
+; hprb: srv5 there? DATA held alone; srv5 (idle, or out after a quiet bus) holds CLK within a poll, then
+; DATA released; CLK released when srv5 saw that (deaf now: ATN ignored for 128 quiet polls, about 4.6 ms).
+; Y: the wait for CLK, 2.8 ms units. C set: srv5 answered. X, Y lost; the bus lines released.
+hprb:   lda $dd00
+        and #$c7
+        sta hpr0
+        ora #$20
+        ldx #0
+        sta $dd00               ; DATA held
+hp1:    bit $dd00
+        bvc hp2                 ; CLK held
+        dex
+        bne hp1
+        dey
+        bne hp1
+        lda hpr0
+        sta $dd00
+        clc
+        rts
+hp2:    lda hpr0
+        sta $dd00               ; DATA released
+        ldx #0
+hp3:    bit $dd00
+        bvs hp4                 ; CLK released: srv5 deaf
+        dex
+        bne hp3
+        clc                     ; CLK still held after 2.8 ms: not srv5
+        rts
+hp4:    sec
+        rts
+; hdef: 8 ms, srv5's deaf time out: the next ATN (an original ILOAD, the caller's own) hands drive 8 back
+hdef:   ldx #8
+        jmp dms
+hpr0:   .byte 0
+hrs:    .byte 0                 ; 1: this LOAD found srv5 resident (no upload)
+.endif
 hrti:   rti
 hvx:    .word hrti, $fce2, hrti ; NMI, (reset: the ROM's), IRQ
 hv:     .byte $40

@@ -1331,6 +1331,8 @@ class Srv5(Srv4):
         self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
         names = [("n3", "n3e"), ("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"),
                  ("kg1", "kg1e"), ("kg2", "kg2e"), ("kg3", "kg3e"), ("pst", "pste"), ("pg6", "pg6e"), ("ini", "iniend")]
+        if "res6" in sl:                        # RES: hand in the write's tail (BUF)
+            names.insert(5, ("res6", "res6e"))
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -1341,6 +1343,9 @@ class Srv5(Srv4):
         zp = sorted(a for a in tabs if a < 0x100)
         pg = sorted(a for a in tabs if a >= 0x100)
         self.assertLess(zp[-1], sl["zstart"], "srv5: the zero-page tables run into the loop")
+        with open(os.path.join(LAB, "srv5.s")) as f:         # its variables (lower case) in the tables' gaps
+            zv = re.findall(r"^([a-z]\w*)\s*=\s*\$([0-9a-f]{2})\b", f.read(), re.M)
+        self.assertEqual([n for n, a in zv if int(a, 16) in tabs], [], "srv5: a variable on a table byte")
         p = gen_tabs.rd_perm
         self.assertEqual(srv[:19], bytes(p(s + 3) if s < 18 else 0 for s in
                                          [next((s for s in range(21) if p(s) == 0x20 + i), 99) for i in range(19)]),
@@ -2583,9 +2588,9 @@ class Hook(unittest.TestCase):
         r["img"] = img
         return r, img
 
-    def start(self, tag, gbad=False, badid=False, extra=()):
+    def start(self, tag, gbad=False, badid=False, extra=(), **kw):
         prg = dtb_file()
-        r, img = self.image(tag, prg, gbad=gbad, badid=badid)
+        r, img = self.image(tag, prg, gbad=gbad, badid=badid, **kw)
         print("hook: H %d bytes (%d blocks), resident $%04x+%d, X %d blocks on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
@@ -2962,6 +2967,241 @@ class Hook(unittest.TestCase):
             self.assertEqual(self.peek(v, L["rst"])[0], 0)
             self.assertEqual(self.peek(v, 0x2000, len(prg) - 2), prg[2:])
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([0x9c, 0xcf]), "BASIC's end pointer")
+        finally:
+            v.close()
+
+
+class HookRes(Hook):
+    """RES lab: srv5 stays resident after the hook's LOAD (no QUIT); any foreign ATN hands the drive back to
+    the DOS (srv5.s hand), which serves that same ATN. Each check is the first bus contact after a hook LOAD."""
+    RESDRV = True
+    TRACE = ()             # drive ROM addresses to log (VICE trace) around the first direct call
+
+    def image(self, tag, prg, **kw):
+        return super().image(tag, prg, res=True, resdrv=self.RESDRV, **kw)
+
+    def drun(self, v, L, mode, secs=60):
+        self.poke(v, L["dmode"], bytes([mode]))
+        self.poke(v, L["ddone"], b"\x00")
+        self.poke(v, L["dgo"], b"\x01")
+        try:
+            self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, secs, "driver mode %d" % mode)
+        except AssertionError:
+            self.rdiag(v)
+            raise
+        self.poke(v, L["dmode"], b"\x00")
+
+    def rdiag(self, v):
+        if self.TRACE:
+            return
+        print("hookres diag: c64 regs %s" % " ".join(v._cmd("r").split()[-14:]), file=sys.stderr)
+        print("hookres diag: c64 stack %s" % " ".join(v._cmd("m 01e0 01ff").split()), file=sys.stderr)
+        for c in ("m 8:0000 00ff", "m 8:0200 02ff", "m 8:0300 03ff", "m 8:0400 04ff", "m 8:0500 05ff", "m 8:0600 06ff", "m 8:0700 07ff", "m 8:0000 001f", "m 8:0050 005f", "m 8:0070 007f", "m 8:0090 00af", "m 8:0200 020f",
+                  "m 8:0250 025f", "m 8:02d0 02ef", "m 8:1800 180f", "m 8:1c00 1c0f", "m 8:0100 010f", "m 8:01e0 01ff"):
+            print("hookres diag: drive %s: %s" % (c, " ".join(v._cmd(c).split())), file=sys.stderr)
+        v.sock.sendall(b"device 8:\nr\n")
+        time.sleep(1.5)
+        v.sock.settimeout(1)
+        out = b""
+        try:
+            while True:
+                d = v.sock.recv(65536)
+                if not d:
+                    break
+                out += d
+        except socket.timeout:
+            pass
+        print("hookres diag: drive r: %s" % " ".join(out.decode(errors="replace").split()[-16:]), file=sys.stderr)
+
+    def direct(self, v, L, what, mode=1):
+        self.poke(v, L["dedv"], b"\x08")
+        self.drun(v, L, mode)
+        n = self.peek(v, L["dbl"])[0]
+        msg, st = self.peek(v, L["dbuf"], n), self.peek(v, L["dst"], 2)
+        print("hookres %s: LISTEN/SECOND 15/UNLSN, TALK/TKSA 15: %r, ST %s" % (what, msg, st.hex()), file=sys.stderr)
+        return msg, st
+
+    def load(self, v, L, prg, what, edv=0):
+        self.poke(v, L["rst"], b"\xee")
+        rec = self.step(v, L, edv=edv)
+        rec["hrs"] = self.peek(v, L["hrs"])[0]
+        self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+        self.check_dtb(v, prg, rec, what, err=((b"00",) if edv else (b"\x00\x00",)))
+        tq = (rec["t"][4] - rec["t"][3]) / self.hz()
+        print("hookres %s: resident %d, %.3f s, tk %.3f s, the end (probe or QUIT) %.3f s" % (
+            what, rec["hrs"], rec["cycles"] / self.hz(), rec["t"][0] / self.hz(), tq), file=sys.stderr)
+        rec["tq"] = tq
+        return rec
+
+    def rload(self, v, L, prg, what, t0):
+        """A LOAD with srv5 resident: srv5 in a session within 0.2 s (an upload's is about 1 s), and the
+        whole at least 0.3 s under t0 (a first LOAD's seconds; a motor that idle stopped still spins up)."""
+        rec = self.load(v, L, prg, what)
+        self.assertEqual(rec["hrs"], 1, what + ": srv5 resident")
+        self.assertLess(rec["t"][1] / self.hz(), 0.2, what + ": the upload skipped")
+        self.assertLess(rec["cycles"] / self.hz(), t0 - 0.3, what + ": faster than a first LOAD")
+        return rec
+
+    def test_res(self):
+        v, r, prg = self.start("res")
+        L = r["labels"]
+        try:
+            r0 = self.load(v, L, prg, "load 0")
+            self.assertEqual(r0["hrs"], 0, "load 0: the upload")
+            t0 = r0["cycles"] / self.hz()
+            self.rload(v, L, prg, "load 1 (srv5 resident: no M-R, M-W, M-E, stream)", t0)
+            self.rload(v, L, prg, "load 1b (again)", t0)
+            time.sleep(4)               # warp: several emulated seconds, srv5's idle timeout (1.5 s) past
+            pb = self.dmem(v, 0x1c00)
+            print("hookres VIA2 PB after the idle timeout: $%02x (motor bit 2, LED bit 3)" % pb, file=sys.stderr)
+            self.assertEqual(pb & 0x0c, 0, "motor and LED off in resident idle")
+            self.rload(v, L, prg, "load 1c (after the motor went off)", t0)
+            if self.TRACE:
+                for c in ['logname "%s"' % os.path.join(ROOT, "build", "restrace.log"), "log on"] + ["trace exec " + a for a in self.TRACE]:
+                    print("hookres trace set: %s" % " ".join(v._cmd(c).split()), file=sys.stderr)
+                v._cmd("x")
+            try:
+                msg, st = self.direct(v, L, "after load 1")
+            finally:
+                if self.TRACE:
+                    time.sleep(2)
+                    try:
+                        with open(os.path.join(ROOT, "build", "restrace.log"), errors="replace") as f:
+                            for ln in [x for x in f.read().splitlines() if "ebff" not in x][:300]:
+                                if ln.strip():
+                                    print("hookres trace: %s" % ln.strip(), file=sys.stderr)
+                    except OSError as e:
+                        print("hookres trace: no log (%s)" % e, file=sys.stderr)
+            self.assertEqual(msg, b"00, OK,00,00\r", "direct $FFB1/$FFB4 after a hook LOAD")
+            self.assertEqual(self.direct(v, L, "again (the DOS's own)"), (msg, st), "the same as the DOS's own")
+            self.load(v, L, prg, "load 2 (from the DOS srv5 handed back)", edv=8)
+            self.load(v, L, prg, "load 3")
+            data = self.peek(v, 0x2000, 0x300)
+            self.poke(v, L["dsnd"], bytes([0x00, 0x23]))
+            self.poke(v, L["dnm"], b"S")
+            self.poke(v, L["dnl"], b"\x01")
+            self.poke(v, L["dfil"], bytes([0, 8, 0, 0, 0x00, 0x20]))
+            self.poke(v, L["dedv"], b"\x08")
+            self.drun(v, L, 2, 120)
+            sp, err, st = self.peek(v, L["dsp"])[0], self.peek(v, L["derr"], 2), self.peek(v, L["dst"])[0]
+            print("hookres SAVE after load 3: P %02x A %02x ST %02x error channel %r" % (
+                sp, self.peek(v, L["da"])[0], st, err), file=sys.stderr)
+            self.assertEqual((sp & 1, err, st & 0xbf), (0, b"00", 0), "stock SAVE after a hook LOAD")
+            self.load(v, L, prg, "load 4")
+            dirs = []
+            for what in ("dir 1 (first contact)", "dir 2"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, name=b"$", xy=0x4000, fill=False, edv=8)
+                self.assertEqual((rec["c"], rec["err"]), (0, b"00"), what)
+                dirs.append(self.peek(v, 0x4000, rec["xy"] - 0x4000))
+                print("hookres LOAD\"$\" %s: rst %d, %d bytes, error %r" % (what, rec["rst"], len(dirs[-1]), rec["err"]),
+                      file=sys.stderr)
+            self.assertEqual(dirs[0], dirs[1], "LOAD\"$\" after a hook LOAD and the DOS's own")
+            self.assertIn(b"S\"", dirs[0])
+            hook = self.peek(v, 0x0330, 2)
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, name=b"S", xy=0x6000, fill=False, edv=8, secs=300)
+            self.poke(v, 0x0330, hook)
+            self.assertEqual((rec["c"], rec["err"], rec["xy"]), (0, b"00", 0x6300), "the ROM's LOAD of S")
+            self.assertEqual(self.peek(v, 0x6000, 0x300), data, "S as saved, byte-exact")
+        finally:
+            v.close()
+
+
+for _n in [n for n in dir(Hook) if n.startswith("test") and n not in HookRes.__dict__]:
+    setattr(HookRes, _n, None)  # HookRes runs its own tests only (Hook's run with RES already: the default)
+
+
+class HookResDump(HookRes):
+    """Reference: a normal hook LOAD (QUIT and the DOS's full reset), the error channel read, then the drive's RAM."""
+    def image(self, tag, prg, **kw):
+        return Hook.image(self, tag, prg, res=False, **kw)
+
+    def test_res(self):
+        v, r, prg = self.start("dump")
+        L = r["labels"]
+        try:
+            self.load(v, L, prg, "load 1")
+            self.rdiag(v)
+        finally:
+            v.close()
+
+
+class HookResMore(HookRes):
+    """RES: what may meet a resident srv5 besides the KERNAL: a disk swap, a host lost mid-handshake or after
+    the probe, a ROM its guard does not know (RGBAD), another drive switched on."""
+
+    test_res = None
+
+    def test_swap(self):
+        """Disk B (another ID, other bytes) then A again between resident LOADs: each byte-exact, srv5 kept."""
+        v, r, prg = self.start("rswap")
+        L = r["labels"]
+        prgb = prg[:2] + bytes(b ^ 0x5A for b in prg[2:])
+        rb, imgb = self.image("rswapb", prgb, ident=b"QZ")
+        self.assertEqual(rb["chain"], r["chain"])
+        try:
+            t0 = self.load(v, L, prg, "rswap A")["cycles"] / self.hz()
+            for what, img, p in (("rswap B", imgb, prgb), ("rswap A again", r["img"], prg)):
+                v._cmd('attach "%s" 8' % img)
+                v._cmd("x")
+                self.rload(v, L, p, what, t0)
+        finally:
+            v.close()
+
+    def test_lost(self):
+        """A host lost after srv5's session handshake (arm 1) or after the probe (deaf), then the KERNAL's
+        LISTEN/TALK 20 ms later: the DOS answers (00, OK), and the next hook LOAD is fast again."""
+        v, r, prg = self.start("lost")
+        L = r["labels"]
+        try:
+            t0 = self.load(v, L, prg, "lost load 0")["cycles"] / self.hz()
+            for mode, what in ((3, "handshake"), (5, "probe")):
+                self.rload(v, L, prg, "lost: before the %s" % what, t0)
+                msg, st = self.direct(v, L, "after a lost %s" % what, mode)
+                self.assertEqual(msg, b"00, OK,00,00\r", "the KERNAL after a lost %s" % what)
+                rec = self.load(v, L, prg, "lost: after the %s" % what)
+                self.assertEqual(rec["hrs"], 0, "the DOS had the drive: the upload")
+        finally:
+            v.close()
+
+    def test_rguard(self):
+        """RGBAD (srv5's guard with a wrong sum: a ROM it does not know): srv5 never answers the probe, so the
+        hook QUITs after every LOAD (quit5 as before RES), no LOAD finds it resident, the DOS answers after."""
+        v, r, prg = self.start("rguard", rgbad=True)
+        L = r["labels"]
+        try:
+            for what in ("rguard first", "rguard second"):
+                rec = self.load(v, L, prg, what)
+                self.assertEqual(rec["hrs"], 0, what + ": not resident")
+                self.assertGreater(rec["tq"], 0.1, what + ": QUIT ran (%.3f s)" % rec["tq"])
+            msg, st = self.direct(v, L, "after rguard")
+            self.assertEqual(msg, b"00, OK,00,00\r")
+        finally:
+            v.close()
+
+    def test_drive9_on(self):
+        """A 1541 as drive 9 switched on while srv5 is resident: the probe finds srv5, the bus scan finds 9
+        (srv5 deaf meanwhile), reason 11, and the ROM's LOAD (drive 8 handed back) loads the file, twice."""
+        v, r, prg = self.start("d9on")
+        L = r["labels"]
+        try:
+            t0 = self.load(v, L, prg, "d9on load 0")["cycles"] / self.hz()
+            self.rload(v, L, prg, "d9on load 1", t0)
+            for c in ('resourceset "Drive9Type" "1541"', 'resourceget "Drive9Type"', 'attach "%s" 9' % self.blank()):
+                print("hookres d9on: %s: %s" % (c, " ".join(v._cmd(c).split())[-120:]), file=sys.stderr)
+            v._cmd("x")
+            time.sleep(2)
+            for what in ("d9on with drive 9", "d9on with drive 9, second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900, edv=0)
+                print("hookres %s: reason %d, %.3f s, resident %d" % (
+                    what, rec["rst"], rec["cycles"] / self.hz(), self.peek(v, L["hrs"])[0]), file=sys.stderr)
+                self.assertEqual(rec["rst"], 11, what + ": the bus probe (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what, err=(b"\x00\x00",))
+            msg, st = self.direct(v, L, "d9on after")
+            self.assertEqual(msg, b"00, OK,00,00\r")
         finally:
             v.close()
 

@@ -43,6 +43,22 @@ hix   = $23                     ; the wanted sector's index in want
 t     = $3e                     ; rcv's first and third reads
 u     = $3f
 wfl   = $28                     ; bit 7: the hunt writes the wanted sector (then reads it back)
+.ifdef RES
+HT    = $0200                   ; RES: hand's blob: the M-E, then the tail (the M-E's end clears $0200-$0228)
+arm   = $54                     ; RES: bit 0 after the host's CLK-alone handshake (ow): the next ATN is its
+                                ; command (idle clears it after ~5 ms); bit 7 deaf (the probe): ATN ignored
+spf   = $58                     ; RES: 1 when the probe started the motor (rd0 waits the rest of its spin-up)
+tz    = $56                     ; RES: out's quiet count past X's (deaf ends at 0)
+gokz  = $5c                     ; RES: 1 when init's guard knows the ROM (quit5's): else no hand, no probe answer
+RSD   = $b2                     ; RES: 230 ms of dly (330 ms at $FF): the probe to the first READ is
+                                ; at least 100 ms of the host's (hbus, hdef, SRCHNG, the session)
+GK1   = $34                     ; quit5's K1, K2
+.ifdef RGBAD
+GK2   = $af ^ $01               ; lab: a wrong sum, the guard must refuse
+.else
+GK2   = $af
+.endif
+.endif
 lflag = $e9                     ; $80: the last block was read and sent (a late data block may be the
                                 ; next sector's); 0 after find took one as that; 1 after a header hit
 pv    = $ea                     ; rd_perm(the last block's sector)
@@ -317,6 +333,20 @@ c3:     lsr
         bcs wj                  ; op bit 0: READ (w3's jmp rng)
         jmp ld0                 ; else LOAD
 bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the host reads 0, no header
+.ifdef RES
+; RES (resident lab): no write path (the hook never writes): its bytes hold the foreign-ATN handover.
+wj = rng
+hfin:   sta $7c                 ; A 1: the ATN the IRQ would have flagged
+        sta $0255               ; the M-E in the command buffer: the DOS's loop runs it first
+        lda VIA2                ; the stepper on phase 0: the DOS's init keeps the head there, so it may
+        and #3                  ; know the track (quit5's rule, without its phase-2 step); else 0, it
+        bne hf1                 ; reads a header
+        lda #9
+        sta $22
+hf1:    lda #0
+        tax
+        jmp ht0
+.else
 w3:     lda #$10
         bit VIA2
         beq bad                 ; PB4 low: write-protected (the DOS checks it in software; so do we)
@@ -327,6 +357,7 @@ w3:     lda #$10
         lda #$80
         sta wfl
 wj:     jmp rng                 ; (rd0 sets X for its spin-up)
+.endif
 pg3e:
 .assert pg3e <= $0400, error, "srv5: page 3"
 
@@ -345,11 +376,22 @@ rd0:    lda VIA2                ; motor and LED on
         tay
         ora #$0c
         sta VIA2
+.ifdef RES
+        ldx #$ff
+        tya
+        lsr spf                 ; C: the probe started the motor (spf cleared, once)
+        and #$04                ; the motor's bit alone: a compare of the port saw SYNC (bit 7) change
+        beq rd6                 ; it was off: 330 ms to spin up
+        ldx #RSD
+        bcc rd3                 ; on, and spun up for 330 ms (or by the probe: RSD of them left)
+rd6:    jsr dly
+.else
         tya
         and #$04                ; the motor's bit alone: a compare of the port saw SYNC (bit 7) change
         bne rd3                 ; and spun up for 330 ms on a running motor
         ldx #$ff
         jsr dly                 ; it was off: 330 ms to spin up
+.endif
 rd3:    bit op
         bpl rd2
         lda #42                 ; recalibrate: out from 42 to the stop, then track 1's phase
@@ -421,6 +463,10 @@ wl:     dex                     ; want[0] is never rescued: the host puts there 
         sta secp
         jmp dr2
 rx:     jmp ck0                 ; lflag is 0: disarmed; ck held the dropped block's checksum
+.ifdef RES
+wrt = tmo
+wr = tmo
+.else
 wrt:    ldx #8                  ; the header's gap: 8 bytes (o4, ~4 bytes of decode, 7 more: mid-gap), then the block's sync
 wg:     bvc wg
         clv
@@ -466,6 +512,7 @@ wr:     bit op                  ; LOAD 2's jump: a write never recalibrates (bel
         bmi wx                  ; lie stale headers that say track 1, hardware-notes.md 2026-11-28); the host
         jmp w3                  ; recalibrates by a READ
 wx:     jmp tmo
+.endif
 seek:   tya                     ; to track Y from cur: two half-steps (10 ms each) a track, then 41 ms
         sec                     ; to settle. Clobbers all.
         sbc cur
@@ -513,6 +560,46 @@ al:     ldx ph1                 ; between tracks), so a half-step out first, the
         jsr ap
         lda ph1
         jmp ap
+.ifdef RES
+; RES: srv5 stays between LOADs. A foreign ATN (the KERNAL's LISTEN/TALK) hands the drive back (hand). The
+; hook's probe (DATA alone after a quiet bus, from idle or out): CLK held while DATA is (only with gokz),
+; then deaf: ATN ignored until 128 quiet polls in a row (its bus scan, hbus), then idle (motor off later).
+acc:    lsr arm                 ; an ATN in idle: the host's only right after its handshake
+        bcc hnd
+        jmp cmd
+oa:     asl                     ; out saw a line: C ATN
+        bcs oat
+        cmp #$02                ; DATA alone
+        bne o0
+        txa
+        bne o0                  ; not after a quiet bus
+        ldy gokz
+        beq o0                  ; an unknown ROM: no answer (the host QUITs as before RES)
+        lda #$04
+        bit VIA2
+        bne pr0                 ; the motor on (the end-of-LOAD probe, a session's idle)
+        ora VIA2
+        sta VIA2                ; off: start it now, its spin-up overlaps the host's bus scan and
+        sty spf                 ; session (Y gokz: 1)
+pr0:    lda #$08
+        sta PB                  ; CLK held: here
+pr1:    lda PB
+        lsr
+        bcc pr2                 ; DATA released (or about 3 ms)
+        dex
+        bne pr1
+pr2:    lda #$80
+        sta arm                 ; deaf
+        bne o0                  ; (o1 releases CLK)
+oat:    bit arm
+        bmi o0                  ; deaf: no hand
+hnd:    jmp hand
+ot:     dec tz
+        bne o1
+        asl arm                 ; deaf ends (C); a stale bit 0 goes too
+        bcc o1
+        jmp idle
+.endif
 ck0:    lda #RDP0               ; no header seen: the host unperms it to 0 (no track is 0)
         sta ck
         jmp next
@@ -528,6 +615,9 @@ ie1:    lda PB
         beq out                 ; always
 out:    jsr mof
 o0:     ldx #64
+.ifdef RES
+        stx tz                  ; deaf ends after 128 quiet polls in a row (about 4.6 ms)
+.endif
 o1:     lda PB
         tay
         lsr
@@ -539,7 +629,11 @@ o1:     lda PB
         and #$85
         beq oq                  ; quiet
         cmp #$04                ; CLK alone, after a quiet bus?
+.ifdef RES
+        bne oa
+.else
         bne o0
+.endif
         txa
         bne o0
 os:     ldy #8                  ; idle comes here too: a session start in a session is the host's
@@ -553,14 +647,26 @@ oc:     lda PB
         sta PB                  ; DATA held: seen (Y is 0)
 ow:     lda PB
         and #$04
+        .ifdef RES
+        beq owa
+        .else
         beq idle                ; the host let CLK go
+        .endif
         dey
         bne ow
         beq out                 ; not within 3.3 ms (a host lost mid-start): DATA released at o1, motor off
 oq:     txa
+.ifdef RES
+        beq ot
+.else
         beq o1
+.endif
         dex
         bpl o1                  ; always
+.ifdef RES
+owa:    lda #1                  ; the host's handshake: its next ATN is a command
+        sta arm
+.endif
 idle:   ldx #$ff
         txs                     ; BUF2 below: JSRs from here on stay at the page's top
         lda #0
@@ -570,22 +676,85 @@ idle:   ldx #$ff
         tay
 i1:     lda PB
         bpl i3
+.ifdef RES
+        jmp acc
+.else
         jmp cmd
+.endif
 i3:     and #$05
         cmp #$04                ; CLK alone: a session start (the host's every command opens with one)
         beq os
         cmp #$05
         beq iex
+.ifdef RES
+        cmp #$01                ; DATA alone: the host's probe
+        beq io
+.endif
 i2:     dex
         bne i1
+.ifdef RES
+        lsr arm                 ; a handshake with no command (a host lost, RESTORE) expires in about 5.6 ms
+.endif
         dey
         bne i1
         jsr mof                 ; about 1.5 s quiet: the session ends (motor off), the drive back to a
-        ldx #0                  ; silent device on ATN: a lost host leaves the bus clean after that. Into
+io:     ldx #0                  ; silent device on ATN: a lost host leaves the bus clean after that. Into
         jmp o1                  ; out with its quiet count done (idle was quiet): a session start that
                                 ; races the timeout is still taken
 pg4e:
 .assert pg4e <= BUF, error, "srv5: the code runs into the write buffer"
+.ifdef RES
+; hand: a foreign ATN (the KERNAL's LISTEN/TALK, a stock or JiffyDOS one). PB 0: ATNA 0, so the ATN
+; acknowledge holds DATA (the KERNAL's 1 ms check passes, then it waits for DATA's release with no
+; timeout). The head to zone 1 (quit's), the RAM as the DOS's RAM test leaves it, $7C 1 (the IRQ's ATN
+; flag: the reset's IFR clear forgets the edge, nothing from $EB25 to the loop writes $7C), the M-E in
+; the command buffer; then the DOS's reset past its RAM test. The DOS's loop runs the M-E (error 00),
+; then takes the ATN that is still held. An unknown ROM (gokz 0) never gets here: srv5 stays silent (o0),
+; as a lost host leaves it without RES. In the write's tail (BUF): RES has no write path.
+        .org BUF
+res6:
+hand:   lda gokz
+        bne hd0
+        jmp o0
+hd0:    lda #0
+        sta PB
+        ldy #9
+        jsr seek
+        ldx #0
+        txa
+hz:     sta $00,x
+        sta $0100,x
+        sta $0200,x
+        inx
+        bne hz
+        ldx #htn - 1
+hy:     lda ht,x
+        sta HT,x
+        dex
+        bpl hy
+        lda #1
+        sta $76                 ; the RAM test's leftovers: $76 1, $6F 3
+        lda #3
+        sta $6f
+        jmp hfin                ; page 3
+ht:
+        .org HT
+        .byte "M-E", $94, $c1   ; M-E $C194: the command's own end (00, OK over the reset's 73)
+ht0:    sta $0300,x             ; pages 3-7 (this code's own among them)
+        inx
+        bne ht0
+        inc ht0 + 2
+        ldy ht0 + 2
+        cpy #8
+        bne ht0
+        ldx #$45
+        txs
+        jmp $eb25               ; the reset past its RAM test
+htn = * - HT
+        .org ht + htn
+res6e:
+.assert res6e <= BUF + 325 - NB2, error, "srv5: hand runs into pst"
+.endif
 
 ; the density's tables in KR_PAGE's gaps (s5map: $799+15, $7bf+9, $7df+9), by density index (rd2's X:
 ; 0 tracks 31-35, 17 sectors; 1 25-30, 18; 2 18-24, 19; 3 1-17, 21)
@@ -723,6 +892,54 @@ hi:
         .org $0100              ; the stack page: init runs once, below boot's body, before any block
 ini:
 start:  cld
+.ifdef RES
+; RES: quit5's guard (the same ranges, sums and entry bytes: the 146 ROM bytes the reset runs before $EB22
+; and $EB22's entry, stock or 1541-II's JMP $FF49): gokz 1 when they match, else hand never runs the ROM.
+; Past $0180: in the hook's split upload boot.s's body is done by now (fs5 never returns to it).
+        lda #0
+        sta arm
+        sta gokz
+        sta spf
+        sta t
+        sta u
+        ldx #$82                ; $EAA0-$EB21
+ga:     lda $ea9f,x
+        jsr gfa
+        dex
+        bne ga
+        ldx #16                 ; $FF10-$FF1F
+gb:     lda $ff0f,x
+        jsr gfa
+        dex
+        bne gb
+        lda t
+        cmp #GK1
+        bne gx
+        lda u
+        cmp #GK2
+        bne gx
+        ldx #2
+gs:     lda $eb22,x             ; stock: LDX #$45, TXS
+        cmp gtb + 1,x
+        bne g2
+        dex
+        bpl gs
+        bmi gk
+g2:     ldx #2
+g3:     lda $eb22,x             ; 1541-II: JMP $FF49 and what it runs
+        cmp gtj,x
+        bne gx
+        dex
+        bpl g3
+        ldx #6
+g4:     lda $ff49,x
+        cmp gtb,x
+        bne gx
+        dex
+        bpl g4
+gk:     inc gokz
+gx:
+.endif
         lda $1c0b
         ora #$01
         sta $1c0b               ; ACR: port A latched at byte-ready
@@ -780,5 +997,19 @@ ih:     txa
                                 ; 1.5 s without a session, so the first READ needs no spin-up. The host
                                 ; must not raise ATN between the stream and the session (idle takes it
                                 ; as a command, out would ignore it)
+.ifdef RES
+gfa:    clc                     ; quit5's fa: t, u
+        adc t
+        sta t
+        clc
+        adc u
+        sta u
+        rts
+gtj:    .byte $4c, $49, $ff
+gtb:    .byte $78, $a2, $45, $9a, $4c, $25, $eb ; $FF49-$FF4F (1541-II); $EB22-$EB24 stock: gtb + 1..3
+iniend:
+.assert iniend <= $01f0, error, "srv5: init runs into the stack"
+.else
 iniend:
 .assert iniend <= $0180, error, "srv5: init runs into boot's body"
+.endif

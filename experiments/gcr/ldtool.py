@@ -78,7 +78,7 @@ def qsum(q):
     return bytes(q[:-2]) + bytes([s1, s2])
 
 
-def drive_side(gbad=False, split=False):
+def drive_side(gbad=False, split=False, res=False, rgbad=False):
     """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
     its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
     test). split (the hook): the stream is srv5's page 6 and fs5.s only, JSR fs5; the fast stage the rest
@@ -86,6 +86,9 @@ def drive_side(gbad=False, split=False):
     import test_gcr_write as tw
     from test_gcr_drive import build_org
     s5 = tw.Srv5("test_boot_and_read")
+    if res:
+        assert split, "ld: RES is the hook's (its init runs past $0180, over boot.s's finished body)"
+        s5.SRVX = ("RES",) + (("RGBAD",) if gbad or rgbad else ())   # rgbad: srv5's guard alone refuses
     c = s5.build()
     sl = c["srvl"]
     assert "\ncur   = $02" in open(os.path.join(LAB, "srv5.s")).read()
@@ -153,7 +156,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -166,7 +169,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     18/0's ID never the headers' (ld.s BADID: reason 10). ident: the disk's ID.
     dec: the files' wrap rule (d64lay.dos_next; 0: as JiffyDOS's 1541 writes).
     Returns {prg, d64, labels, chain, rbase, ...}."""
-    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ())) if hook else ()
+    res = hook if res is None else res               # RES (srv5 stays between LOADs) is the hook's default
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("RES",) if res else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -182,7 +186,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.add(name, prg, k, dec=dec)
     for nm, data in after:
         disk.add(nm, data, k, dec=dec)
-    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook)
+    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook, res=res if resdrv is None else resdrv, rgbad=rgbad)
     if not hook:
         qframe, qstub = quit_frame(), b""
     if nostart:
@@ -253,6 +257,7 @@ def main():
     ap.add_argument("--k", type=int, default=10, help="the file's interleave")
     ap.add_argument("--hook", action="store_true", help="the resident ILOAD hook (H) instead of LD")
     ap.add_argument("--test", action="store_true", help="the hook with the VICE tests' driver")
+    ap.add_argument("--no-res", action="store_true", help="the hook QUITs after every LOAD (srv5 not kept resident)")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ld.d64"))
     a = ap.parse_args()
     if a.file:
@@ -261,7 +266,8 @@ def main():
     else:
         prg = test_file(a.blocks)
     hook = a.hook or a.test
-    r = build(prg, a.name.encode(), a.bench, k=a.k, hook=hook, test=a.test, ldname=b"H" if hook else b"LD")
+    r = build(prg, a.name.encode(), a.bench, k=a.k, hook=hook, test=a.test, ldname=b"H" if hook else b"LD",
+              res=False if a.no_res else None)
     with open(a.out, "wb") as f:
         f.write(r["d64"])
     with open(os.path.splitext(a.out)[0] + ".prg", "wb") as f:
