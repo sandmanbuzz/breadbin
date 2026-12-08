@@ -318,10 +318,10 @@ lr2:    lda ldp
         lda #$ff
         sta $dc04
         sta $dc05
-        lda #$11
-        sta $dc0e               ; timer A from $FFFF: sn's cycles into upt
+cra1:   lda #$11                ; the CIA 1 CRA values (cra1-cra4): the hook patches bit 7, the TOD clock's
+        sta $dc0e               ; 50/60 Hz setting, into them. Timer A from $FFFF: sn's cycles into upt
         jsr sn
-        lda #0
+cra2:   lda #0
         sta $dc0e
         lda $dc04
         sta upt
@@ -396,7 +396,7 @@ pw:     dey
         sta $dc05
         sta $dc06
         sta $dc07
-        lda #$11
+cra3:   lda #$11
         sta $dc0e
         lda #$51
         sta $dc0f
@@ -530,8 +530,10 @@ t1:     lda $dc06
         cmp nblk
         beq fin
         jmp blk
-fin:    lda #0
+fin:
+cra4:   lda #0
         sta $dc0e
+        lda #0
         sta $dc0f
         jmp okd
 .assert >lp = >lpe, error, "h4: the loop branch crosses a page"
@@ -725,8 +727,10 @@ d5:     sta a:$00ff             ; d255
         cmp nblk
         beq fin
         jmp blk
-fin:    lda #0
+fin:
+cra4:   lda #0
         sta $dc0e
+        lda #0
         sta $dc0f
         jmp okd
 .assert >lp = >en, error, "h4: the loop branch crosses a page"

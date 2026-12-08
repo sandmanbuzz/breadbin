@@ -43,6 +43,17 @@ dd1:    lda dnl
         sta $dd0f
         lda #$11
         sta $dd0e
+        lda $dc0f               ; the TOD clock from zero, its mains bit set as DTB sets it at 50 Hz: a hook
+        and #$7f                ; that clears the bit makes the benchmark's clock run slow (test_dtb)
+        sta $dc0f
+        lda $dc0e
+        ora #$80
+        sta $dc0e
+        lda #0
+        sta $dc0b               ; hours stop it, tenths start it
+        sta $dc0a
+        sta $dc09
+        sta $dc08
         lda dver
         ldx dxy
         ldy dxy + 1
@@ -52,6 +63,13 @@ dd1:    lda dnl
         lda #0
         sta $dd0e               ; A first: no underflow into B between the two
         sta $dd0f
+        lda $dc0b               ; latches until the tenths are read
+        lda $dc0a
+        sta dtod
+        lda $dc09
+        sta dtod + 1
+        lda $dc08
+        sta dtod + 2
         stx dx
         sty dy
         pla
@@ -136,4 +154,5 @@ d01:    .byte 0
 dj:     .byte 0
 derr:   .byte 0, 0
 dedv:   .byte 8                 ; the device whose error channel is read
+dtod:   .byte 0, 0, 0           ; TOD after the LOAD: minutes, seconds, tenths (BCD)
 dend:

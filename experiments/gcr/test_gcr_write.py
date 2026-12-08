@@ -2617,7 +2617,7 @@ class Hook(unittest.TestCase):
                "ae": int.from_bytes(g("dae", 2), "little"), "b9": g("db9")[0], "01": g("d01")[0],
                "jiffy": g("dj")[0], "cycles": self.cycles(g("dtm", 4)), "rst": g("rst")[0], "nacc": g("nacc")[0],
                "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
-               "ti": self.cycles(tms[20:24]), "err": g("derr", 2)}
+               "ti": self.cycles(tms[20:24]), "err": g("derr", 2), "tod": g("dtod", 3)}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
         # $0200-$1FFF but the driver's variables, the stub's, and the file tables' first entry (the driver's
         # OPEN 15 for the error channel; CLOSE leaves its bytes)
@@ -2673,7 +2673,7 @@ class Hook(unittest.TestCase):
                 self.check_dtb(v, prg, rec, what)
                 tq = (rec["t"][4] - rec["t"][3]) / self.hz()
                 self.assertLess(tq, 0.5, what + ": QUIT %.3f s: quit5's guard refused the stock ROM" % tq)
-            fast = rec["cycles"]
+            fast, ftod = rec["cycles"], rec["tod"]
             hook = self.peek(v, 0x0330, 2)
             self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
             self.poke(v, L["rst"], b"\xee")
@@ -2681,6 +2681,11 @@ class Hook(unittest.TestCase):
             self.poke(v, 0x0330, hook)
             self.check_dtb(v, prg, rec, "ROM")
             print("hook: %.1fx the ROM's LOAD" % (rec["cycles"] / fast), file=sys.stderr)
+            # The TOD clock (what DTB times with) runs at the same rate against CPU cycles over the hook's
+            # LOAD as over the ROM's: the hook must leave its 50/60 Hz bit alone for the whole LOAD.
+            tod = lambda b: sum((x >> 4) * 10 + (x & 15) for x in b[:1]) * 60 + (b[1] >> 4) * 10 + (b[1] & 15) + b[2] / 10  # noqa: E731
+            rom, hk = tod(rec["tod"]) / (rec["cycles"] / self.hz()), tod(ftod) / (fast / self.hz())
+            self.assertAlmostEqual(hk / rom, 1.0, delta=0.03, msg="TOD per CPU second: hook %.3f, ROM %.3f" % (hk, rom))
         finally:
             v.close()
 

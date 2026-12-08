@@ -89,6 +89,12 @@ hm7:    lda $fb,x
         sta sdd02
         lda $dc0e
         sta hcra
+        and #$80                ; the TOD clock's 50/60 Hz bit stays as the caller left it for the whole LOAD
+        sta cra2 + 1            ; (DTB times with that clock): into h4's CRA values, RAM under the KERNAL
+        sta cra4 + 1
+        ora #$11
+        sta cra1 + 1
+        sta cra3 + 1
         lda $dc0f
         sta hcrb
         ldx #5                  ; RAM $FFFA-$FFFF (the caller's, its NMI and IRQ while the KERNAL is out): ours
