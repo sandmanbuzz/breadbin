@@ -2553,6 +2553,7 @@ class Hook(unittest.TestCase):
     EXTRA = ()
     RG15 = 0
     K = 10
+    DEC = 1
     VEC = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
 
     def setUp(self):
@@ -2573,7 +2574,7 @@ class Hook(unittest.TestCase):
         v._cmd("x")
 
     def image(self, tag, prg, **kw):
-        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, hook=True, test=True, ldname=b"H", **kw)
+        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, dec=self.DEC, hook=True, test=True, ldname=b"H", **kw)
         img = os.path.join(ROOT, "build", "hook_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2686,6 +2687,21 @@ class Hook(unittest.TestCase):
             tod = lambda b: sum((x >> 4) * 10 + (x & 15) for x in b[:1]) * 60 + (b[1] >> 4) * 10 + (b[1] & 15) + b[2] / 10  # noqa: E731
             rom, hk = tod(rec["tod"]) / (rec["cycles"] / self.hz()), tod(ftod) / (fast / self.hz())
             self.assertAlmostEqual(hk / rom, 1.0, delta=0.03, msg="TOD per CPU second: hook %.3f, ROM %.3f" % (hk, rom))
+        finally:
+            v.close()
+
+    def test_jiffy_layout(self):
+        """X as JiffyDOS's 1541 writes it (interleave 6, nothing off on a wrap), which is what DTB's own SAVE
+        leaves on such a drive: the rule is learnt at the first wrap, then a command a track."""
+        self.K, self.DEC = 6, 0
+        v, r, prg = self.start("jlay" + ("15" if self.RG15 else ""))
+        L = r["labels"]
+        try:
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L)
+            self.assertEqual(rec["rst"], 0, "the fast path (reason %d)" % rec["rst"])
+            self.check_dtb(v, prg, rec, "jiffy layout")
+            self.assertLessEqual(rec["ncmd"], len({t for t, _ in r["chain"]}) + 4, "commands")
         finally:
             v.close()
 

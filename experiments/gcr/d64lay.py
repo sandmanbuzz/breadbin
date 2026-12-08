@@ -30,16 +30,17 @@ def offset(t, s):
     return (sum(gcr.sectors(x) for x in range(1, t)) + s) * 256
 
 
-def dos_next(s, k, ns, used):
+def dos_next(s, k, ns, used, dec=1):
     """The DOS's next sector on a track of ns sectors after s at interleave k, skipping used ones
-    (None: the track is full)."""
+    (None: the track is full). dec: what a wrap past the track's end takes off a result above 0: the
+    stock DOS 1; JiffyDOS's 1541 ROM 0 (seen on DTB's file as it saved it, at k 6)."""
     if len(used) >= ns:
         return None
     s += k
     if s >= ns:
         s -= ns
         if s > 0:
-            s -= 1
+            s -= dec
     while s in used:
         s = (s + 1) % ns
     return s
@@ -78,18 +79,18 @@ class Disk:
                     return t, dos_next(-1, 1, gcr.sectors(t), self.used[t])     # the first free from 0
         raise OSError("disk full")
 
-    def _next(self, t, s, k):
+    def _next(self, t, s, k, dec=1):
         """After (t, s) is taken: the next block's T/S."""
         for _ in range(70):
             if self._free(t):
-                return t, dos_next(s, k, gcr.sectors(t), self.used[t])
+                return t, dos_next(s, k, gcr.sectors(t), self.used[t], dec)
             if t < DIRT:
                 t, s = (t - 1, s) if t > 1 else (DIRT + 1, 0)
             else:
                 t, s = (t + 1, s) if t < 35 else (DIRT - 1, 0)
         raise OSError("disk full")
 
-    def add(self, name, data, k=10, at=None):
+    def add(self, name, data, k=10, at=None, dec=1):
         """Write a file (data: the PRG's bytes, load address included); at: the first T/S instead of the
         DOS's choice (the rest still the DOS's). Returns the chain [(t, s)]."""
         n = max(1, (len(data) + 253) // 254)
@@ -98,7 +99,7 @@ class Disk:
             if i == 0:
                 t, s = at or self._first()
             else:
-                t, s = self._next(t, s, k)
+                t, s = self._next(t, s, k, dec)
             if s in self.used[t]:
                 raise OSError("%d/%d already used" % (t, s))
             self.used[t].add(s)

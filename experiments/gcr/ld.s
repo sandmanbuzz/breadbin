@@ -390,7 +390,7 @@ dx1:    inx
         bcc dx4
         sbc nsc
         beq dx3
-        sbc #1                  ; (carry set)
+        sbc kw                  ; (carry set) the wrap rule: the stock DOS takes 1 off, JiffyDOS's 1541 none
 dx3:    cmp nsc                 ; an interleave learnt on a longer track
         bcc dx4
         sbc nsc
@@ -566,12 +566,9 @@ wk2:    ldx lks                 ; the same track: no loop, on the track
         jsr tuc
         lda kil
         sta kv
-        lda an
-        jsr dnx
-        bcs wk3a
-        cmp lks
+        jsr dnx2
         beq wk3y
-wk3a:   lda #1
+        lda #1
         sta kv
 wk3:    lda an
         jsr dnx
@@ -594,8 +591,10 @@ wk4:    lda us,x                ; what the DOS skipped from an to lks is another
         jsr tuc
         lda kil
         sta kv
+        jsr dnx2
+        beq wk6                 ; predicted: nothing skipped (every block's path: one dnx)
         lda an
-        jsr dnx
+        jsr dnx                 ; again, under the rule kept: the walk below starts from the prediction
         bcs wk6
         ldy nsc
 wk5:    cmp lks
@@ -616,6 +615,25 @@ wk5b:   txa
 wk6:    lda lks
         sta an
         jmp walk
+
+; dnx2: dnx from an under the wrap rule kw, else under the other one, which is then kept. Z set: lks it is
+dnx2:   jsr d2a
+        beq d2x
+        jsr d2f
+        jsr d2a
+        beq d2x
+        jsr d2f                 ; neither: the rule as it was
+d2n:    lda #1                  ; Z clear
+d2x:    rts
+d2f:    lda kw
+        eor #1
+        sta kw
+        rts
+d2a:    lda an
+        jsr dnx
+        bcs d2n                 ; the track is full
+        cmp lks
+        rts
 
 ; jbase: A the block index j; w0/w1 its page base LOAD - 4 + 254 j (byte y of the block goes to base + y)
 jbase:  sta w1
@@ -715,6 +733,8 @@ rf0:    ldx #16
         sta ldk
         sta kkn
         sta lbad
+        lda #1
+        sta kw
         lda #10
         sta kil
         lda ftk
@@ -1636,6 +1656,7 @@ an:     .byte 0                 ; the anchor: the chain's next sector on trk, it
 jj:     .byte 0
 jb:     .byte 0                 ; the index of trk's first block
 nsc:    .byte 0                 ; trk's sectors
+kw:     .byte 0                 ; the DOS's wrap rule (dnx)
 kil:    .byte 0                 ; the interleave, kkn: learnt
 kkn:    .byte 0
 ldk:    .byte 0                 ; the load address known (block 0 checked)

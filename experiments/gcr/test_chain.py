@@ -125,6 +125,16 @@ class ChainUnit(unittest.TestCase):
         self.assertEqual(L.K, 4)
         self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 3, L.log)
 
+    def test_jiffydos_layout(self):
+        """JiffyDOS's 1541 writes at interleave 6 and takes nothing off on a wrap: one command a track
+        once the rule is learnt (at the first wrap, one more)."""
+        d = d64lay.Disk()
+        data = d64lay.rand_prg(177, 1)
+        d.add(b"X", data, 6, dec=0)
+        L, fd, a, e, _, ch = self.load(d.img, b"X")
+        self.assertEqual(bytes(L.mem[a:e]), data[2:])
+        self.assertLessEqual(L.cmds, len({t for t, _ in ch}) + 3, L.log)
+
     def test_rescued_mislabel_is_never_accepted(self):
         """A rescued block that is really another sector (the window off by one): dropped by its link,
         asked again, the file exact."""

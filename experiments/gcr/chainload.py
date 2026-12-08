@@ -44,21 +44,24 @@ class Fail(Exception):
     pass
 
 
-def learn_k(p, s, ns, used, last=None):
-    """The interleave under which the DOS goes from p to s (used: taken before s): the last one if it fits,
-    else the smallest; None. A nearly full track hides the interleave (17 -> 18 fits every K whose step lands
-    on used sectors), so it is learnt again on every track."""
-    if last and dos_next(p, last, ns, used) == s:
-        return last
+def learn_k(p, s, ns, used, last=None, dec=1):
+    """(interleave, wrap rule) under which the DOS goes from p to s (used: taken before s): the last
+    interleave if it fits under either rule, else the smallest under the last rule; None. A nearly full
+    track hides the interleave (17 -> 18 fits every K whose step lands on used sectors), so it is learnt
+    again on every track."""
+    if last:
+        for w in (dec, dec ^ 1):
+            if dos_next(p, last, ns, used, w) == s:
+                return last, w
     for k in range(1, ns):
-        if dos_next(p, k, ns, used) == s:
-            return k
+        if dos_next(p, k, ns, used, dec) == s:
+            return k, dec
     return None
 
 
 class ChainLoad:
     def __init__(self, t0, s0, n, k=10, mem=None):
-        self.N, self.K = n, k
+        self.N, self.K, self.W = n, k, 1   # W: the wrap rule (dos_next's dec)
         self.mem = mem if mem is not None else bytearray(65536)
         self.LOAD = None
         self.J, self.end, self.endlen, self.cmds, self.log = 0, None, 0, 0, []
@@ -90,7 +93,7 @@ class ChainLoad:
                 want.append(s)
             used |= 1 << s
             i, m = i + 1, m - 1
-            s = dos_next(s, self.K, self.NS, {x for x in range(self.NS) if used >> x & 1})
+            s = dos_next(s, self.K, self.NS, {x for x in range(self.NS) if used >> x & 1}, self.W)
         return want
 
     # -- one block ---------------------------------------------------------------------------------
@@ -141,12 +144,15 @@ class ChainLoad:
                 raise Fail("more blocks on track %d than sectors" % self.T)
             used = {x for x in range(self.NS) if self.ACC >> x & 1}
             if not self.k_known:        # the first pair on one track: the interleave
-                k = learn_k(self.A, ls, self.NS, used, self.K)
+                k = learn_k(self.A, ls, self.NS, used, self.K, self.W)
                 if k:
-                    self.K, self.k_known = k, True
+                    (self.K, self.W), self.k_known = k, True
             else:                       # the DOS went from A to ls: what it skipped was another file's
                 self.FOR &= ~(1 << ls)
-                c = dos_next(self.A, self.K, self.NS, used | {x for x in range(self.NS) if self.FOR >> x & 1})
+                taken = used | {x for x in range(self.NS) if self.FOR >> x & 1}
+                c = dos_next(self.A, self.K, self.NS, taken, self.W)
+                if c != ls and dos_next(self.A, self.K, self.NS, taken, self.W ^ 1) == ls:
+                    self.W, c = self.W ^ 1, ls     # the other DOS's wrap rule
                 for _ in range(self.NS):
                     if c == ls:
                         break
