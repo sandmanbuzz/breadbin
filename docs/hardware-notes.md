@@ -799,3 +799,7 @@ Not a hardware finding: the runs are in the container under VICE. Recorded here 
 - Same-ID gap: a disk-ID check (`$0209` at capture, `d_cap`) catches a different disk only when the IDs differ. Most CBM disks share an ID, so a same-ID swap is still missed. Comparing the track 18 ID pair needs a 6-byte header read in `d_cap` (today 5), which changes every capture.
 - Serve-time check, not done: validating a hold on every hit needs a header read on the hit, up to a revolution (about 200 ms at 300 rpm). That would cost more than a mode-2 hit saves, so it is not added without measurement.
 - Commits: 59ef85f, fe0e102, 07f705e, then the revert of the `ft_inval` flag after the hater review (see its message).
+
+### 2026-12-08, the Keymaster nibbler wrote an unreadable track 19 (hardware session)
+
+A loader test image copied with the nibbler (`tools/hw/write-physical.sh`) gave DOS `23, read error` on track 19, on two different disks. Rewriting that one track with `tools/hw/mcdup.sh` (`--base` an image whose track 19 differs) verified all 19 sectors, and the load from it then passed. Cause not investigated. Parked by the owner (backlog in `docs/wip.md`).
