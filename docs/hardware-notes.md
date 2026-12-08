@@ -874,3 +874,15 @@ C64 Ultimate (firmware 1.2.1), JiffyDOS KERNAL and drive ROM, 1 MHz, PAL timing 
 - `loader/int` ece0a64 (the same disk image; the kit now skips that read before half the LOADs): 28 of 28, 11 of them on the resident drive side. Fresh 8.60 s (5,225 B/s), repeat 8.25 s (5,450 B/s). The ROM's LOAD of the same file: 18.8 s.
 - VICE with the JiffyDOS ROMs runs the same kit about 10 % faster (7.85 s fresh, 7.50 s repeat). Cause not investigated.
 - With a second drive answering on the bus, 28 of 28 loads were correct through the KERNAL fallback (about 2,400 B/s).
+
+### 2026-12-08, DTB 1.1 on the physical 1541 with the LOAD hook (hardware session)
+
+Same machine and drive as the entry above (JiffyDOS KERNAL and drive ROM, drive 8 alone). `tools/hw/dtbhw.py` (`loader/int` f0c7292): DTB 1.1 unmodified at its defaults, hook and DTB placed by DMA, the disk formatted by the C64 first, one F3 SAVE and one F5 LOAD per session. SAVE is the ROM's in every run.
+
+| System Mode | LOAD | SAVE (ROM) |
+|---|---|---|
+| NTSC-50, hook (two sessions) | 8.5 s, 5,289 B/s, 13x | 48.5 s, 927 B/s |
+| PAL, hook | 8.5 s, 5,289 B/s, 13x | 48.5 s, 927 B/s |
+| NTSC-50, no hook (JiffyDOS) | 11.9 s, 3,778 B/s, 9x | 48.5 s, 927 B/s |
+
+After each LOAD the bytes at `$2000-$9FFF` and `$C000-$CF9B` matched DTB's fill, which had been wiped first (`$A000-$BFFF` is not readable by DMA with BASIC in). The data file was laid out by the JiffyDOS drive's SAVE, so these are not yet comparable with a stock-ROM drive's score.
