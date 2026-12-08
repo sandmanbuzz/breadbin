@@ -74,7 +74,16 @@ hm6:    jsr hbus                ; another device on the bus would answer the up-
         lda #11
         sta rst
         bne hpv
-hm9:    lda $b9                 ; ours from here: the state that is put back on every way out
+hm9:    lda $d011               ; ours from here: the screen and the sprites off for the whole LOAD (no bad
+        and #$7f                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
+        sta hd11                ; back. KERNAL loader only: not approved for breadbin's own kernel
+        and #$6f
+        sta $d011
+        lda $d015
+        sta hd15
+        lda #0
+        sta $d015
+        lda $b9                 ; the state that is put back on every way out
         sta hsa
         lda $02
         sta hz
@@ -513,11 +522,15 @@ hpass:  lda hsa                 ; the original ILOAD reads the secondary address
         lda #0
         sta $90
         bit hv
-; hout: zero page and RAM $FFFA-$FFFF back (A, X, Y and the flags kept), to the stub
+; hout: the screen, the sprites, zero page and RAM $FFFA-$FFFF back (A, X, Y and the flags kept), to the stub
 hout:   php
         pha
         stx bo
         sty bn
+        lda hd11
+        sta $d011
+        lda hd15
+        sta $d015
         lda hz
         sta $02
         ldx #3
@@ -569,4 +582,6 @@ hsa:    .byte 0
 hz:     .res 5
 hcra:   .byte 0
 hcrb:   .byte 0
+hd11:   .byte 0
+hd15:   .byte 0
 hvec:   .res 6

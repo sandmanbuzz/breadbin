@@ -2201,7 +2201,7 @@ class Ld(unittest.TestCase):
             self.assertEqual(st["nacc"], r["nblk"])
             hz = 985248 if not self.RG15 else 1022727
             n = self.peek(v, L["logn"])[0] // 7
-            log = self.peek(v, L.get("log", X), 7 * n) if n else b""
+            log = self.peek(v, L.get("log", 0x0334), 7 * n) if n else b""
             t = lambda ahi, blo: 65536 * (255 - blo) + 256 * (255 - ahi)  # noqa: E731  (h4's REC + 2, + 3)
             per = []
             for i in range(n):
@@ -2307,8 +2307,9 @@ class Ld(unittest.TestCase):
 
 
 class LdZones(Ld):
-    """X of 177 blocks (the triage's size) from track 24 out: zones 2, 1 and 0 (tracks 24 to 34)."""
-    BLOCKS = 177
+    """X of 176 blocks from track 24 out: zones 2, 1 and 0 (tracks 24 to 34). One short of the triage's 177,
+    which now ends inside LD itself ($b700) and is refused (reason 7)."""
+    BLOCKS = 176
     RESERVE = tuple(range(1, 18)) + tuple(range(19, 24))
     test_fallback = None
     test_no_session = None
@@ -2620,6 +2621,7 @@ class Hook(unittest.TestCase):
                "ncmd": g("ncmd")[0], "nrej": g("nrej")[0], "t": [self.cycles(tms[i:i + 4]) for i in (12, 0, 16, 4, 8)],
                "ti": self.cycles(tms[20:24]), "err": g("derr", 2), "tod": g("dtod", 3)}
         self.assertEqual(self.peek(v, 0xFFFA, 6), self.VEC, "RAM $FFFA-$FFFF")
+        self.assertEqual(g("dvic", 2), g("dscr") + g("dspr"), "the screen and the sprites after the LOAD")
         # $0200-$1FFF but the driver's variables, the stub's, and the file tables' first entry (the driver's
         # OPEN 15 for the error channel; CLOSE leaves its bytes)
         after = self.peek(v, 0x0200, 0x1E00)
@@ -2684,6 +2686,9 @@ class Hook(unittest.TestCase):
                 self.assertEqual(rec["b9"], 0x60)
                 self.check_dtb(v, prg, rec, what)
                 self.cmdlog(v, L, what)
+                self.assertEqual(rec["nrej"], 0, what + ": no block rejected")
+                tf = (rec["t"][3] - rec["t"][2]) / self.hz()
+                self.assertLess(tf, 7.0, what + ": the file in %.3f s: not blanked (7.55 s screen on)" % tf)
                 tq = (rec["t"][4] - rec["t"][3]) / self.hz()
                 self.assertLess(tq, 0.5, what + ": QUIT %.3f s: quit5's guard refused the stock ROM" % tq)
             fast, ftod = rec["cycles"], rec["tod"]
@@ -2702,18 +2707,22 @@ class Hook(unittest.TestCase):
         finally:
             v.close()
 
-    def test_blank(self):
-        """A caller that blanked the screen (no bad lines: the host runs about 5% faster) takes the fast path too."""
-        v, r, prg = self.start("blank" + ("15" if self.RG15 else ""))
+    def test_vic(self):
+        """A caller with the screen blanked and every sprite on: the fast path (no sprite DMA in it), both put
+        back as they were (step)."""
+        v, r, prg = self.start("vic" + ("15" if self.RG15 else ""))
         L = r["labels"]
         try:
             self.poke(v, L["dscr"], b"\x0b")
+            self.poke(v, L["dspr"], b"\xff")
             self.poke(v, L["rst"], b"\xee")
             rec = self.step(v, L)
             self.assertEqual(rec["rst"], 0, "the fast path (reason %d)" % rec["rst"])
-            self.check_dtb(v, prg, rec, "blank")
-            self.cmdlog(v, L, "blank")
+            self.check_dtb(v, prg, rec, "vic")
+            self.cmdlog(v, L, "vic")
             self.assertEqual(rec["nrej"], 0, "no block rejected (a rescued track-last one costs a command)")
+            tf = (rec["t"][3] - rec["t"][2]) / self.hz()
+            self.assertLess(tf, 7.0, "the file in %.3f s: sprite DMA in the load" % tf)
         finally:
             v.close()
 

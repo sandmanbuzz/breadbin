@@ -54,14 +54,23 @@ dd1:    lda dnl
         sta $dc0a
         sta $dc09
         sta $dc08
-        lda dscr                ; the screen as the test wants it: $1b on, $0b blanked
+        lda dscr                ; the screen and the sprites as the test wants them
         sta $d011
+        lda dspr
+        sta $d015
         lda dver
         ldx dxy
         ldy dxy + 1
         jsr LOAD
         php
         sta da
+        lda $d011               ; what the LOAD left (bit 7 is the raster's)
+        and #$7f
+        sta dvic
+        lda $d015
+        sta dvic + 1
+        lda #0
+        sta $d015
         lda #0
         sta $dd0e               ; A first: no underflow into B between the two
         sta $dd0f
@@ -158,4 +167,6 @@ derr:   .byte 0, 0
 dedv:   .byte 8                 ; the device whose error channel is read
 dtod:   .byte 0, 0, 0           ; TOD after the LOAD: minutes, seconds, tenths (BCD)
 dscr:   .byte $1b               ; $d011 for the LOAD
+dspr:   .byte 0                 ; $d015 for the LOAD
+dvic:   .byte 0, 0              ; $d011, $d015 after it
 dend:
