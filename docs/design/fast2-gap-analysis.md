@@ -224,10 +224,13 @@ different product.
 1. **Keep-drive contract (T2).** Leave srv5 resident between LOADs, with
    QUIT-first for every other drive 8 access? Recommendation: yes, but only
    with the DOS-compatibility gate in Tranche B.
+   **Owner call:** Approved. Optimistically assume that the work following a LOAD is another LOAD.
 2. **The clock (section 2).** Which number is the headline: the DTB 1.1 total
    or the `Hook.test_dtb` total?
+   **Owner call:** Our DTB number is the headline. It's independently verifiable and represents the user expected performance.
 3. **The benchmark file (Tranche C).** The leaderboard does not name a file.
    Use the DTB file (all zone 3, the worst case) or a file spread over zones?
+   **Owner call:** Stock DTB 1.1, out of the box, equivalent to the leaderboard runs; I believe those are predicated on test practice being DTB defaults.
 
 ## 8. Corrections to the earlier report
 
