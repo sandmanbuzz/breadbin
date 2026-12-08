@@ -258,10 +258,15 @@ hf6:    dey
         rts
 .assert FASTN > 0, error, "hook: no fast stage"
 
-; hcp4: 4 pages from A/X (under I/O) to UT1; hcp1: one page from A/X to page Y. All RAM while copying; ip, zp
+; hcp4: 4 pages (RES: the stream's) from A/X (under I/O) to UT1; hcp1: one page from A/X to page Y. All
+; RAM while copying; ip, zp
 hcp4:   ldy #>UT1
         sty zp + 1
+.ifdef RES
+        ldy #>(IMGA + 255)      ; the stream's pages only
+.else
         ldy #4
+.endif
         bne hc0
 hcp1:   sty zp + 1
         ldy #1

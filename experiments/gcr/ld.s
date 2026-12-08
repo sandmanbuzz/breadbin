@@ -325,6 +325,9 @@ resld:
 hsig:   .byte SIG0, SIG1        ; the stub checks these before it jumps in
         jmp hmain
 .endif
+.ifdef RES
+PBD = 4                         ; pstr: 53 or 54 cycles a bit (52 us at NTSC's clock) against boot.s's 29
+.endif
         .include "h4.s"
 
 ; Lane C: the file is found by name in the directory and read along its T/S chain by prediction (lane A's

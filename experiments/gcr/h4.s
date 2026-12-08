@@ -1,8 +1,9 @@
 ; h4: the C64 lab host for srv4 (fast2.md path step 4). Lab only: each entry takes the machine, does
 ; one thing, sets done and ends at jmp *; the test pokes the inputs and points the PC at the next.
 ;   pboot: hsup (boot.s holds DATA), then pstr.
-;   pstr:  stream cnt bytes from ip to boot.s: one bit a CLK edge, DATA held = 1, LSB first, about 120
-;          cycles a bit (boot.s reads DATA within 29 of the edge and needs about 75 at a byte's end).
+;   pstr:  stream cnt bytes from ip to boot.s: one bit a CLK edge, DATA held = 1, LSB first, 33 + 5 PBD
+;          cycles a bit (boot.s reads DATA within 29 of the edge and needs about 75 at a byte's end;
+;          a byte's end adds about 40 here).
 ;          Ends with CLK released (8 edges a byte) and DATA released. A JSR record must be the last.
 ;   pss:   session start: 4 ms released, CLK held, DATA held within 10 ms, CLK released, DATA released.
 ;   prd:   a session start, the command at cmdb (26 bytes), then nblk records (0: none, QUIT) as rxs3 receives them,
@@ -21,6 +22,9 @@
 ; is stored (n not yet counted, A free; it returns A = secw).
 .include "rxtab.inc"
 .include "wait.inc"
+.ifndef PBD
+PBD = 18                        ; pstr's delay: about 124 cycles a bit
+.endif
 .ifndef UP1
 UP1 = 16
 .endif
@@ -148,7 +152,7 @@ bt:     lda lvl
         ora #$20
 b0:     ora base
         sta PORT                ; the edge, with the bit on DATA
-        ldy #18
+        ldy #PBD
 bd:     dey
         bne bd
         dex
