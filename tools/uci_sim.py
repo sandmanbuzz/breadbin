@@ -25,6 +25,7 @@ import re
 import stat as statmod
 
 from py65.devices.mpu6502 import MPU
+import nmos  # noqa: F401  the undocumented opcodes src/lib uses
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build")

@@ -1,69 +1,60 @@
 ; Breadbin user library: decimal output
+.setcpu "6502X"                 ; anc (stable on every 6510)
 .include "../../include/breadbin.inc"
 .include "lib.inc"
 .import print, putc
 .export print_dec, print_dec_w, dec_str
 
 .segment "BSS"
-ldec:   .res 7
+ldec:   .res 6
 
 .segment "CODE"
-; dec_str: A/X -> ldec, returns A/X pointer to first digit, Y = length
+; dec_str: A/X -> A/X = the digits (NUL ended), Y = length. lval ends 0.
+; Digits come out backwards: stack them on top of a 0, which the unstack loop copies as the NUL.
 dec_str:
         sta lval
         stx lval+1
-        ldy #6
         lda #0
-        sta ldec+6
-@dg:    lda #0
-        ldx #16
-@dv:    asl lval
-        rol lval+1
-        rol a
+        pha
+@dg:    anc #0                  ; A = 0 and C = 0 in one
+        ldx #17                 ; 16 divide steps; the first pass only shifts (A=0, C=0 fall through)
+@dv:    rol a
         cmp #10
         bcc @n
         sbc #10
-        inc lval
-@n:     dex
+@n:     rol lval                ; C is the last quotient bit going in, the next dividend bit coming out
+        rol lval+1
+        dex
         bne @dv
         ora #'0'
-        dey
-        sta ldec,y
+        pha
         lda lval
         ora lval+1
         bne @dg
-        sty lt1
-        lda #6
-        sec
-        sbc lt1
-        tay
-        lda lt1
-        clc
-        adc #<ldec
+        tay                     ; A = 0
+@u:     iny
+        pla
+        sta ldec-1,y
+        bne @u
+        dey
+dptr:   lda #<ldec
         ldx #>ldec
-        bcc @r
-        inx
-@r:     rts
+        rts
 
-; print_dec: A/X unsigned to stdout
+; print_dec: A/X unsigned to stdout (width 0 = no padding)
 print_dec:
-        jsr dec_str
-        jmp print
-
+        ldy #0
 ; print_dec_w: A/X unsigned, right aligned in Y columns
 print_dec_w:
-        sty lt2
+        sty lt1
         jsr dec_str
-        sta lp2
-        stx lp2+1
-        sty lt3
-@pad:   lda lt3
-        cmp lt2
+@pad:   cpy lt1
         bcs @p
+        iny
+        sty lt3
         lda #' '
         jsr putc
-        inc lt3
-        jmp @pad
-@p:     lda lp2
-        ldx lp2+1
+        ldy lt3
+        bne @pad
+@p:     jsr dptr
         jmp print
