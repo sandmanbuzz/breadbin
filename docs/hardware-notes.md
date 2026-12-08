@@ -865,3 +865,12 @@ The disk in the FNX-1591 ("VOL", ID `BB`, format `3D`) lists an empty directory 
 The owner gave us every medium on the hardware side. `N0:FAST2,BB` on the FNX-1591 (bus 10) answered 00 after 96.8 s, yet the next run (each `hw4` run starts with a reset: the DOS's 73) read track 40 all zero: `LOAD "$"` failed (KERNAL code 14; the error channel 74), `V0` answered 73 (DOS MISMATCH). The 1581 keeps the header and BAM it writes in its track cache, marked dirty (`$87` bit 7), and writes them back only when the head leaves the track; a reset drops them. The same `N0` followed by `U1` reads of tracks 1 and 2 (`op_flush` in `hw4`, now after every DOS write it makes) left a readable disk. The disk's earlier all-zero BAM (entry above) is most likely the same loss. Anything that writes a 1581 through its DOS and may reset it (QUIT, a C64 reset, the kernel module) must make the drive leave the track first or run its `TRKWRT` job; srv81 does the latter at session start (fast2.md).
 
 JiffyDOS on the FNX, KERNAL `LOAD` of a 79-block file (timed by CIA2's timers counting cycles; JiffyDOS holds IRQs off, so the jiffy clock stops): 38.8 to 42.8 ms a block, 5.8 to 6.4 KB/s, open and directory search included (fast2.md, srv81).
+
+### 2026-12-08, the resident LOAD hook on the physical 1541: gate passed (hardware session)
+
+C64 Ultimate (firmware 1.2.1), JiffyDOS KERNAL and drive ROM, 1 MHz, PAL timing as the kit read it, drive 8 alone on the bus (`tools/hw/busscan.py`), `tools/hw/loadkit.py run --soak 20`, a 177-block file, screen blanked by the hook.
+
+- `loader/int` 1051c8a: 28 of 28 steps. About 5,220 to 5,350 B/s. Every LOAD uploaded the drive code again, because the kit read the error channel after each one.
+- `loader/int` ece0a64 (the same disk image; the kit now skips that read before half the LOADs): 28 of 28, 11 of them on the resident drive side. Fresh 8.60 s (5,225 B/s), repeat 8.25 s (5,450 B/s). The ROM's LOAD of the same file: 18.8 s.
+- VICE with the JiffyDOS ROMs runs the same kit about 10 % faster (7.85 s fresh, 7.50 s repeat). Cause not investigated.
+- With a second drive answering on the bus, 28 of 28 loads were correct through the KERNAL fallback (about 2,400 B/s).
