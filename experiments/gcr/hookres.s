@@ -187,7 +187,11 @@ hb1:    ldx #12
         jsr mkut                ; (UT1 was the stream's stage)
         jsr hfst
 hb5:    inc sesf                ; srv5 may run from here on: every way out QUITs first
+.ifdef RES
+        lda #5                  ; RES: init's check (about 55 ms) before idle; a try is about 27 ms
+.else
         lda #3
+.endif
         sta tries
 hb3:    jsr pss
         lda res

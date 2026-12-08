@@ -78,17 +78,76 @@ def qsum(q):
     return bytes(q[:-2]) + bytes([s1, s2])
 
 
-def drive_side(gbad=False, split=False, res=False, rgbad=False):
+def res_check(sl, slow, fch, ys, bad):
+    """RES: srv5's ckb, solved so that init's check (srv5.s ga: quit5's fa over ckt's ranges, the ROM's first:
+    quit5's K1, K2) comes to 0, 0 on RAM as init finds it: page 6 (the slow stream) and the chunks where fs5's tables put them, rs's operand
+    the last chunk's, rj's START, ex's operand, arm and spf 0 (init's stores). Every summed RAM byte must be one
+    the upload wrote (the rest is the DOS's). bad (rgbad): a wrong ckb. Patches fch."""
+    with open(os.path.join(LAB, "quit5.s")) as f:
+        qs = f.read()
+    k1, k2 = (int(re.search(r"^%s\s*=\s*\$([0-9a-f]{2})\s*(;|$)" % k, qs, re.M).group(1), 16) for k in ("K1", "K2"))
+    with open(os.path.join(LAB, "srv5.s")) as f:
+        ss = f.read()
+    zv = {k: int(re.search(r"^%s\s*=\s*\$([0-9a-f]{2})\b" % k, ss, re.M).group(1), 16) for k in ("t", "u", "arm", "spf")}
+    mem = {}
+    for a, d in slow + fch:                         # the slow stream (page 6) first
+        for i, b in enumerate(d):
+            mem[a + i] = b
+    (la, ld), ly = fch[-1], ys[-1]
+    for a, v in ((sl["rs"] + 1, (la - ly) & 255), (sl["rs"] + 2, (la - ly) >> 8 & 255), (sl["rj"] + 1, sl["start"] & 255),
+                 (sl["rj"] + 2, sl["start"] >> 8), (sl["ex"] + 1, 0), (sl["ex"] + 2, 0), (zv["arm"], 0), (zv["spf"], 0)):
+        mem[a] = v
+    tab = [mem[sl["ckt"] + i] for i in range((sl["ckte"] - sl["ckt"]) // 3 * 3)]
+    ents = [(tab[x] | tab[x + 1] << 8, tab[x + 2]) for x in range(len(tab) - 3, -1, -3)]
+    assert ents[:2] == [(0xEA9F, 0x82), (0xFF0F, 16)], "ld: ckt's first ranges are quit5's"
+    ck = sl["ckb"]
+
+    def run(x, y):
+        m = dict(mem)
+        m[ck], m[ck + 1] = x, y
+        s1, s2 = k1, k2
+        for base, n in ents[2:]:
+            m[sl["gp"] + 1], m[sl["gp"] + 2] = base & 255, base >> 8
+            i = n
+            while True:
+                a = (base + i) & 0xFFFF
+                assert a in m and a not in (zv["t"], zv["u"]), "ld: init sums $%04x, which the upload never wrote" % a
+                s1 = (s1 + m[a]) & 255
+                s2 = (s2 + s1) & 255
+                i = (i - 1) & 255
+                if not i:
+                    break
+        return s1, s2
+    s0, sa, sb = run(0, 0), run(1, 0), run(0, 1)
+    A, B = [(p - q) & 255 for p, q in zip(sa, s0)], [(p - q) & 255 for p, q in zip(sb, s0)]
+    det = (A[0] * B[1] - A[1] * B[0]) & 255
+    assert det & 1, "ld: ckb's bytes not solvable"
+    inv = pow(det, -1, 256)
+    x = (-(B[1] * s0[0] - B[0] * s0[1]) * inv) & 255
+    y = (-(A[0] * s0[1] - A[1] * s0[0]) * inv) & 255
+    assert run(x, y) == (0, 0)
+    for i, (a, d) in enumerate(fch):
+        if a <= ck < a + len(d) - 1:
+            d = bytearray(d)
+            d[ck - a:ck - a + 2] = bytes([x ^ (1 if bad else 0), y])
+            fch[i] = (a, bytes(d))
+            return
+    raise AssertionError("ld: ckb outside the fast stage")
+
+
+def drive_side(gbad=False, split=False, res=False, rgbad=False, flip=None):
     """test_gcr_write.Srv5's build: (boot.s, the record stream: tables and srv5, JSR dr, JSR start, the QUIT:
     its LOAD frame and quit5.s for it, the fast stage). gbad: quit5's guard with a wrong sum (the fallback's
     test). split (the hook): the stream is srv5's page 6 and fs5.s only, JSR fs5; the fast stage the rest
-    (srv5's chunks, page 5 last), each its count (0: 256) and bytes, for fs5 by rcv (fast2.md, lane G)."""
+    (srv5's chunks, page 5 last), each its count (0: 256) and bytes, for fs5 by rcv (fast2.md, lane G).
+    flip (the tests' upload fault, after every check value is in): ("mem", label, offset, xor) a fast-stage
+    byte at srv5's label + offset; ("tl", label, xor) the low byte of where fs5 puts the chunk at label."""
     import test_gcr_write as tw
     from test_gcr_drive import build_org
     s5 = tw.Srv5("test_boot_and_read")
     if res:
         assert split, "ld: RES is the hook's (its init runs past $0180, over boot.s's finished body)"
-        s5.SRVX = ("RES",) + (("RGBAD",) if gbad or rgbad else ())   # rgbad: srv5's guard alone refuses
+        s5.SRVX = ("RES",)
     c = s5.build()
     sl = c["srvl"]
     assert "\ncur   = $02" in open(os.path.join(LAB, "srv5.s")).read()
@@ -106,13 +165,28 @@ def drive_side(gbad=False, split=False, res=False, rgbad=False):
                 for i in range(0, len(d), 256):
                     (p5 if (a + i) >> 8 == 5 else rest).append((a + i, d[i:i + 256]))
             fch = rest + p5
+            ys = [-len(d) & 255 for a, d in fch]
+            if res:
+                res_check(sl, slow, fch, ys, gbad or rgbad)       # rgbad: srv5's guard alone refuses
+            if flip and flip[0] == "mem":
+                a0 = sl[flip[1]] + flip[2]
+                hit = [i for i, (a, d) in enumerate(fch) if a <= a0 < a + len(d)]
+                assert len(hit) == 1, "ld: flip outside the fast stage"
+                a, d = fch[hit[0]]
+                d = bytearray(d)
+                d[a0 - a] ^= flip[3]
+                fch[hit[0]] = (a, bytes(d))
             assert len(slow) == 1 and len(p5) == 1 and p5[0][0] == 0x0500 and len(fch) < 256
             assert not any(a < 0x0600 and a + len(d) > 0x0500 for a, d in rest), "ld: a chunk in fs5's page"
             with open(os.path.join(tmp, "fs5tab.inc"), "w") as f:
                 f.write("NFC = %d\n" % len(fch))
-                ys = [-len(d) & 255 for a, d in fch]
                 f.write("tn: .byte %s\n" % ",".join(str(y) for y in ys))
-                f.write("tl: .byte %s\n" % ",".join(str((a - y) & 255) for (a, d), y in zip(fch, ys)))
+                tl = [(a - y) & 255 for (a, d), y in zip(fch, ys)]
+                if flip and flip[0] == "tl":
+                    hit = [i for i, (a, d) in enumerate(fch) if a == sl[flip[1]]]
+                    assert len(hit) == 1, "ld: flip: no chunk starts there"
+                    tl[hit[0]] ^= flip[2]
+                f.write("tl: .byte %s\n" % ",".join(str(x) for x in tl))
                 f.write("th: .byte %s\n" % ",".join(str((a - y) >> 8 & 255) for (a, d), y in zip(fch, ys)))
             with open(os.path.join(LAB, "srv5.s")) as f:
                 assert re.search(r"^t\s*=\s*\$3e\b", f.read(), re.M), "ld: fs5's T is srv5's t"
@@ -156,7 +230,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False, flip=None):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -186,7 +260,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     chain = disk.add(name, prg, k, dec=dec)
     for nm, data in after:
         disk.add(nm, data, k, dec=dec)
-    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook, res=res if resdrv is None else resdrv, rgbad=rgbad)
+    boot, img, qframe, qstub, fast = drive_side(gbad, split=hook, res=res if resdrv is None else resdrv, rgbad=rgbad, flip=flip)
     if not hook:
         qframe, qstub = quit_frame(), b""
     if nostart:

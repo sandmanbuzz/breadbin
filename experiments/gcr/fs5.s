@@ -4,7 +4,8 @@
 ; (ATN asserted: ATNA; released: lines released). fs5tab.inc (ldtool): tn (-n, 0: 256), tl/th (the
 ; address less that, as a LOAD's want[17..18]); the last chunk is page 5 (this code) and jumps to START
 ; (srv5's init, which builds hi again and goes to idle). No check here: as boot.s's stream, a wrong byte
-; is the host's to find (it reads only checked blocks). Defines: srv5's RCV, RS, RJ, EX, HI, START, T.
+; is the host's to find (it reads only checked blocks); under RES, what only residency runs is srv5 init's
+; (its check sums the whole upload as placed: srv5.s ckt, ldtool res_check). Defines: srv5's RCV, RS, RJ, EX, HI, START, T.
 PB   = $1800
 
         .org $0500

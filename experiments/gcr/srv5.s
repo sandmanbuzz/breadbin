@@ -53,12 +53,6 @@ tz    = $56                     ; RES: out's quiet count past X's (deaf ends at 
 DK    = $40                     ; RES: deaf's ATN budget: DK x 64 polls of a held ATN (about 37 us each: 150 ms)
 RSD   = $b2                     ; RES: 230 ms of dly (330 ms at $FF): the probe to the first READ is
                                 ; at least 100 ms of the host's (hbus, hdef, SRCHNG, the session)
-GK1   = $34                     ; quit5's K1, K2
-.ifdef RGBAD
-GK2   = $af ^ $01               ; lab: a wrong sum, the guard must refuse
-.else
-GK2   = $af
-.endif
 .endif
 lflag = $e9                     ; $80: the last block was read and sent (a late data block may be the
                                 ; next sector's); 0 after find took one as that; 1 after a header hit
@@ -219,6 +213,9 @@ dataread:                       ; the last group: d255 pushed, o2 has the checks
         eor KR_PAGE + KR_B3,y
         sta ck
         jmp drt
+.ifdef RES
+        .res $0300 - *, 0           ; RES: init's check sums whole ranges (ldtool: the upload covers them)
+.endif
 pg2e:
 .assert pg2e <= $0300, error, "srv5: page 2"
 .assert >w0 = >pad, error, "srv5: entry branches cross a page"
@@ -358,6 +355,9 @@ w3:     lda #$10
         lda #$80
         sta wfl
 wj:     jmp rng                 ; (rd0 sets X for its spin-up)
+.endif
+.ifdef RES
+        .res $0400 - *, 0           ; RES: init's check sums whole ranges (ldtool: the upload covers them)
 .endif
 pg3e:
 .assert pg3e <= $0400, error, "srv5: page 3"
@@ -719,6 +719,9 @@ i2:     dex
 io:     ldx #0                  ; silent device on ATN: a lost host leaves the bus clean after that. Into
         jmp o1                  ; out with its quiet count done (idle was quiet): a session start that
                                 ; races the timeout is still taken
+.ifdef RES
+        .res BUF - *, 0           ; RES: init's check sums whole ranges (ldtool: the upload covers them)
+.endif
 pg4e:
 .assert pg4e <= BUF, error, "srv5: the code runs into the write buffer"
 .ifdef RES
@@ -773,6 +776,8 @@ hdx:    lda #$48                ; TALK 8: the hook runs only on device 8 (hookin
         jmp $c194
 htn = * - HT
         .org ht + htn
+ckb:    .byte 0, 0              ; init's check: ldtool's two bytes that sum the upload to 0, 0
+        .res BUF + 325 - NB2 - *, 0
 res6e:
 .assert res6e <= BUF + 325 - NB2, error, "srv5: hand runs into pst"
 .assert HT + htn <= $022b, error, "srv5: hand's blob past the command buffer (the reset fills $022B-$023D)"
@@ -846,6 +851,9 @@ pw:     lda $1809               ; T2H, $FF at dr2: wait for SSD units (the secon
         dey
         bne ph
 pz:     jmp dr3
+.ifdef RES
+        .res RCV - *, 0           ; RES: init's check sums whole ranges (ldtool: the upload covers them)
+.endif
 pste:
 .assert pste <= RCV, error, "srv5: pst runs into page 6's receive"
 
@@ -916,30 +924,41 @@ hi:
 ini:
 start:  cld
 .ifdef RES
-; RES: quit5's guard (the same ranges, sums and entry bytes: the 146 ROM bytes the reset runs before $EB22
-; and $EB22's entry, stock or 1541-II's JMP $FF49): when they match, hnd becomes JMP hand and the probe is
-; answered (oac); else hand never runs the ROM.
-; Past $0180: in the hook's split upload boot.s's body is done by now (fs5 never returns to it).
+; RES: the guard. One Fletcher sum (quit5's fa: t, u) over ckt's ranges: first quit5's 146 ROM bytes (the
+; reset's before $EB22: its K1, K2), then every RAM byte srv5 runs or keeps, the upload as fs5 placed it
+; (ldtool's ckb makes the whole 0, 0). Then $EB22's entry, stock or 1541-II's JMP $FF49 (quit5's). Only when
+; both hold does hnd become JMP hand and the probe get its answer (oac); else srv5 serves this LOAD and the
+; hook QUITs (the stock reset). A wrong byte in the upload, its placement (the rest of RAM is the DOS's,
+; never srv5's: hand and quit clear it), this code or ckt fails the sum or only skips this check, which
+; runs once. Past $0180: in the hook's split upload boot.s's body is done by now (fs5 never returns to it).
         lda #0
         sta arm
         sta spf
         sta t
         sta u
-        ldx #$82                ; $EAA0-$EB21
-ga:     lda $ea9f,x
-        jsr gfa
+        sta ex + 1              ; fs5's by the jumpers (built again below): out of the sum
+        sta ex + 2
+        ldx #CKN * 3 - 3
+ga:     lda ckt,x
+        sta gp + 1
+        lda ckt + 1,x
+        sta gp + 2
+        ldy ckt + 2,x           ; base + Y, Y n to 1 (0: base + 0, then 255 to 1)
+gp:     lda $ffff,y
+        clc
+        adc t
+        sta t
+        clc
+        adc u
+        sta u
+        dey
+        bne gp
         dex
-        bne ga
-        ldx #16                 ; $FF10-$FF1F
-gb:     lda $ff0f,x
-        jsr gfa
         dex
-        bne gb
+        dex
+        bpl ga
         lda t
-        cmp #GK1
-        bne gx
-        lda u
-        cmp #GK2
+        ora u
         bne gx
         ldx #2
 gs:     lda $eb22,x             ; stock: LDX #$45, TXS
@@ -1026,17 +1045,39 @@ ih:     txa
                                 ; must not raise ATN between the stream and the session (idle takes it
                                 ; as a command, out would ignore it)
 .ifdef RES
-gfa:    clc                     ; quit5's fa: t, u
-        adc t
-        sta t
-        clc
-        adc u
-        sta u
-        rts
 gtj:    .byte $4c, $49, $ff
 gtb:    .byte $78, $a2, $45, $9a, $4c, $25, $eb ; $FF49-$FF4F (1541-II); $EB22-$EB24 stock: gtb + 1..3
 iniend:
 .assert iniend <= $01f0, error, "srv5: init runs into the stack"
+; ckt: init's ranges, (base, n) as gp reads them, the last first. In the command buffer (CMDB: free until the
+; first command, after init). ldtool checks that the upload writes every byte of them.
+        .org CMDB
+ckt:    .word $06ff             ; $0700-$07FE: this table, kr's page tables, kg1-3
+        .byte 255
+        .word $05ff             ; $0600-$06EF: hand, its blob, ckb, pst, page 6 (hi: built again)
+        .byte 240
+        .word $0500             ; pages 5 to 2 (0: 256)
+        .byte 0
+        .word $0400
+        .byte 0
+        .word $0300
+        .byte 0
+        .word $0200
+        .byte 0
+        .word $00ff             ; init
+        .byte <(iniend - $0100)
+        .word $003f             ; $40 to the loop's end (zend)
+        .byte <(zend - $40)
+        .word $0003             ; $04 (kr's first table byte) to $3D: t, u are the sum
+        .byte <(t - 4)
+        .word $ff0f             ; quit5's: $FF10-$FF1F, then (first) $EAA0-$EB21
+        .byte 16
+        .word $ea9f
+        .byte $82
+CKN = (* - ckt) / 3
+        .res CMDB + 34 - *, 0
+ckte:
+.assert CKN = 11 && ckte = CMDB + 34, error, "srv5: ckt"
 .else
 iniend:
 .assert iniend <= $0180, error, "srv5: init runs into boot's body"

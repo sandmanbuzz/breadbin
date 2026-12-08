@@ -1331,8 +1331,9 @@ class Srv5(Srv4):
         self.assertEqual(int(seed.group(1), 16), self.SEED, "srv5.s SEED and Srv4.SEED")
         names = [("n3", "n3e"), ("zstart", "zend"), ("pg2", "pg2e"), ("pg3", "pg3e"), ("pg4", "pg4e"),
                  ("kg1", "kg1e"), ("kg2", "kg2e"), ("kg3", "kg3e"), ("pst", "pste"), ("pg6", "pg6e"), ("ini", "iniend")]
-        if "res6" in sl:                        # RES: hand in the write's tail (BUF)
+        if "res6" in sl:                        # RES: hand in the write's tail (BUF); init's check table (CMDB)
             names.insert(5, ("res6", "res6e"))
+            names.append(("ckt", "ckte"))
         chunks, off = [], 0
         for a, b in names:
             n = sl[b] - sl[a]
@@ -1358,7 +1359,8 @@ class Srv5(Srv4):
         for a, d in chunks:
             if a >= 0x100 and a >> 8 == self.KR_PAGE >> 8 or a < 0x80:
                 self.assertFalse(set(range(a, a + len(d))) & set(tabs), "srv5: a chunk at $%04x on kr's tables" % a)
-        tchunks = [(zp[0], bytes(tabs.get(a, 0) for a in range(zp[0], zp[-1] + 1))),
+        zt = sl["zstart"] if "res6" in sl else zp[-1] + 1    # RES: up to the loop (init's check sums it all)
+        tchunks = [(zp[0], bytes(tabs.get(a, 0) for a in range(zp[0], zt))),
                    (pg[0], bytes(tabs.get(a, 0) for a in range(pg[0], pg[-1] + 1)))]
         print("srv5: %d bytes; %s; tables %d bytes" % (len(srv), " ".join("$%04x+%d" % (a, len(d)) for a, d in chunks),
               len(tabs)), file=sys.stderr)
@@ -3132,7 +3134,7 @@ class HookResDump(HookRes):
 
 class HookResMore(HookRes):
     """RES: what may meet a resident srv5 besides the KERNAL: a disk swap, a host lost mid-handshake or after
-    the probe, a ROM its guard does not know (RGBAD), another drive switched on."""
+    the probe, a ROM its guard does not know (rgbad), a wrong upload (ucheck), another drive switched on."""
 
     test_res = None
 
@@ -3169,7 +3171,7 @@ class HookResMore(HookRes):
             v.close()
 
     def test_rguard(self):
-        """RGBAD (srv5's guard with a wrong sum: a ROM it does not know): srv5 never answers the probe, so the
+        """rgbad (ldtool's ckb wrong: srv5's check fails as for a ROM it does not know): srv5 never answers the probe, so the
         hook QUITs after every LOAD (quit5 as before RES), no LOAD finds it resident, the DOS answers after."""
         v, r, prg = self.start("rguard", rgbad=True)
         L = r["labels"]
@@ -3182,6 +3184,29 @@ class HookResMore(HookRes):
             self.assertEqual(msg, b"00, OK,00,00\r")
         finally:
             v.close()
+
+    def test_ucheck(self):
+        """One byte of the upload wrong where only residency runs it (hand, hand's blob, init's patch of
+        hnd, where fs5 puts hand): srv5 must not stay (as test_rguard: QUIT after each LOAD, never resident),
+        each LOAD byte-exact, the DOS answers after. Every case runs; the failures are listed at the end."""
+        bad = []
+        for tag, flip in (("uhand", ("mem", "hand", 1, 0x01)), ("ublob", ("mem", "ht", 0, 0x01)),
+                          ("upatch", ("mem", "gk", 2, 0x01)), ("uplace", ("tl", "res6", 0x01))):
+            v, r, prg = self.start(tag, flip=flip)
+            L = r["labels"]
+            try:
+                for what in ("first", "second"):
+                    rec = self.load(v, L, prg, "%s %s" % (tag, what))
+                    if rec["hrs"] or rec["tq"] <= 0.1:
+                        bad.append("%s %s: resident %d, QUIT %.3f s" % (tag, what, rec["hrs"], rec["tq"]))
+                        break
+                else:
+                    msg, st = self.direct(v, L, "after " + tag)
+                    if msg != b"00, OK,00,00\r":
+                        bad.append("%s: the DOS after: %r" % (tag, msg))
+            finally:
+                v.close()
+        self.assertEqual(bad, [], "srv5 stayed with a wrong upload")
 
     def test_drive9_on(self):
         """A 1541 as drive 9 switched on while srv5 is resident: the probe finds srv5, the bus scan finds 9
