@@ -72,7 +72,10 @@ class HwKit(unittest.TestCase):
             elif s["step"] == "ROM":
                 self.assertEqual((s["reason"], s["errch"]), (0xEE, "00"), s)
             else:
-                self.assertEqual((s["reason"], s["errch"], s["blocks"]), (0, "00", 177), s)
+                ec = "--" if s["n"] in (1, 9) else "00"          # a quiet step: the next finds the drive side
+                self.assertEqual((s["reason"], s["errch"], s["blocks"]), (0, ec, 177), s)
+        self.assertEqual([s["n"] for s in r["steps"] if s["resident"]], [2, 10])
+        self.assertEqual(loadkit.resident_steps(2), [2, 10])
         by = {s["step"]: s["seconds"] for s in r["steps"]}
         # stock ROMs: the ROM's LOAD takes 113 s; JiffyDOS: 19 s; the hook 9 s
         self.assertLess(by["COLD"] * 1.5, by["ROM"], "the times are the LOADs' own")

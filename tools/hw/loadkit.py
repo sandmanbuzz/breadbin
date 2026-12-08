@@ -104,6 +104,7 @@ def build(soak=0, out=None, badid=False):
             for k, v in (("RUNID", runid), ("SOAK", soak), ("FLEN", FLEN), ("NBLK", h["nblk"]), ("SEED", SEED),
                          ("HEND", 0x0801 + len(body)), ("HSUM1", s1), ("HSUM2", s2), ("RST", lb["rst"]),
                          ("NACC", lb["nacc"]), ("NCMD", lb["ncmd"]), ("NREJ", lb["nrej"]), ("NRES", lb["nres"]),
+                         ("HRS", lb["hrs"]),
                          ("ORIG", lb["orig"])):
                 f.write("%s = %d\n" % (k, v))
         with open(os.path.join(tmp, "kit.cfg"), "w") as f:
@@ -123,6 +124,11 @@ def build(soak=0, out=None, badid=False):
             with open(kit["paths"][k], "wb") as f:
                 f.write(kit[k])
     return kit
+
+
+def resident_steps(soak):
+    """The step numbers (from 1) that must find the drive side resident (hwkit.s: the LOAD after a quiet one)."""
+    return [2] + [NFIX + i + 1 for i in range(1, soak, 2)]
 
 
 def bcd(b):
@@ -154,14 +160,15 @@ def parse(block, soak=None, runid=None):
              "reason_text": REASONS.get(c[9], "?"), "blocks": c[10], "commands": c[11], "rejects": c[12],
              "rescued": c[13], "errch": c[14:16].decode("latin1").strip("\0"),
              "errch2": c[16:18].decode("latin1").strip("\0"), "bad_at": "$%04x" % (c[18] | c[19] << 8),
-             "cycles": cyc, "seconds": round(cyc / hz, 3), "at_s": tod, "kind": c[0]}
+             "cycles": cyc, "seconds": round(cyc / hz, 3), "at_s": tod, "kind": c[0], "resident": c[30]}
         if s["done"] and c[0] != 5 and cyc:
             s["bytes_per_s"] = int(FLEN / (cyc / hz))
         r["steps"].append(s)
     want = FIXED + [(7, 1 - i % 2) for i in range(soak)]
     got = [(s["kind"], s["sa"]) for s in r["steps"]]
     r["passed"] = (r["complete"] and block[8] == 0 and block[11] == ord("P") and got == want
-                   and all(s["done"] and not s["failed"] for s in r["steps"]))
+                   and all(s["done"] and not s["failed"] for s in r["steps"])
+                   and [s["n"] for s in r["steps"] if s["resident"]] == resident_steps(soak))
     return r
 
 
@@ -169,6 +176,8 @@ def step_line(s, t0):
     wall = ("+%.0f s" % s["at_s"] if t0 is None
             else datetime.datetime.fromtimestamp(t0 + s["at_s"]).strftime("%H:%M:%S"))
     verdict = "not finished" if not s["done"] else ("FAIL: " + ", ".join(s["failed"]) if s["failed"] else "ok")
+    if s["resident"]:
+        verdict += " (resident)"
     return "began %s %3d %-8s SA%d %7.3f s %6s B/s reason %d (%s) error %s%s blocks %d rej %d res %d  %s%s" % (
         wall, s["n"], s["step"], s["sa"], s["seconds"], s.get("bytes_per_s", "-"), s["reason"], s["reason_text"],
         s["errch"], "/" + s["errch2"] if s["errch2"] else "", s["blocks"], s["rejects"], s["rescued"], verdict,
@@ -378,6 +387,7 @@ def fake_block(soak, failed=(), runid=0):
         c[9] = 10 if i + 1 in failed else {3: 0xEE, 5: 6}.get(k, 0)
         c[14:16] = b"62" if k == 5 else b"00"
         c[10] = 177
+        c[30] = int(i + 1 in resident_steps(soak))
         c[20:24] = (9_100_000).to_bytes(4, "little")
         c[25] = (i % 6) << 4
         b[32 + 32 * i:64 + 32 * i] = c

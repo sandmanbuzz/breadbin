@@ -9,8 +9,11 @@
 ; to $1F00, SA 1 to the file's $2000; before each LOAD $1F00-$CFFF holds each page's number. A LOAD with a
 ; wrong result, wrong bytes or a damaged fill ends the run after one CONTROL step (the ROM's LOAD of X: is it
 ; the disk or the loader). A fallback with right bytes fails its step and the run goes on.
+; The error channel read after a LOAD takes drive 8 back for the DOS, so the next LOAD uploads again. COLD and
+; each SOAK with an even offset (SA 1) skip that read when another step follows: that next LOAD must find the
+; drive side resident (hrs 1); every other hook LOAD must not.
 .setcpu "6502"
-.include "hwcfg.inc"            ; RUNID SOAK FLEN NBLK SEED HEND HSUM1 HSUM2 RST NACC NCMD NREJ NRES ORIG
+.include "hwcfg.inc"            ; RUNID SOAK FLEN NBLK SEED HEND HSUM1 HSUM2 RST NACC NCMD NREJ NRES HRS ORIG
 
 SETMSG = $ff90
 SETLFS = $ffba
@@ -275,6 +278,7 @@ mstart:
 main:   jsr todhz               ; the installer's frame clock wrote CRA
         lda #0
         sta idx
+        sta quiet
 next:   ldx idx
         cpx #NFIX
         bcs soak
@@ -293,12 +297,30 @@ soak:   txa
         sta sa
         lda #K_SOAK
         sta kind
-go:     jsr dostep
+go:     lda quiet               ; the step before left the drive side in
+        sta wres
+        lda #0
+        sta quiet
+        lda idx
+        beq gq1                 ; COLD
+        cmp #NFIX
+        bcc gq2
+        sbc #NFIX
+        lsr
+        bcs gq2                 ; an odd SOAK offset
+gq1:    lda idx
+        cmp #NFIX + SOAK - 1
+        bcs gq2                 ; the last step reads the channel
+        inc quiet
+gq2:    jsr dostep
         lda cur + 3
         and #V_HARD
         beq go2
         lda #K_CTRL             ; the disk or the loader: the ROM's LOAD of X, then stop
         sta kind
+        lda #0
+        sta quiet
+        sta wres
         lda #1
         sta sa
         jsr dostep
@@ -363,6 +385,7 @@ ds0:    sta cur,x
         sta NCMD
         sta NREJ
         sta NRES
+        sta HRS
         lda $0330
         sta vsave
         lda $0331
@@ -465,12 +488,18 @@ ds5:    lda $dd04,x
         sta cur + 12
         lda NRES
         sta cur + 13
+        lda HRS
+        sta cur + 30
         pla
         sta $01
         cli
         jsr commit              ; the LOAD's answer is kept even if what follows hangs
+        ldx #'-'                ; quiet: nothing on the bus before the next LOAD
+        ldy #'-'
+        lda quiet
+        bne ds55
         jsr errch
-        stx cur + 14
+ds55:   stx cur + 14
         sty cur + 15
         lda kind
         cmp #K_MISS
@@ -607,6 +636,8 @@ jg2:    jsr endad               ; endl/h
         beq jg4
 jg3:    jsr bkern
 jg4:    lda cur + 14
+        cmp #'-'
+        beq jg6
         cmp #'0'
         bne jg5
         lda cur + 15
@@ -618,6 +649,9 @@ jg6:    lda kind
         beq jgr
         cmp #K_CTRL
         beq jgr
+        lda cur + 30
+        cmp wres
+        bne bpath
         lda cur + 9
         bne bpath
         lda cur + 10
@@ -936,6 +970,8 @@ xname:  .byte "X"
 nname:  .byte "NOPE"
 hz10:   .dword 98525, 102273    ; PAL, NTSC
 idx:    .byte 0
+quiet:  .byte 0
+wres:   .byte 0
 kind:   .byte 0
 sa:     .byte 0
 vsave:  .word 0

@@ -80,6 +80,13 @@ class Harness(unittest.TestCase):
         b[5] -= 1
         self.assertFalse(loadkit.parse(bytes(b), 2, 0)["passed"])
 
+    def test_a_repeat_load_that_uploaded_again_is_not_a_pass(self):
+        """The C64 says P, but a step that follows a quiet LOAD did not find the drive side resident."""
+        self.assertEqual(loadkit.resident_steps(4), [2, 10, 12])
+        b = bytearray(loadkit.fake_block(2))
+        b[32 + 32 * 1 + 30] = 0
+        self.assertFalse(loadkit.parse(bytes(b), 2, 0)["passed"])
+
     def test_an_older_runs_results_are_no_result(self):
         """run_prg can answer ok and load nothing; RAM keeps the last run's PASS."""
         for old in (loadkit.fake_block(0, runid=KIT["runid"]), loadkit.fake_block(2, runid=1)):
