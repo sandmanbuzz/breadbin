@@ -2713,6 +2713,7 @@ class Hook(unittest.TestCase):
             self.assertEqual(rec["rst"], 0, "the fast path (reason %d)" % rec["rst"])
             self.check_dtb(v, prg, rec, "blank")
             self.cmdlog(v, L, "blank")
+            self.assertEqual(rec["nrej"], 0, "no block rejected (a rescued track-last one costs a command)")
         finally:
             v.close()
 

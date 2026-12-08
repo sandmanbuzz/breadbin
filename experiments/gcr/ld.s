@@ -963,16 +963,27 @@ mc1b:   sta cmdb
         lda wcnt
         sta cmdb + 3
         ldy #4
+        sty mps
         ldx #0
 mc2:    lda smap,x
         cmp #$ff
         beq mc3
-        lda perm,x
+        cpx psx                 ; the last predicted: want[0] below, which srv5 never rescues (a rescued
+        bne mc2a                ; track-last block is rejected: a command more)
+        sty mps
+mc2a:   lda perm,x
         sta cmdb,y
         iny
 mc3:    inx
         cpx #21
         bne mc2
+        ldx mps                 ; swap it with the first
+        lda cmdb,x
+        pha
+        lda cmdb + 4
+        sta cmdb,x
+        pla
+        sta cmdb + 4
         lda #0
 mc4:    cpy #CMDN - 1
         beq mc5
@@ -1620,6 +1631,7 @@ ncmd:   .byte 0
 nacc:   .byte 0                 ; blocks the walk accepted
 nplc:   .byte 0                 ; blocks placed (a block asked again counts again)
 nrej:   .byte 0
+mps:    .byte 0
 nres:   .byte 0
 .ifdef RSCT
 mso:    .byte 0

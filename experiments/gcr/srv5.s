@@ -405,21 +405,22 @@ rsc:    lda #$20
         sbc tb,x
         cmp tw,x
         bcs rx
-        ldy pv
-        cpy #$33
+        ldx pv
+        cpx #$33
         bcs rx                  ; s > 17
-        lda a:N3 - $20,y
+        lda N3 - $20,x          ; zp,x
         ldx nwant
-wl:     cmp want-1,x
-        beq wf
-        dex
+wl:     dex                     ; want[0] is never rescued: the host puts there the block it cannot take
+        beq rx                  ; without its header (the track's last predicted)
+        cmp want,x
         bne wl
-rx:     jmp ck0                 ; lflag is 0: disarmed; ck held the dropped block's checksum
-wf:     stx hix
+        inx
+        stx hix
         sta pv
         eor #$70
         sta secp
         jmp dr2
+rx:     jmp ck0                 ; lflag is 0: disarmed; ck held the dropped block's checksum
 wrt:    ldx #8                  ; the header's gap: 8 bytes (o4, ~4 bytes of decode, 7 more: mid-gap), then the block's sync
 wg:     bvc wg
         clv
