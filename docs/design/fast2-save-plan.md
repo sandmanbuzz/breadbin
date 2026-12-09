@@ -161,5 +161,10 @@ the bytes faster.
   finds equal to the same sequence by the ROM's SAVE.
 - **Write protect at the OPEN** (26) is a DOS error on OPEN: buffer 0 back, the original `ISAVE` answers
   (`HookSaveWP`: the same C, A, ST and 26 as the ROM's SAVE).
-- **Speed.** Writer A goes no faster than the DOS's own write, write-verify and interleave (it removes only
-  the serial bus cost). Writer B is the track-at-a-time job.
+- **Speed.** Writer A goes no faster than the DOS's own block writes and interleave (it removes only the
+  serial bus cost). DTB 1.1 in VICE (`tools/ci/run.sh dtb DTB_LOADER=.dtb/hook.prg`, the hook PRG from
+  `tools/hw/dtbhw.py`'s `hook_prg()`, stock ROMs, tip f6be4f2): SAVE 98.8 s PAL, 98.6 s NTSC for 44,956
+  bytes (455 and 456 B/s, 1.23x the ROM's SAVE), both verified by the harness; LOAD 7.7 s (5,838 B/s).
+  That is 0.56 s a block, about 0.36 blocks a revolution: the ROM's own SAVE (370 B/s, 0.69 s a block)
+  less its bus time. Writer A is the compatible base; the target (2.8-3.0 kB/s, about 2.3 blocks a
+  revolution) needs Writer B, which writes the sectors itself, a track at a time.
