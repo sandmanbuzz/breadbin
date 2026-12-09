@@ -26,8 +26,7 @@
 ; The writer's variables: the command buffer past the M-E that started it (no command comes in the session)
 v_wn    = $0205                 ; v_wnx: the bytes to come
 v_ck    = $0206                 ; v_rx: the XOR
-v_z     = $0207                 ; v_rx: half a byte
-v_ix    = $0208                 ; v_rx: $1800's compare
+v_k     = $0207                 ; v_rx: the jumpers' bits its shifts leave (v_wgo)
 v_bx    = $0209                 ; v_wnx: the channel's buffer, times 2
 v_bp    = $020a                 ; v_wnx: its pointer at the block's start
 v_sp    = $020b                 ; v_wat: SP in v_wgo
@@ -144,6 +143,19 @@ sg4:    lda #$61                ; the load address, by the DOS's own path
         sta v_sb
         ora #$10
         sta v_sx                  ; v_sby's start: CLK low
+        ldx #15                   ; v_sby's symbols with the bank bits: v_ta of a nibble's bits 3/1, v_tb of 2/0
+v_sd9:    lda v_tab,x
+        ora v_sb
+        sta v_ta,x
+        txa
+        asl
+        and #$0f
+        tay
+        lda v_tab,y
+        ora v_sb
+        sta v_tb,x
+        dex
+        bpl v_sd9
         lda $d011                 ; v_sby's guard: YSCROLL + 1
         and #7
         clc
@@ -378,74 +390,64 @@ v_wt1:    lda $dd00
         rts
 v_wt2:    clc
         rts
-; v_sby: A to the drive (v_rx), into v_cx by XOR; Y kept. The four symbols first (v_tab: CLK $10, DATA $20 of
-; bits 7/5, 6/4, 3/1, 2/0), then the drive's ready (both let go; CLK low: out of step, C set, as no ready in
-; about 2.5 ms), then a raster line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the
-; read), then the start (CLK low) 14 cycles after the read and the symbols 12 apart, the last at 62, all let go
-; 12 after it. C clear
+; v_sby: A to the drive (v_rx), into v_cx by XOR; Y kept. The nibbles first (X the high one, v_lo the low),
+; then the drive's ready (both let go; CLK low: out of step, C set, as no ready in about 4 ms), then a raster
+; line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the read), then the start (CLK
+; low) 14 cycles after the read and the symbols (v_ta, v_tb of each nibble) 12 apart, the last at 62, all let
+; go 12 after it. C clear
 v_sby:    sta v_sv
         eor v_cx
         sta v_cx
         lda v_sv
-        lsr
-        lsr
-        lsr
-        lsr
-        tax
-        lda v_tab,x
-        sta v_s1
-        txa
-        asl
         and #$0f
-        tax
-        lda v_tab,x
-        sta v_s2
+        sta v_lo
         lda v_sv
-        and #$0f
+        lsr
+        lsr
+        lsr
+        lsr
         tax
-        lda v_tab,x
-        sta v_s3
-        txa
-        asl
-        and #$0f
-        tax
-        lda v_tab,x
-        sta v_s4
-        ldx #0
+        sty v_y
+        ldy #0
 v_sy1:    bit $dd00
         bvc v_sy3                 ; CLK low
         bmi v_sy2
-        dex
+        dey
         bne v_sy1
-v_sy3:    sec
+v_sy3:    ldy v_y
+        sec
         rts
-v_sy2:    ldx v_sx
+v_sy2:    ldy v_sx
         sec
 v_sy4:    lda $d012
         sbc v_ys
         and #7
         cmp #6
         bcs v_sy4
-        stx $dd00               ; 14: the start
-        lda v_s1
-        ora v_sb
+        sty $dd00               ; 14: the start
+        lda v_ta,x
+        nop
+        nop
         sta $dd00               ; 26
-        lda v_s2
-        ora v_sb
+        lda v_tb,x
+        ldx v_lo
         sta $dd00               ; 38
-        lda v_s3
-        ora v_sb
+        lda v_ta,x
+        nop
+        nop
         sta $dd00               ; 50
-        lda v_s4
-        ora v_sb
+        lda v_tb,x
+        nop
+        nop
         sta $dd00               ; 62
         lda v_sb
         nop
         nop
         sta $dd00               ; 74: let go
+        ldy v_y
         clc
         rts
-.assert >v_sy4 = >(v_sy4 + 27), error, "sv: v_sby's timed part across a page (its BCS)"
+.assert >v_sy4 = >(v_sy4 + 51), error, "sv: v_sby's timed part across a page (its BCS)"
 ; CLK $10 and DATA $20 of a nibble's bits 3 and 1 (its bits 2 and 0: the nibble shifted once)
 v_tab:
 .repeat 16, n
@@ -522,10 +524,12 @@ rmh:    .byte 0
 v_sb:     .byte 0                 ; $DD00's bank bits and TXD (absolute: v_sby's timed ORAs)
 v_sx:     .byte 0                 ; v_sby: the start
 v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
-v_s1:     .byte 0                 ; v_sby: the symbols
-v_s2:     .byte 0
-v_s3:     .byte 0
-v_s4:     .byte 0
+v_lo:     .byte 0                 ; v_sby: the low nibble (absolute: its timed LDX), Y
+v_y:      .byte 0
+        .res (- *) & 15           ; v_ta and v_tb on 16: neither across a page
+v_ta:     .res 16                 ; v_sby: the symbols with the bank bits (v_sd9)
+v_tb:     .res 16
+.assert >v_ta = >(v_ta + 15) && >v_tb = >(v_tb + 15), error, "sv: a v_sby table across a page (a cycle more in its timed LDAs)"
 v_rt:     .byte 0                 ; the block's tries left
 v_wv:     .byte 0                 ; v_wt: the value, the mask
 v_wm:     .byte 0
@@ -624,10 +628,12 @@ v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's
         sta $83
         tsx                     ; v_wat's way back to the DOS from any depth
         stx v_sp
-        lda $1800               ; v_rx's compare: the jumpers, DATA in and DATA out set (CLK low reads above it)
+        lda $1800               ; v_rx's constant: the jumpers J ($60) end as J ^ J << 1
         and #$60
-        ora #3
-        sta v_ix
+        sta v_k
+        asl
+        eor v_k
+        sta v_k
 ; v_wnx: a block. Ready (CLK low), the C64's answer (DATA low), then busy (DATA held) and v_rx: the count (0:
 ; the end), the bytes into the channel's buffer, the XOR of all. Good: the next ready (CLK low) is the
 ; verdict, or the end's. Bad: both let go until the C64's DATA, then the block again from its start
@@ -696,44 +702,38 @@ v_wdl:    lda $1800
 ; v_rx: a byte from the C64 (v_sby), into v_ck by XOR. Ready (DATA let go), then its start (CLK low) and four
 ; bit pairs on CLK and DATA, 12 C64 cycles apart; read 14, 26, 38, 50 cycles after the start's poll read (its
 ; latency up to 7: PAL's pairs are 12.18 drive cycles, NTSC's 11.73, the reads at least 1.3 us after a pair's
-; change, 1.6 before the next), then busy (DATA held). A, X, Y lost
+; change, 1.6 before the next), then busy (DATA held). Each read shifted in as it comes (bits 3, 1 and 4 ours,
+; 0; ATN's bit 7 and the jumpers' leave by the shifts but for v_k). A, X, Y lost
 v_rx:     lda #0
         sta $1800
         lda $1800               ; ATN: back to the DOS
         bmi v_wat
-        ldx v_ix
-v_r0:     cpx $1800
-        bcs v_r0
+        lda #4
+v_r0:     bit $1800
+        beq v_r0
         nop
         nop
         nop
         nop
-        lda $1800               ; 14: CLK bit 7, DATA bit 5 (2 and 0 here; bits 3, 1 and 4 ours, 0)
+        lda $1800               ; 14: CLK bit 7, DATA bit 5 (2 and 0 here, 5 shifts)
         asl
         nop
         nop
         nop
-        ora $1800               ; 26: CLK bit 6, DATA bit 4
-        tax                     ; the jumpers and ATN (5-7) leave by the 4 shifts below
+        eor $1800               ; 26: CLK bit 6, DATA bit 4
+        asl
+        asl
+        asl
         nop
-        nop
-        nop
-        lda $1800               ; 38: CLK bit 3, DATA bit 1
+        eor $1800               ; 38: CLK bit 3, DATA bit 1
         asl
         nop
         nop
         nop
-        ora $1800               ; 50: CLK bit 2, DATA bit 0
+        eor $1800               ; 50: CLK bit 2, DATA bit 0
         ldy #2
         sty $1800               ; busy
-        and #$0f
-        sta v_z
-        txa
-        asl
-        asl
-        asl
-        asl
-        ora v_z
+        eor v_k
         tay
         eor v_ck
         sta v_ck
