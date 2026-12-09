@@ -19,6 +19,17 @@
         stx kj + 2
         jsr kc
 .endmacro
+; The writer's variables: the command buffer past the M-E that started it (no command comes in the session)
+v_wn    = $0205                 ; v_wnx: the bytes to come
+v_ck    = $0206                 ; v_rx: the XOR
+v_z     = $0207                 ; v_rx: half a byte
+v_ix    = $0208                 ; v_rx: $1800's compare
+v_bx    = $0209                 ; v_wnx: the channel's buffer, times 2
+v_bp    = $020a                 ; v_wnx: its pointer at the block's start
+v_sp    = $020b                 ; v_wat: SP in v_wgo
+.ifndef v_RT
+v_RT    = 4                     ; a block's tries
+.endif
 .ifndef v_SK
 v_SK    = 6                     ; Writer B's skew: the next block this many sectors on
 .endif
@@ -63,7 +74,7 @@ sg1:    lda pat,y
 svp:    jmp hpass
 sg3:    lda #0
         sta $90
-        jsr lsn                 ; M-R $024F: buffer 0 ($0300) free?
+        jsr lsn                 ; M-R $024F: buffers 0 and 1 ($0300-$04FF) free?
         bit $90
         bmi svp                 ; no drive 8
         ldx #v_smr - svst
@@ -78,22 +89,22 @@ sg3:    lda #0
         pha
         jsr unt
         pla
-        lsr
-        bcs svp                 ; a file of the caller's holds it: the ROM's SAVE
+        and #3
+        bne svp                 ; a file of the caller's holds one: the ROM's SAVE
         lda #<v_wimg            ; the writer: M-W to $0300, then its job to $0146
         sta v_us
         lda #>v_wimg
         sta v_us+1
         lda #0
         ldx #3
-        ldy #v_WN
+        ldy #(v_WN + 31) / 32
         jsr v_up
         lda #$46
         ldx #1
-        ldy #v_SN
+        ldy #(v_SN + 31) / 32
         jsr v_up
         lda #<v_wcl
-        jsr v_kme                 ; M-E v_wcl: buffer 0 the writer's before the OPEN can take it
+        jsr v_kme               ; M-E v_wcl: buffers 0 and 1 the writer's before the OPEN can take them
         lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
         jsr lsa
         jsr knm
@@ -116,6 +127,15 @@ sg4:    lda #$61                ; the load address, by the DOS's own path
         lda $dd00               ; the bank bits, TXD; ATN, CLK and DATA let go
         and #$07
         sta v_sb
+        ora #$10
+        sta v_sx                  ; v_sby's start: CLK low
+        lda $d011                 ; v_sby's guard: YSCROLL + 1
+        and #7
+        clc
+        adc #1
+        sta v_ys
+        lda #0                    ; no sprite DMA in v_sby's stores (hout puts them back); the screen stays on
+        sta $d015
         lda #252                ; the first block's room: link, load address
 v_sd0:    sta v_wc
         lda $ae                 ; the bytes left: min(room, end - pointer)
@@ -129,20 +149,46 @@ v_sd0:    sta v_wc
         bcs v_sd1
         stx v_wc
 v_sd1:  inc v_nch
-        jsr v_rdy
+        lda #v_RT
+        sta v_rt
+; a block: the drive's ready, the count (0: the end), the bytes, the XOR of all; then its verdict: DATA let go
+; with CLK low (its next ready: taken, written when full), or both let go (bad: our DATA, its CLK low, ours let
+; go, the block again, v_RT times at most)
+v_sr:     jsr v_rdy
         bcs v_sto
+        lda #0
+        sta v_cx
         lda v_wc
-        beq v_sd4                 ; none: the end told
         jsr v_sby
+        bcs v_gu
         ldy #0
+        lda v_wc
+        beq v_sd6
 v_sd2:    lda ($ac),y
         jsr v_sby
+        bcs v_gu
         iny
         cpy v_wc
         bne v_sd2
-        lda v_sb
-        sta $dd00
-        tya
+v_sd6:    lda v_cx
+        jsr v_sby
+        bcs v_gu
+        lda #$80                ; DATA let go (a good block's comes after its write)
+        tax
+        jsr v_wt
+        bcs v_sto
+        bit $dd00
+        bvc v_sd7
+        lda #0                    ; bad: our DATA, its ready, ours let go
+        jsr v_dl
+        bcs v_sto
+        dec v_rt
+        bne v_sr
+v_gu:     lda #$25                ; no good block in v_RT, or the drive out of step: 25, WRITE ERROR
+        sta v_gf
+        bne v_sto
+v_sd7:    lda v_wc
+        beq v_sd4                 ; the end taken
         clc
         adc $ac
         sta $ac
@@ -150,9 +196,8 @@ v_sd2:    lda ($ac),y
         inc $ad
 v_sd3:    lda #254
         bne v_sd0
-v_sd4:    jsr v_sby
-        lda v_sb
-        sta $dd00
+v_sd4:    lda #$40                ; the end: our DATA, its CLK let go (back in its DOS), ours let go
+        jsr v_dl
 v_sd5:    lda #$e1                ; CLOSE 1: the DOS writes the last block, the entry, the BAM
         jsr lsa
         jsr kul
@@ -206,15 +251,16 @@ v_se2:    and #$0f                ; n1 = 10 n1 + digit (garbage in the text fiel
         sta v_n1
         jmp v_se1
 v_se3:    jsr unt
-        lda v_er
+        lda v_gf                  ; given up: 25 in place of the channel's (its "00, OK")
+        beq v_se6
+        sta v_er
+v_se6:    lda v_er
         beq v_se5
         lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
         sta v_st
-v_se5:    ldx #v_smw - svst         ; M-W v_wer: the error, its track and sector
+v_se5:    ldx #v_sme - svst         ; M-E v_wfe, the error, its track and sector after it ($0205-$0207)
         jsr kss
-        lda #<v_wer
-        jsr kout
-        lda #>v_wer
+        lda #<v_wfe
         jsr kout
         lda #3
         jsr kout
@@ -225,10 +271,9 @@ v_se4:    lda v_er,y
         cpy #3
         bne v_se4
         jsr kul
-        lda #<v_wfix
-        jsr v_kme
         jmp v_sd5
-; v_up: M-W Y bytes from v_us on (moved on) to the drive's X:A, 32 at a time
+; v_up: M-W Y pieces of 32 bytes from v_us on (moved on) to the drive's X:A (the last piece's tail past an
+; image's end lands in the buffer or the GCR overflow, both written before they are read)
 v_up:     sta v_ud
         stx v_dh
         sty v_wl
@@ -238,34 +283,29 @@ v_u1:     ldx #v_smw - svst
         jsr kout
         lda v_dh
         jsr kout
-        lda v_wl
-        cmp #33
-        bcc v_u2
         lda #32
-v_u2:     sta v_wc
         jsr kout
         ldy #0
 v_u3:     lda $ffff,y
 v_us      = v_u3 + 1
         jsr kout
         iny
-        cpy v_wc
+        cpy #32
         bne v_u3
         jsr kul
-        tya
+        lda v_us
         clc
-        adc v_us
+        adc #32
         sta v_us
         bcc v_u4
         inc v_us+1
-v_u4:     tya
+v_u4:     lda v_ud
         clc
-        adc v_ud
+        adc #32
         sta v_ud
-        lda v_wl
-        sec
-        sbc v_wc
-        sta v_wl
+        bcc v_u5
+        inc v_dh
+v_u5:     dec v_wl
         bne v_u1
         rts
 ; v_kme: M-E $03xx (A the low byte)
@@ -277,67 +317,115 @@ v_kme:    pha
         lda #3
         jsr kout
         jmp kul
-; v_rdy: the drive's ready (CLK low, DATA high), our answer (DATA low), its CLK let go, our start (CLK low).
-; C set: no ready in about 5 s
-v_rdy:    lda #0
+; v_rdy: the drive's ready (CLK low, DATA let go), our answer (DATA low), its busy (CLK let go), ours let go.
+; C set: none in v_wt's time
+v_rdy:    lda #$80
+        ldx #$c0
+        jsr v_wt
+        bcs v_ry1
+        lda #$40
+; v_dl: our DATA low until ($DD00 & $40) is A (v_wt), then let go. C set: not in time
+v_dl:     pha
+        lda v_sb
+        ora #$20
+        sta $dd00
+        pla
+        ldx #$40
+        jsr v_wt
+        lda v_sb
+        sta $dd00
+v_ry1:    rts
+; v_wt: until ($DD00 & X) = A, about 1.8 s (a block's write and the next allocation well inside). C set: not in time
+v_wt:     sta v_wv
+        stx v_wm
+        lda #0
         sta v_t0
         sta v_t1
-        lda #5
-        sta v_t2
-v_ry1:    lda $dd00
-        and #$c0
-        cmp #$80
-        beq v_ry2
+v_wt1:    lda $dd00
+        and v_wm
+        cmp v_wv
+        beq v_wt2
         dec v_t0
-        bne v_ry1
+        bne v_wt1
         dec v_t1
-        bne v_ry1
-        dec v_t2
-        bne v_ry1
+        bne v_wt1
         sec
         rts
-v_ry2:    lda v_sb
-        ora #$20
-        sta $dd00
-v_ry3:    bit $dd00
-        bvc v_ry3
-        lda v_sb
-        ora #$10
-        sta $dd00
-        clc
+v_wt2:    clc
         rts
-; v_sby: A to the drive, bit 7 first: each bit's DATA (low: 1) with a CLK edge (let go, then low), the edges at
-; least 30 cycles apart and 60 between bytes (v_wrx's worst). Y kept
+; v_sby: A to the drive (v_rx), into v_cx by XOR; Y kept. The four symbols first (v_tab: CLK $10, DATA $20 of
+; bits 7/5, 6/4, 3/1, 2/0), then the drive's ready (both let go; CLK low: out of step, C set, as no ready in
+; about 2.5 ms), then a raster line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the
+; read), then the start (CLK low) 14 cycles after the read and the symbols 12 apart, the last at 62, all let go
+; 12 after it. C clear
 v_sby:    sta v_sv
-        ldx #12
-v_sy0:    dex
-        bne v_sy0
-        ldx #4
-v_sy1:    asl v_sv
-        lda v_sb
-        bcc v_sy2
-        ora #$20
-v_sy2:    sta $dd00
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        asl v_sv
-        lda v_sb
-        ora #$10
-        bcc v_sy3
-        ora #$20
-v_sy3:    sta $dd00
-        nop
-        nop
-        nop
-        nop
-        nop
+        eor v_cx
+        sta v_cx
+        lda v_sv
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda v_tab,x
+        sta v_s1
+        txa
+        asl
+        and #$0f
+        tax
+        lda v_tab,x
+        sta v_s2
+        lda v_sv
+        and #$0f
+        tax
+        lda v_tab,x
+        sta v_s3
+        txa
+        asl
+        and #$0f
+        tax
+        lda v_tab,x
+        sta v_s4
+        ldx #0
+v_sy1:    bit $dd00
+        bvc v_sy3                 ; CLK low
+        bmi v_sy2
         dex
         bne v_sy1
+v_sy3:    sec
         rts
+v_sy2:    ldx v_sx
+        sec
+v_sy4:    lda $d012
+        sbc v_ys
+        and #7
+        cmp #6
+        bcs v_sy4
+        stx $dd00               ; 14: the start
+        lda v_s1
+        ora v_sb
+        sta $dd00               ; 26
+        lda v_s2
+        ora v_sb
+        sta $dd00               ; 38
+        lda v_s3
+        ora v_sb
+        sta $dd00               ; 50
+        lda v_s4
+        ora v_sb
+        sta $dd00               ; 62
+        lda v_sb
+        nop
+        nop
+        sta $dd00               ; 74: let go
+        clc
+        rts
+.assert >v_sy4 = >(v_sy4 + 27), error, "sv: v_sby's timed part across a page (its BCS)"
+; CLK $10 and DATA $20 of a nibble's bits 3 and 1 (its bits 2 and 0: the nibble shifted once)
+v_tab:
+.repeat 16, n
+        .byte (n & 8) << 1 | (n & 2) << 4
+.endrepeat
 
 ; The writer (drive 8, $0300; fast2-save-plan.md, "Writer A")
 v_wimg:
@@ -381,10 +469,31 @@ v_b1:
         jsr $d6d0               ; the channel at the next block
         lda #2
         jmp $d4c8
+; v_wfix: the DOS's interleave and the bus back, buffers 0 and 1 free
+v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11E left ours)
+        sta $69
+        lda #0                  ; the bus let go, buffers 0 and 1 back
+        sta $1800
+        lda $024f
+        and #$fc
+        sta $024f
+        cli
+        rts
+; v_wfe: v_sto's M-E: v_wfix, then the DOS's error again as it left it (the M-E's bytes: the error, BCD, its
+; track and sector)
+v_wfe:    jsr v_wfix
+        ldx $0206
+        stx $80
+        ldx $0207
+        stx $81
+        ldx #$61                  ; as if SA 1's byte had met it: $E645 frees the file's channel (no entry,
+        stx $84                   ; no BAM: the ROM's SAVE's "*" file), CLOSE 1 then finds nothing
+        lda $0205
+        jmp $e645
 v_wcl:    lda $69                 ; the DOS's interleave, for v_wfix
         sta v_wil
-        lda $024f               ; buffer 0 ours (this code): neither the OPEN nor the second write buffer lands here
-        ora #1
+        lda $024f               ; buffers 0 and 1 ours (this code): neither the OPEN nor a write buffer lands here
+        ora #3
         sta $024f
         rts
 v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
@@ -394,79 +503,126 @@ v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's
         sta $82
         lda #1
         sta $83
+        tsx                     ; v_wat's way back to the DOS from any depth
+        stx v_sp
+        lda $1800               ; v_rx's compare: the jumpers, DATA in and DATA out set (CLK low reads above it)
+        and #$60
+        ora #3
+        sta v_ix
+; v_wnx: a block. Ready (CLK low), the C64's answer (DATA low), then busy (DATA held) and v_rx: the count (0:
+; the end), the bytes into the channel's buffer, the XOR of all. Good: the next ready (CLK low) is the
+; verdict, or the end's. Bad: both let go until the C64's DATA, then the block again from its start
 v_wnx:    sei
         jsr $df93               ; the channel's active buffer
         asl
         tax
+        stx v_bx
+        lda $99,x
+        sta v_bp
         lda #$08                ; ready: CLK low
         sta $1800
-v_w0:     lda $1800               ; the C64's DATA let go (its last bit may have been a 1)
+v_w0:     lda $1800               ; the C64's DATA let go
         bmi v_wat
         lsr
         bcs v_w0
-v_w1:     lda $1800               ; its answer: DATA low
-        bmi v_wat
-        lsr
-        bcc v_w1
-        lda #0
+        jsr v_wdl               ; its answer: DATA low
+        lda #2                  ; CLK let go, DATA held: busy
         sta $1800
-v_w2:     lda $1800               ; its start: CLK low
-        and #4
-        beq v_w2
-        jsr v_wrx                 ; the count: 0 the end
-        beq v_wfix
+        lda #0
+        sta v_ck
+        jsr v_rx                ; the count
+        pha
         sta v_wn
-v_w3:     jsr v_wrx
+        tay
+        beq v_w4
+v_w3:     jsr v_rx
+        ldx v_bx
         sta ($99,x)             ; as the DOS's $CFF1
         inc $99,x
         dec v_wn
         bne v_w3
+v_w4:     jsr v_rx                ; the XOR
+        pla
+        ldy v_ck
+        bne v_bad
+        tay
+        beq v_we
+        ldx v_bx
         lda $99,x
         bne v_wnx
         cli
         jsr v_blk
         jmp v_wnx
-v_wat:
-v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11E left ours)
-        sta $69
-        lda #0                  ; the bus let go, buffer 0 back
+v_bad:    lda #0                  ; both let go
         sta $1800
-        lda $024f
-        and #$fe
-        sta $024f
-        cli
-        lda v_wer                 ; v_sto's: the DOS's error again, as it left it
-        beq v_wf1
-        ldx v_wtk
-        stx $80
-        ldx v_wsc
-        stx $81
-        ldx #$61                  ; as if SA 1's byte had met it: $E645 frees the file's channel (no entry,
-        stx $84                   ; no BAM: the ROM's SAVE's "*" file), CLOSE 1 then finds nothing
-        jmp $e645
-v_wf1:    rts
-; v_wrx: a byte from the C64 (v_sby): 4 times a CLK let go and a CLK low, DATA read after each. X kept
-v_wrx:    ldy #4
-v_wr1:    lda $1800
-        and #4
-        bne v_wr1
-        lda $1800
+        jsr v_wdl
+        ldx v_bx
+        lda v_bp
+        sta $99,x
+        jmp v_wnx
+v_we:     lda #$08                ; the end: ready, the C64's answer, then v_wfix
+        sta $1800
+        jsr v_wdl
+v_wat:    ldx v_sp
+        txs
+        jmp v_wfix
+; v_wdl: the C64's DATA low (ATN: back to the DOS)
+v_wdl:    lda $1800
+        bmi v_wat
         lsr
-        rol v_wv
-v_wr2:    lda $1800
-        and #4
-        beq v_wr2
-        lda $1800
-        lsr
-        rol v_wv
-        dey
-        bne v_wr1
-        lda v_wv
+        bcc v_wdl
+        rts
+; v_rx: a byte from the C64 (v_sby), into v_ck by XOR. Ready (DATA let go), then its start (CLK low) and four
+; bit pairs on CLK and DATA, 12 C64 cycles apart; read 14, 26, 38, 50 cycles after the start's poll read (its
+; latency up to 7: PAL's pairs are 12.18 drive cycles, NTSC's 11.73, the reads at least 1.3 us after a pair's
+; change, 1.6 before the next), then busy (DATA held). A, X, Y lost
+v_rx:     lda #0
+        sta $1800
+        lda $1800               ; ATN: back to the DOS
+        bmi v_wat
+        ldx v_ix
+v_r0:     cpx $1800
+        bcs v_r0
+        nop
+        nop
+        nop
+        nop
+        lda $1800               ; 14: CLK bit 7, DATA bit 5 (2 and 0 here; bits 3, 1 and 4 ours, 0)
+        asl
+        nop
+        nop
+        nop
+        ora $1800               ; 26: CLK bit 6, DATA bit 4
+        tax                     ; the jumpers and ATN (5-7) leave by the 4 shifts below
+        nop
+        nop
+        nop
+        lda $1800               ; 38: CLK bit 3, DATA bit 1
+        asl
+        nop
+        nop
+        nop
+        ora $1800               ; 50: CLK bit 2, DATA bit 0
+        ldy #2
+        sty $1800               ; busy
+        and #$0f
+        sta v_z
+        txa
+        asl
+        asl
+        asl
+        asl
+        ora v_z
+        tay
+        eor v_ck
+        sta v_ck
+        tya
         rts
 v_wend:
 v_WN      = v_wend - $0300
         .org v_wimg + v_WN
-.assert v_WN < 256, error, "sv: the writer past buffer 0"
+.assert (v_WN + 31) & $1e0 <= 512, error, "sv: the writer past buffer 1"
+.assert v_wfe < $0400 && v_wfix < $0400 && v_wgo < $0400, error, "sv: v_kme's entries in page 3"
 ; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow, but for one byte:
 ; an OPEN for write sets the pointer of the channel's second buffer, none yet ($FF), by STA $0099,Y with Y
 ; $FE ($DCCB in the stock ROM, $DCCF in the 1541-II's), so $0197 becomes $02. v_wb sits there: v_blk writes
@@ -514,9 +670,6 @@ v_j5:     bvc v_j5
         bne v_j4
         jmp v_j6                ; over v_wb
 v_wil:    .byte 10
-v_wer:    .byte 0                 ; v_sto's M-W: the error (BCD), track, sector
-v_wtk:    .byte 0
-v_wsc:    .byte 0
 .assert * <= $0197, error, "sv: the job's first part past $0197"
         .res $0197 - *
 v_wb:     .byte 0                 ; the data buffer's page (v_job's); the OPEN's $02 lands here
@@ -535,11 +688,10 @@ v_j8:     bvc v_j8
         .byte $2c               ; BIT abs: over the LDA #8
 v_wp:     lda #$08
         jmp $f969
-v_wn:     .byte 0
-v_wv:     .byte 0
 v_send:
 v_SN      = v_send - $0146
         .org v_simg + v_SN
+.assert $0146 + (v_SN + 31) & $1e0 <= $0200, error, "sv: v_up's last piece past the stack page"
 .assert v_send <= $01ba, error, "sv: the job into the GCR overflow (a read's starts at $01BA)"
 
 ; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
@@ -602,7 +754,7 @@ kout:   stx sv_kx
 kul     = unl
 v_nto:  .byte 0
 v_nch:  .byte 0
-v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wer's order)
+v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wfe's order)
 v_n0:   .byte 0
 v_n1:   .byte 0
 v_tm:   .byte 0
@@ -611,13 +763,23 @@ rml:    .byte 0                 ; the length (the gate's)
 rmh:    .byte 0
 v_sb:     .byte 0                 ; $DD00's bank bits and TXD
 v_sv:     .byte 0
+v_sx:     .byte 0                 ; v_sby: the start
+v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
+v_s1:     .byte 0                 ; v_sby: the symbols
+v_s2:     .byte 0
+v_s3:     .byte 0
+v_s4:     .byte 0
+v_cx:     .byte 0                 ; the block's XOR
+v_rt:     .byte 0                 ; the block's tries left
+v_gf:     .byte 0                 ; given up: 25
+v_wv:     .byte 0                 ; v_wt: the value, the mask
+v_wm:     .byte 0
 v_ud:     .byte 0
 v_dh:     .byte 0
 v_wl:     .byte 0
 v_wc:     .byte 0
 v_t0:     .byte 0
 v_t1:     .byte 0
-v_t2:     .byte 0
 sv_e0:  .byte 0
 sv_kx:  .byte 0
 sv_ky:  .byte 0
@@ -626,4 +788,4 @@ SVN     = svend - svo
 SVP     = (SVN + 255) / 256
 SVB     = $e000 - SVP * 256
         .org svsrc + SVN
-.assert svend <= BUFP, error, "sv: runs into BUFP"
+.assert UT1 + SVP * 256 <= $ff00, error, "sv: hsv's whole-page copy past $FEFF (BENCH's log at $FF00, the vectors at $FFFA; BUFP and REC idle in a SAVE)"
