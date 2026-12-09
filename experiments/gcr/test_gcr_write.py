@@ -3222,6 +3222,51 @@ for _n in [n for n in dir(HookRes) if n.startswith("test") and n not in HookSave
     setattr(HookSave, _n, None)
 
 
+class HookSaveMap(HookSave):
+    """Reference (fast2-save-plan.md, the open-channel takeover): drive 8's RAM before and after the DOS opens
+    a write file ("M", a new file; the ROM SAVE's OPEN and load address, no CLOSE), the bytes that changed by page."""
+    test_pass = test_fast = None
+
+    def dump(self, v):
+        """Drive 8's $0000-$07FF (the monitor's m, parsed as Lab.peek does)."""
+        mem = {}
+        for a in range(0, 0x800, 0x100):
+            out = v._cmd("m 8:%04x 8:%04x" % (a, a + 0xff))
+            for m in re.finditer(r">8:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})", out, re.I):
+                for k, h in enumerate(m.group(2).split()):
+                    mem[int(m.group(1), 16) + k] = int(h, 16)
+        v._cmd("x")
+        return bytes(mem[x] for x in range(0x800))
+
+    def test_map(self):
+        v, r, prg = self.start("smap")
+        L = r["labels"]
+        try:
+            code = bytes([0xA9, 8, 0x20, 0xB1, 0xFF, 0xA9, 0xF1, 0x20, 0x93, 0xFF, 0xA9, ord("M"), 0x20, 0xA8, 0xFF,
+                          0x20, 0xAE, 0xFF, 0xA9, 8, 0x20, 0xB1, 0xFF, 0xA9, 0x61, 0x20, 0x93, 0xFF, 0xA9, 0, 0x20, 0xA8,
+                          0xFF, 0xA9, 0x20, 0x20, 0xA8, 0xFF, 0x20, 0xAE, 0xFF, 0x18, 0x60])
+            self.poke(v, 0xC000, code)
+            d0 = self.dump(v)
+            self.sv(v, L, b"W", stock=True)                      # warm the DOS first: a real SAVE and CLOSE
+            d1 = self.dump(v)
+            vec = self.peek(v, 0x0332, 2)
+            self.poke(v, 0x0332, b"\x00\xc0")
+            self.poke(v, L["dedv"], b"\x00")                   # no error channel read: its CLOSE 15 closes all
+            self.drun(v, L, 2, 60)
+            self.poke(v, 0x0332, vec)
+            d2 = self.dump(v)
+        finally:
+            v.close()
+        for what, a, b in (("after a SAVE", d0, d1), ("an open write file vs a closed one", d1, d2)):
+            for pg in range(8):
+                ch = [i for i in range(pg * 256, pg * 256 + 256) if a[i] != b[i]]
+                if ch:
+                    print("hooksave map %s: page %d: %d bytes: %s" % (what, pg, len(ch), " ".join(
+                        "%03x=%02x" % (i, b[i]) for i in ch[:80])), file=sys.stderr)
+        print("hooksave map open: zp %s" % d2[:256].hex(), file=sys.stderr)
+        print("hooksave map open: page2 %s" % d2[0x200:0x300].hex(), file=sys.stderr)
+
+
 class HookResDump(HookRes):
     """Reference: a normal hook LOAD (QUIT and the DOS's full reset), the error channel read, then the drive's RAM."""
     def image(self, tag, prg, **kw):

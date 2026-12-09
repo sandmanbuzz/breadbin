@@ -56,3 +56,24 @@ srv5's writer today writes one sector per two LOADs and reads it back a revoluti
 3. The fast writer (with the fast2 thread), then DTB SAVE under VICE, PAL and NTSC.
 4. Failure paths: write protect, disk full, directory full, a bad verify, RUN/STOP.
 5. Hardware (physical 1541, drive A) under the `ultimate` lock, when the fast2 thread releases the drive.
+
+## Drive RAM with a write file open (map, 2026-12-09)
+
+`HookSaveMap.test_map` (VICE, stock 1541 ROM): OPEN 1,8,1,"M" (a new file), the load address sent, no CLOSE,
+after a warm stock SAVE. What the DOS holds then:
+
+- Channel: `lintab` SA 1 (`$022C`) = `$81` (channel 1, write); `buf0` ch 1 (`$A8`) = buffer 1 (`$0400`), its
+  pointer (`$9B`) at `$04` (link + load address); its block T21 S5 (header `$08/$09`).
+- Directory: buffer 2 (`$0500`) holds the directory block with the new entry at `$0562` (type `$02`, no
+  `$80`: open; T/S 21/5; "M"). BAM in buffer 4 (`$0700`), dirty (`$02F9`).
+- Command channel ch 4 in `$0200` (buffer 5), error ch 5 (buffer 6, `$02D5`), internal ch 6 on buffer 3
+  (`$0600`). `bufuse` (`$024F`) = `$FA`: buffers 0 (`$0300`) and 2 (`$0500`) free.
+- The ROM's own GCR overflow (`$01BB-$01FF`) and stack are live.
+
+srv5 (resident LOAD server) uses `$0040+19 $0080+105 $0100+238 $0200+256 $0300+256 $0400+512 $0600+85
+$0700+34` and more: the channel tables (`$99-$B4`, `$022B-$02FA`), the write buffer, the directory buffer
+and the BAM's first 34 bytes. So the takeover cannot run under srv5 or keep srv5 resident: srv5 goes away
+first (handback), and the writer lives in the DOS's free buffers (`$0300`, plus `$0500` once the directory
+block is no longer needed: CLOSE reads it again), leaves the channel tables, `$0400` and `$0700` to the DOS
+except through the DOS's own rules, and the DOS's CLOSE finishes the entry and the BAM. A trap: reading
+the error channel and closing SA 15 closes every file (the driver's error-channel read did).
