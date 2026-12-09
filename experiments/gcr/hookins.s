@@ -43,6 +43,11 @@ ent:    sei
         ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + 255) ; the SAVE's code (sv.s) right after: SVB
         jsr icp
         inc $01
+        ldx #SVXN               ; the SAVE's M-E tails above the resident part (sv.s)
+is5:    lda svxsrc - 1,x
+        sta SVX - 1,x
+        dex
+        bne is5
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
         ldx $0331               ; live stub's orig (read before the copy below replaces it)
         cmp #<hook

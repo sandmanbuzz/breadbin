@@ -1,7 +1,7 @@
 ; sv.s: the SAVE (fast2-save-plan.md, "Writer B"). Stored under I/O at SVB (hookins.s), copied onto UT1.. by hsv
 ; and run there, the KERNAL out, IRQs off, the caller's zero page and $FFFA-$FFFF set aside (hm9). The DOS keeps
 ; the file: OPEN 1 (the ROM SAVE's own: the DOS makes the entry, checks the name, write protect, room), the load
-; address by the DOS's own path, then our writer (v_wgo, below) into drive buffers 0 and 1 ($0300-$04FF) and its
+; address by the DOS's own path, then our writer (v_wg2, below) into drive buffers 0 and 1 ($0300-$04FF) and its
 ; write job into the stack page ($0146) by M-W, started by M-E. The body comes in blocks (v_sd0..: a count, the
 ; bytes, their XOR): the drive's ready (CLK low), the C64's answer, then per byte four bit pairs on CLK and DATA
 ; 12 C64 cycles apart from a start edge (v_sby, v_rx), under a raster guard with sprites off. A bad XOR: both
@@ -9,11 +9,11 @@
 ; at our skew when the next block's count says more comes (v_blk: the next block allocated in the BAM, this one
 ; linked and written by job 0 with no verify revolution, one buffer: the DOS's double buffer would take the BAM's),
 ; so a file that ends on a block's last byte allocates nothing past it and the result is the stock SAVE's chain
-; and bytes. The BAM goes to disk once, at CLOSE ($02F9 bit 6, v_wgo), not at each track change. CLOSE 1 (the
+; and bytes. The BAM goes to disk once, at CLOSE ($02F9 bit 6, v_m2), not at each track change. CLOSE 1 (the
 ; DOS's) writes the last block, the entry and the BAM. Before the OPEN, M-R finds buffers 0 and 1 free
-; (bufuse $024F bits 0, 1), and v_wcl marks them used, so neither the OPEN nor the second write buffer lands on
+; (bufuse $024F bits 0, 1), and v_m1 marks them used, so neither the OPEN nor the second write buffer lands on
 ; the writer; v_wfix gives them back on every way out (a DOS error inside the block change never returns: the C64
-; times out and runs v_wfe by M-E, which raises the same error again). Not for us (V, the original ISAVE, as if
+; times out and runs v_m3 by M-E, which raises the same error again). Not for us (V, the original ISAVE, as if
 ; we had not been there): a wildcard in the name, an empty or backward range, one past $CFFF, one the caller's
 ; BASIC ROM hides, a drive that does not answer, buffer 0 or 1 held by a file of the caller's, a DOS error on OPEN.
 .macro kcl t                    ; kcall (hookres.s), defined here first: X lost
@@ -26,10 +26,10 @@
 ; The writer's variables: the command buffer past the M-E that started it (no command comes in the session)
 v_wn    = $0205                 ; v_wnx: the bytes to come
 v_ck    = $0206                 ; v_rx: the XOR
-v_k     = $0207                 ; v_rx: the jumpers' bits its shifts leave (v_wgo)
+v_k     = $0207                 ; v_rx: the jumpers' bits its shifts leave (v_wg2)
 v_bx    = $0209                 ; v_wnx: the channel's buffer, times 2
 v_bp    = $020a                 ; v_wnx: its pointer at the block's start
-v_sp    = $020b                 ; v_wat: SP in v_wgo
+v_sp    = $020b                 ; v_wat: SP in v_wg2
 .ifndef v_RT
 v_RT    = 4                     ; a block's tries
 .endif
@@ -117,14 +117,22 @@ sg3:    lda #0
         ldx #1
         ldy #(v_SN + 31) / 32
         jsr v_up
-        lda #<v_wcl
-        jsr v_kme               ; M-E v_wcl: buffers 0 and 1 the writer's before the OPEN can take them
+        lda #<(v_m1i + v_x)     ; the M-E tails from SVX, in turn (v_m1, v_m2, v_m3: nothing else moves v_us)
+        sta v_us
+        lda #>(v_m1i + v_x)
+        sta v_us+1
+        ldy #v_m1e - v_m1
+        lda #<v_m1
+        ldx #>v_m1
+        jsr v_kme               ; M-E v_m1: buffers 0 and 1 the writer's before the OPEN can take them
         lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
         jsr lsa
         jsr knm
         jsr rderr               ; TALK 15: no CLOSE, the file stays open
         beq sg4
-        lda #<v_wfix              ; 63, 26, 72: nothing open; buffer 0 back, the ROM's SAVE again
+        ldy #0                    ; 63, 26, 72: nothing open; buffer 0 back, the ROM's SAVE again
+        lda #<v_wfix
+        ldx #>v_wfix
         jsr v_kme
         jmp svp
 sg4:    lda #$61                ; the load address, by the DOS's own path
@@ -136,8 +144,10 @@ sg4:    lda #$61                ; the load address, by the DOS's own path
         sta $ad
         jsr kout
         jsr kul
-        lda #<v_wgo
-        jsr v_kme                 ; M-E v_wgo: the drive is ours after this UNLISTEN
+        ldy #v_m2e - v_m2
+        lda #<v_m2
+        ldx #>v_m2
+        jsr v_kme                 ; M-E v_m2: the drive is ours after this UNLISTEN
         lda $dd00               ; the bank bits, TXD; ATN, CLK and DATA let go
         and #$07
         sta v_sb
@@ -286,18 +296,21 @@ v_se3:    jsr unt
         sta v_er
 v_se6:    lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
         sta v_st
-        ldx #v_sme - svst         ; M-E v_wfe, the error, its track and sector after it ($0205-$0207)
+        ldx #v_sme - svst         ; M-E v_m3: the error, its track and sector ($0205-$0207), then v_m3
         jsr kss
-        lda #<v_wfe
+        lda #<v_m3
         jsr kout
-        lda #3
+        lda #>v_m3
         jsr kout
-        ldy #0
-v_se4:    lda v_er,y
+        lda v_er
         jsr kout
-        iny
-        cpy #3
-        bne v_se4
+        lda v_n0
+        jsr kout
+        lda v_n1
+        jsr kout
+        lda #v_m3e - v_m3
+        sta v_n
+        jsr v_src
         jsr kul
         jmp v_sd5
 ; v_up: M-W Y pieces of 32 bytes from v_us on (moved on) to the drive's X:A (the last piece's tail past an
@@ -305,6 +318,8 @@ v_se4:    lda v_er,y
 v_up:     sta v_ud
         stx v_dh
         sty v_wl
+        lda #32
+        sta v_n
 v_u1:     ldx #v_smw - svst
         jsr kss
         lda v_ud
@@ -313,26 +328,9 @@ v_u1:     ldx #v_smw - svst
         jsr kout
         lda #32
         jsr kout
-        ldy #0
-v_u3:     lda hb35                ; the images under I/O: RAM there for the read (IRQs off)
-        and #$fe
-        sta $01
-v_u7:     lda $ffff,y
-v_us      = v_u7 + 1
-        ldx hb35
-        stx $01
-        jsr kout
-        iny
-        cpy #32
-        bne v_u3
+        jsr v_src
         jsr kul
-        lda v_us
-        clc
-        adc #32
-        sta v_us
-        bcc v_u4
-        inc v_us+1
-v_u4:     lda v_ud
+        lda v_ud
         clc
         adc #32
         sta v_ud
@@ -341,15 +339,41 @@ v_u4:     lda v_ud
 v_u5:     dec v_wl
         bne v_u1
         rts
-; v_kme: M-E $03xx (A the low byte)
-v_kme:    pha
+; v_src: v_n bytes (1..255) from v_us on (moved past them) to the listener; the images are under I/O: RAM
+; there for each read (IRQs off)
+v_src:    ldy #0
+v_u3:     lda hb35
+        and #$fe
+        sta $01
+v_u7:     lda $ffff,y
+v_us      = v_u7 + 1
+        ldx hb35
+        stx $01
+        jsr kout
+        iny
+        cpy v_n
+        bne v_u3
+        tya
+        clc
+        adc v_us
+        sta v_us
+        bcc v_u4
+        inc v_us+1
+v_u4:     rts
+; v_kme: M-E X:A, the command's tail Y bytes from v_us (0: none): code that runs in the command buffer
+v_kme:    sty v_n
+        sta v_ud
+        stx v_dh
         ldx #v_sme - svst
         jsr kss
-        pla
+        lda v_ud
         jsr kout
-        lda #3
+        lda v_dh
         jsr kout
-        jmp kul
+        lda v_n
+        beq v_k1
+        jsr v_src
+v_k1:     jmp kul
 ; v_rdy: the drive's ready (CLK low, DATA let go), our answer (DATA low), its busy (CLK let go), ours let go.
 ; C set: none in v_wt's time
 v_rdy:    lda #$80
@@ -515,7 +539,7 @@ kout:   stx sv_kx
 kul     = unl
 v_nto:  .byte 0
 v_nch:  .byte 0
-v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wfe's order)
+v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_m3's order)
 v_n0:   .byte 0
 v_tm:   .byte 0
 v_st:   .byte 0                 ; ST at the end
@@ -536,6 +560,7 @@ v_wm:     .byte 0
 v_ud:     .byte 0
 v_dh:     .byte 0
 v_wl:     .byte 0
+v_n:      .byte 0
 v_t0:     .byte 0
 v_t1:     .byte 0
 sv_kx:  .byte 0
@@ -559,7 +584,7 @@ v_blk:    jsr $df93
         adc #3
         sta v_wb
         jsr $d1d3
-        jsr $f11e               ; $80/$81: the next block at our skew ($69, v_wgo's), used in the BAM
+        jsr $f11e               ; $80/$81: the next block at our skew ($69, v_m2's), used in the BAM
         lda #0
         jsr $d4c8
         lda $80
@@ -600,33 +625,7 @@ v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11
         sta $024f
         cli
         rts
-; v_wfe: v_sto's M-E: v_wfix, then the DOS's error again as it left it (the M-E's bytes: the error, BCD, its
-; track and sector)
-v_wfe:    jsr v_wfix
-        ldx $0206
-        stx $80
-        ldx $0207
-        stx $81
-        ldx #$61                  ; as if SA 1's byte had met it: $E645 frees the file's channel (no entry,
-        stx $84                   ; no BAM: the ROM's SAVE's "*" file), CLOSE 1 then finds nothing
-        lda $0205
-        jmp $e645
-v_wcl:    lda $69                 ; the DOS's interleave, for v_wfix
-        sta v_wil
-        lda $024f               ; buffers 0 and 1 ours (this code): neither the OPEN nor a write buffer lands here
-        ora #3
-        sta $024f
-        rts
-v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
-        sta $69
-        lda #$40                ; the BAM to disk at CLOSE, not at each track change: $EFF1 skips it with bit 6
-        sta $02f9               ; set, as in the DOS's scratch and validate (the M-E's end, $C194, zeroes it)
-        lda $022c               ; SA 1's channel
-        and #$0f
-        sta $82
-        lda #1
-        sta $83
-        tsx                     ; v_wat's way back to the DOS from any depth
+v_wg2:    tsx                     ; (from v_m2) v_wat's way back to the DOS from any depth
         stx v_sp
         lda $1800               ; v_rx's constant: the jumpers J ($60) end as J ^ J << 1
         and #$60
@@ -814,7 +813,6 @@ v_wend:
 v_WN      = v_wend - $0300
         .org v_wimg + v_WN
 .assert v_WN <= 512, error, "sv: the writer past buffer 1"
-.assert v_wfe < $0400 && v_wfix < $0400 && v_wgo < $0400, error, "sv: v_kme's entries in page 3"
 ; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow, but for one byte:
 ; an OPEN for write sets the pointer of the channel's second buffer, none yet ($FF), by STA $0099,Y with Y
 ; $FE ($DCCB in the stock ROM, $DCCF in the 1541-II's), so $0197 becomes $02. v_wb sits there: v_blk writes
@@ -888,3 +886,51 @@ SVB     = IMGB + BOOTN + IMGN + FASTN ; stored under I/O right after the drive s
 .assert SVB + (svall - svo) <= $e000, error, "sv: the SAVE past the I/O page's RAM"
 v_io    = SVB - svo            ; a run address in the block plus v_io: where it is stored
         .org svsrc + (svall - svo)
+; The M-E tails: code run in the command buffer ($0205 on; v_m3's arguments there first), sent after the
+; M-E's address (v_kme). A command is at most 41 bytes ($0200-$0228). Stored at SVX (hookins.s), right after the
+; resident part, below UT1: v_src reads them there
+svxsrc:
+v_m1i:
+        .org $0205
+v_m1:     lda $69                 ; the DOS's interleave, for v_wfix
+        sta v_wil
+        lda $024f               ; buffers 0 and 1 ours (the writer): neither the OPEN nor a write buffer lands there
+        ora #3
+        sta $024f
+        rts
+v_m1e:
+        .org v_m1i + (v_m1e - v_m1)
+v_m2i:
+        .org $0205
+v_m2:     lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
+        sta $69
+        lda #$40                ; the BAM to disk at CLOSE, not at each track change: $EFF1 skips it with bit 6
+        sta $02f9               ; set, as in the DOS's scratch and validate (the M-E's end, $C194, zeroes it)
+        lda $022c               ; SA 1's channel
+        and #$0f
+        sta $82
+        lda #1
+        sta $83
+        jmp v_wg2
+v_m2e:
+        .org v_m2i + (v_m2e - v_m2)
+v_m3i:
+        .org $0208
+; v_m3: v_sto's: v_wfix, then the DOS's error again as it left it ($0205: the error, BCD; its track, sector)
+v_m3:     jsr v_wfix
+        ldx $0206
+        stx $80
+        ldx $0207
+        stx $81
+        ldx #$61                  ; as if SA 1's byte had met it: $E645 frees the file's channel (no entry,
+        stx $84                   ; no BAM: the ROM's SAVE's "*" file), CLOSE 1 then finds nothing
+        lda $0205
+        jmp $e645
+v_m3e:
+        .org v_m3i + (v_m3e - v_m3)
+.assert v_m1e <= $0229 && v_m2e <= $0229 && v_m3e <= $0229, error, "sv: an M-E past the command buffer's 41 bytes"
+svxend:
+SVXN    = svxend - svxsrc
+SVX     = rend                 ; right after the resident part (hookins copies it after that part's pages)
+v_x     = SVX - svxsrc         ; an image's address in the PRG plus v_x: where it is stored
+.assert SVX + SVXN <= UT1, error, "sv: SVX into UT1"

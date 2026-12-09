@@ -2610,7 +2610,7 @@ class Hook(unittest.TestCase):
             for a in os.environ["HOOK_TRACE"].split(";"):
                 dev, _, a = a.rpartition(":")
                 v._cmd("device %s:" % (dev or "c"))
-                v._cmd("trace exec %s" % a)
+                v._cmd("trace %s" % a[1:] if a.startswith("@") else "trace exec %s" % a)   # "@store 0500 06ff"
             v._cmd("device c:")
             v._cmd("x")
             cmd0 = v._cmd
