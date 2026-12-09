@@ -19,6 +19,9 @@
         stx kj + 2
         jsr kc
 .endmacro
+.ifndef v_SK
+v_SK    = 6                     ; Writer B's skew: the next block this many sectors on
+.endif
 svsrc:
         .org UT1
 svo:    ldy #15                 ; no wildcard (the DOS's to refuse)
@@ -77,33 +80,18 @@ sg3:    lda #0
         pla
         lsr
         bcs svp                 ; a file of the caller's holds it: the ROM's SAVE
-        lda #0                  ; the writer to $0300: M-W in pieces of 32
-        sta v_wo
-v_su1:    ldx #v_smw - svst
-        jsr kss
-        lda v_wo
-        jsr kout
-        lda #3
-        jsr kout
-        lda #v_WN
-        sec
-        sbc v_wo
-        cmp #33
-        bcc v_su2
-        lda #32
-v_su2:    sta v_wc
-        jsr kout
-        ldy v_wo
-v_su3:    lda v_wimg,y
-        jsr kout
-        iny
-        dec v_wc
-        bne v_su3
-        sty v_wo
-        jsr kul
-        lda v_wo
-        cmp #v_WN
-        bne v_su1
+        lda #<v_wimg            ; the writer: M-W to $0300, then its job to $0146
+        sta v_us
+        lda #>v_wimg
+        sta v_us+1
+        lda #0
+        ldx #3
+        ldy #v_WN
+        jsr v_up
+        lda #$46
+        ldx #1
+        ldy #v_SN
+        jsr v_up
         lda #<v_wcl
         jsr v_kme                 ; M-E v_wcl: buffer 0 the writer's before the OPEN can take it
         lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
@@ -240,6 +228,46 @@ v_se4:    lda v_er,y
         lda #<v_wfix
         jsr v_kme
         jmp v_sd5
+; v_up: M-W Y bytes from v_us on (moved on) to the drive's X:A, 32 at a time
+v_up:     sta v_ud
+        stx v_dh
+        sty v_wl
+v_u1:     ldx #v_smw - svst
+        jsr kss
+        lda v_ud
+        jsr kout
+        lda v_dh
+        jsr kout
+        lda v_wl
+        cmp #33
+        bcc v_u2
+        lda #32
+v_u2:     sta v_wc
+        jsr kout
+        ldy #0
+v_u3:     lda $ffff,y
+v_us      = v_u3 + 1
+        jsr kout
+        iny
+        cpy v_wc
+        bne v_u3
+        jsr kul
+        tya
+        clc
+        adc v_us
+        sta v_us
+        bcc v_u4
+        inc v_us+1
+v_u4:     tya
+        clc
+        adc v_ud
+        sta v_ud
+        lda v_wl
+        sec
+        sbc v_wc
+        sta v_wl
+        bne v_u1
+        rts
 ; v_kme: M-E $03xx (A the low byte)
 v_kme:    pha
         ldx #v_sme - svst
@@ -314,11 +342,54 @@ v_sy3:    sta $dd00
 ; The writer (drive 8, $0300; fast2-save-plan.md, "Writer A")
 v_wimg:
         .org $0300
-v_wcl:    lda $024f               ; buffer 0 ours (this code): neither the OPEN nor the second write buffer lands here
+v_jmp:    jmp v_job               ; job 0's execute ($E0) entry: the buffer's first byte
+; v_blk: the block change ($D1A3's) with our skew and our write: the next block from the BAM, its link,
+; the full buffer written by job 0, the channel moved on. The write is waited for, then the DOS's own
+; buffer toggle ($CF1E), as $D1A3: CLOSE of an empty last buffer needs the previous one.
+; A DOS error (72 from $F11E, a job's after its retries) leaves through $E645.
+v_blk:    jsr $df93
+        pha
+        clc
+        adc #3
+        sta v_wb
+        jsr $d1d3
+        jsr $f11e               ; $80/$81: the next block at our skew ($69, v_wgo's), used in the BAM
+        lda #0
+        jsr $d4c8
+        lda $80
+        jsr $cff1
+        lda $81
+        jsr $cff1
+        pla
+        asl
+        tax
+        lda $06,x               ; this block's track and sector to job 0's header
+        sta $06
+        lda $07,x
+        sta $07
+        lda #$e0
+        sta $024d
+        ldx #0
+        jsr $d506               ; X kept
+        jsr $d599               ; waited, the DOS's retries, its error
+        ldx $82                 ; the file's block count, as $D0C7's (CLOSE's directory entry, its empty-file test)
+        inc $b5,x
+        bne v_b1
+        inc $bb,x
+v_b1:
+        jsr $cf1e               ; the DOS's double buffer: CLOSE goes back to this one if the next stays empty
+        jsr $d6d0               ; the channel at the next block
+        lda #2
+        jmp $d4c8
+v_wcl:    lda $69                 ; the DOS's interleave, for v_wfix
+        sta v_wil
+        lda $024f               ; buffer 0 ours (this code): neither the OPEN nor the second write buffer lands here
         ora #1
         sta $024f
         rts
-v_wgo:    lda $022c               ; SA 1's channel
+v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
+        sta $69
+        lda $022c               ; SA 1's channel
         and #$0f
         sta $82
         lda #1
@@ -353,10 +424,12 @@ v_w3:     jsr v_wrx
         lda $99,x
         bne v_wnx
         cli
-        jsr $d1a3               ; the DOS's block change ($D19D's): next block allocated, this one written
+        jsr v_blk
         jmp v_wnx
 v_wat:
-v_wfix:   lda #0                  ; the bus let go, buffer 0 back
+v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11E left ours)
+        sta $69
+        lda #0                  ; the bus let go, buffer 0 back
         sta $1800
         lda $024f
         and #$fe
@@ -390,15 +463,79 @@ v_wr2:    lda $1800
         bne v_wr1
         lda v_wv
         rts
+v_wend:
+v_WN      = v_wend - $0300
+        .org v_wimg + v_WN
+.assert v_WN < 256, error, "sv: the writer past buffer 0"
+; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow ($01BB): free in the stock,
+; the 1541-II and the JiffyDOS drive ROMs (no reference to $0146-$01BA in any of them).
+v_simg:
+        .org $0146
+; v_job: job 0's execute ($E0) code. The job loop has the head on $06's track; write the data buffer
+; (v_wb's page) to $07's sector with no verify pass: the checksum, the DOS's GCR ($F78F), its header
+; search ($F510), then the gap, sync and 325 bytes as the format has them (the loop's shape after
+; WarpSpeed's, owner's grant 2026-12-09). Status 1, or 8 (26) on a protected disk; $F510's own 20 when no header.
+v_job:    lda v_wb
+        sta $31
+        jsr $f5e9               ; the data checksum
+        sta $3a
+        lda $1c00
+        and #$10
+        bne v_j1
+        lda #$08
+        jmp $f969
+v_j1:     jsr $f78f               ; the buffer to GCR (69 bytes at $01BB, the rest in place)
+        jsr $f510               ; the header of $06/$07
+        ldx #9                  ; the header gap
+v_j2:     bvc v_j2
+        clv
+        dex
+        bne v_j2
+        lda #$ff
+        sta $1c03
+        lda $1c0c
+        and #$1f
+        ora #$c0
+        sta $1c0c               ; write
+        lda #$ff
+        ldx #5                  ; the sync
+        sta $1c01
+        clv
+v_j3:     bvc v_j3
+        clv
+        dex
+        bne v_j3
+        ldy #$bb
+v_j4:     lda $0100,y
+v_j5:     bvc v_j5
+        clv
+        sta $1c01
+        iny
+        bne v_j4
+v_j6:     lda ($30),y
+v_j7:     bvc v_j7
+        clv
+        sta $1c01
+        iny
+        bne v_j6
+v_j8:     bvc v_j8
+        lda $1c0c
+        ora #$e0
+        sta $1c0c               ; read
+        sty $1c03               ; Y 0: port A in
+        lda #1
+        jmp $f969
+v_wil:    .byte 10
+v_wb:     .byte 0                 ; the data buffer's page (v_job's)
 v_wn:     .byte 0
 v_wv:     .byte 0
 v_wer:    .byte 0                 ; v_sto's M-W: the error (BCD), track, sector
 v_wtk:    .byte 0
 v_wsc:    .byte 0
-v_wend:
-v_WN      = v_wend - v_wcl
-        .org v_wimg + v_WN
-.assert v_WN <= 256, error, "sv: the writer past buffer 0"
+v_send:
+v_SN      = v_send - $0146
+        .org v_simg + v_SN
+.assert v_send <= $01bb, error, "sv: the job past the GCR overflow"
 
 ; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
 kss:    txa
@@ -469,7 +606,9 @@ rml:    .byte 0                 ; the length (the gate's)
 rmh:    .byte 0
 v_sb:     .byte 0                 ; $DD00's bank bits and TXD
 v_sv:     .byte 0
-v_wo:     .byte 0
+v_ud:     .byte 0
+v_dh:     .byte 0
+v_wl:     .byte 0
 v_wc:     .byte 0
 v_t0:     .byte 0
 v_t1:     .byte 0
