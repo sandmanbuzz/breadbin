@@ -204,5 +204,23 @@ Choices for the encode, from these numbers:
 Checked (tip fc72f85, the same test): 205 drive cycles of plain delay after every fourth received byte
 (a stand-in for `$F6D0`'s group) made write plus receive 15 ms longer (55.3 to 70.3 ms, median of 400
 blocks). The receive is paced by the drive's own per-byte loop, not by the C64, so an encode inside it
-is not free. The receive's own cost (about 180 cycles a byte: the ready and busy stores, the ATN test,
-`v_k`, the running XOR, `($99,X)`'s pointer, the call) is the next lever, ahead of where the encode runs.
+is not free. (Corrected below: the C64 was the pacer then; the drive's ready was always there when polled,
+with too little slack per byte to absorb a lump of 205 cycles.)
+
+Which end paces the receive (tip 5b1fe4d, `HOOK_TRACE` on the C64's `v_sby`): 164 C64 cycles a byte at the
+median, 182 on average (the raster guard's waits), and the drive's ready was always there when the C64
+polled for it (entry to ready seen: 46 cycles, p10 = p90). So the C64's own path paced it: the prep, the
+running XOR, the call and the guard.
+
+The leaner C64 send (tip 98ae55a): the XOR of the count and the bytes is taken in the drive's block change
+(after the count, before the drive's ready for the first byte; about 2.5 ms against its 3.4), the byte loop
+runs inside `v_sby` (`v_s1` sends A alone through the same code), the guard is `(line + 1 - YSCROLL) & 6`
+by one ADC, the start a self-modified LDA: about 118 cycles a byte when nothing waits. Measured (`HookSaveBig`,
+same traces): 149 cycles a byte at the median, 168 on average, the receive 46.6 to 43.3 ms. The drive now
+paces it: from its last read to its next ready it spends about 60 cycles (the busy store, `v_k`, `v_ck`,
+`($99,X)` and its pointer, `v_wn`, the call), and the C64 then needs about 25 more to see the ready and
+start. DTB PAL (VICE, stock ROMs, each with its verify): skew 8 861 B/s, 9 1,322 (961 before), 10 1,873,
+11 1,873 (1,889 before, within DTB's spread). Skew 11 is bound by the rotation (the header wait grew by the
+3 ms saved); skew 10's allocation has a 9-sector gap at each wrap (`$F11E`'s one fewer), which the block
+still misses now and then. Next: the drive's per-byte path (the receive inline, a `(zp),Y` store, the XOR in
+zero page), then the encode.
