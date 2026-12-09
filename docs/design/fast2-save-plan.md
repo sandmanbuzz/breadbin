@@ -77,3 +77,8 @@ first (handback), and the writer lives in the DOS's free buffers (`$0300`, plus 
 block is no longer needed: CLOSE reads it again), leaves the channel tables, `$0400` and `$0700` to the DOS
 except through the DOS's own rules, and the DOS's CLOSE finishes the entry and the BAM. A trap: reading
 the error channel and closing SA 15 closes every file (the driver's error-channel read did).
+
+The JiffyDOS 1541-II drive ROM (`BREADBIN_CI_JIFFY`, same test) holds the same layout: the same channel, the
+same buffers and `bufuse`, the same first block (T21 S5), the entry at `$0562`; it differs at `$02A3`
+(`$61`, stock `$83`) and in the stack. Its allocation (interleave, `dos_next` dec 0) differs only from the
+second block on, so a writer that asks the DOS for each next block needs no ROM-specific rule.
