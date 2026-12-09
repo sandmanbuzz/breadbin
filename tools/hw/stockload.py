@@ -60,8 +60,9 @@ for n in range(1, times + 1):
         print(f"load {n}: HUNG after {time.time() - t0:.0f}s; screen tail {sc[-3:]}", flush=True)
         continue
     got = u.readmem(addr, len(body))
-    bad = [i for i in range(len(body)) if got[i] != body[i]]
-    print(f"load {n}: {'IDENTICAL' if not bad else f'{len(bad)} bytes differ, first at +{bad[0]}'}",
+    # $A000-$BFFF reads back as BASIC ROM, not the RAM under it: not checked
+    bad = [i for i in range(len(body)) if got[i] != body[i] and not 0xa000 <= addr + i < 0xc000]
+    print(f"load {n}: {'IDENTICAL (outside $A000-$BFFF)' if not bad and addr + len(body) > 0xa000 else 'IDENTICAL' if not bad else f'{len(bad)} bytes differ, first at +{bad[0]}'}",
           flush=True)
     ok += not bad
     if bad:
