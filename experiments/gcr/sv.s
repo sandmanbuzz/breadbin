@@ -35,7 +35,8 @@ v_sp    = $020b                 ; v_wat: SP in v_wgo
 v_RT    = 4                     ; a block's tries
 .endif
 .ifndef v_SK
-v_SK    = 6                     ; Writer B's skew: the next block this many sectors on
+v_SK    = 12                    ; the next block this many sectors on ($F11E: one fewer past the wrap). DTB PAL
+                                ; (VICE): 11 1,729 B/s with 0.35 ms of header wait, 12 1,653 B/s, 10 and below miss a turn
 .endif
 ; Our zero page: the caller's $02 and $FB-$FE are set aside with the rest (hm9) and put back on every way out
 sv_e0   = $02                   ; rderr: the error's two digits
