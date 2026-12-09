@@ -638,7 +638,7 @@ v_blk:    jsr $df93
         sty $34
         jsr $f6d0
         sty $50                 ; Y $C0: the GCR done (v_pre's test; a failed job decodes it back, $F969)
-        lda v_wb                ; G64 (b255 at $FB, the checksum: x at $FC with the link, 0, 0) into $FB-$FF
+        lda v_wb                ; G64 (b255 at $FB, the checksum: x at $FC with the link, 0, 0) into $FB-$FF (v_g64)
         sta $31
         ldy #$fb
         sty $34
@@ -648,8 +648,8 @@ v_blk:    jsr $df93
         lda ($30),y
         eor $80
         eor $81
-        sta $3a
-        jsr $f7d9
+        sta $53
+        jsr v_g64
         pla
         asl
         tax
@@ -950,6 +950,12 @@ v_j8:     bvc v_j8
         sta $1c0c               ; read
         sty $1c03               ; Y 0: port A in
         rts
+; v_g64: the checksum's group (b255 in $52, the checksum in $53, 0, 0) by $F6D0, as the stock ROM's $F7D9 tail
+; (JiffyDOS's 1541-II ROM has other code there; $F6D0 and $F78F are the same entries in both)
+v_g64:    lda #0
+        sta $54
+        sta $55
+        jmp $f6d0
 v_send:
 v_SN      = v_send - $0146
         .org v_simg + v_SN

@@ -266,3 +266,11 @@ each with its save and load verify: skew 7 1,690 B/s, 8 2,391, 9 2,161, 10 2,025
 and 10). Skew 8 now fits the wrap's 7-sector gap; skew 7 misses. The default skew should move to 8 (one
 sector of margin is then gone: check on hardware and NTSC before it does). Next levers: the 2-byte window,
 the first sector after a track change, the full skew at the wrap, the upload.
+
+JiffyDOS drive ROM (tip 833f419 failed there): the checksum group went through `$F7D9`, a point inside the stock
+ROM's `$F78F`; the JiffyDOS 1541-II ROM has other code at that address, so the first block got a bad checksum
+(DTB's LOAD: 23 on 17/0). `$F6D0` and `$F78F` are the same entries in both ROMs (both call them from the same
+places). `v_g64` (9 bytes, the stack page's last free ones, `$01B1-$01B9`) does `$F7D9`'s tail itself. DTB PAL
+(VICE, each verified): JiffyDOS ROMs skew 8 2,512 B/s, 10 2,111; stock ROMs skew 8 2,391; NTSC stock skew 8 2,391,
+9 2,182, 10 2,025. Not yet working with the JiffyDOS ROMs before and after this change: the hook's second fast
+SAVE in a session (`HookSave.test_fast` falls back to the ROM on its 2-byte file).
