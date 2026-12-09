@@ -6,12 +6,14 @@
 # example = ["--names", "v_WN v_SN v_wrx", "--prg", ".dtb/hook.prg"]
 #
 # [returns]
-# keys = ["labels", "missing", "prg", "size"]
+# keys = ["labels", "missing", "prg", "size", "span"]
 # doc = "labels maps each asked name to its hex value; names not found go in missing; prg is the path written (or empty); size the PRG's bytes"
 #
 # [params]
 # names = { type = "str", default = "v_WN v_SN", help = "Space-separated label names (exact)" }
 # prg = { type = "str", default = "", help = "Write the hook PRG here (dtbhw.hook_prg's build)" }
+# span = { type = "str", default = "", help = "lo-hi (hex): bytes per label with --prefix in that range, to the next one (largest first)" }
+# prefix = { type = "str", default = "v_", help = "Label prefix for --span" }
 #
 # [provenance]
 # created = "2026-12-09"
@@ -30,6 +32,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--names", default="v_WN v_SN")
     ap.add_argument("--prg", default="")
+    ap.add_argument("--span", default="")
+    ap.add_argument("--prefix", default="v_")
     a = ap.parse_args()
     sys.path[:0] = [os.path.join(ROOT, p) for p in ("tools/hw", "experiments/gcr", "tools")]
     try:
@@ -44,6 +48,11 @@ def main():
     want = a.names.split()
     out = {"labels": {n: "$%04X" % lb[n] for n in want if n in lb}, "missing": [n for n in want if n not in lb],
            "prg": "", "size": len(r["prg"])}
+    if a.span:
+        lo, hi = (int(x, 16) for x in a.span.split("-"))
+        pts = sorted((v, n) for n, v in lb.items() if n.startswith(a.prefix) and lo <= v < hi)
+        sz = [(pts[i + 1][0] if i + 1 < len(pts) else hi) - v for i, (v, n) in enumerate(pts)]
+        out["span"] = {n: s for (v, n), s in sorted(zip(pts, sz), key=lambda t: -t[1]) if s}
     if a.prg:
         with open(a.prg, "wb") as f:
             f.write(r["prg"])
