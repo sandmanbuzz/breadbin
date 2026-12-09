@@ -3271,14 +3271,16 @@ class HookSaveFull(HookSave):
             print("hooksave full (%s): %s, %.1f s, timeouts %d" % ("ROM" if stock else "fast", got, time.time() - t,
                   0 if stock else self.peek(v, L["v_nto"])[0]), file=sys.stderr)
             bu = self.dmem(v, 0x024f)
+            ich = self.dmem(v, 0x00ad)          # the DOS's internal read channel's buffer
             v._cmd("detach 8")
             time.sleep(1)
         finally:
             v.close()
         with open(r["img"], "rb") as f:
             lst = self.listing(f.read())
-        print("hooksave full (%s): bufuse $%02x, %s" % ("ROM" if stock else "fast", bu, lst), file=sys.stderr)
-        return got, bu, lst
+        print("hooksave full (%s): bufuse $%02x, internal channel $%02x, %s" % ("ROM" if stock else "fast", bu, ich, lst),
+              file=sys.stderr)
+        return got, (bu, ich), lst
 
     def test_full(self):
         rom = self.one(True)
@@ -3290,8 +3292,15 @@ class HookSaveFull(HookSave):
         self.assertEqual(fast[0][2], 0x83, "ST $83")
         self.assertEqual(rom[0][2] & 0x7f, 3, "the ROM's SAVE: both timeouts")
         self.assertEqual(fast[0][0], rom[0][0], "C as the ROM's SAVE")
-        self.assertEqual(fast[1] & 1, 0, "buffer 0 given back")
-        self.assertEqual(fast[1], rom[1], "the drive's buffers as after the ROM's SAVE")
+        # The buffers as after the ROM's SAVE, but for one: with the writer in buffers 0 and 1, the DOS's double
+        # buffer takes the internal read channel's idle buffer ($AD, bit 7: inactive: the DOS takes one from another channel when none is free), so
+        # that channel ends with none ($FF) and its buffer free; the DOS allocates it again when it needs one.
+        (fb, fi), (rb, ri) = fast[1], rom[1]
+        self.assertEqual(fb & 3, 0, "buffers 0 and 1 given back")
+        if fb != rb:
+            self.assertTrue(ri & 0x80 and fi == 0xff and rb == fb | 1 << (ri & 0x0f),
+                            "the drive's buffers as after the ROM's SAVE but the internal channel's idle one: "
+                            "fast $%02x/$%02x, ROM $%02x/$%02x" % (fb, fi, rb, ri))
         self.assertEqual(fast[2], rom[2], "the directory, the blocks free and V as after the ROM's SAVE")
 
 

@@ -1,17 +1,19 @@
-; sv.s: the SAVE (fast2-save-plan.md, "Writer A"). Stored under I/O at SVB (hookins.s), copied onto UT1.. by hsv
+; sv.s: the SAVE (fast2-save-plan.md, "Writer B"). Stored under I/O at SVB (hookins.s), copied onto UT1.. by hsv
 ; and run there, the KERNAL out, IRQs off, the caller's zero page and $FFFA-$FFFF set aside (hm9). The DOS keeps
 ; the file: OPEN 1 (the ROM SAVE's own: the DOS makes the entry, checks the name, write protect, room), the load
-; address by the DOS's own path, then our writer (v_wgo, below) into drive buffer 0 ($0300) by M-W and M-E. It
-; takes the body over CLK and DATA (v_wrx: CLK the strobe, one bit an edge, no timing on the C64: badlines and
-; sprites only slow it) straight into the channel's buffer, and each full block goes through the DOS's own block
-; change ($D1A3: the next block allocated in the BAM, this one linked, written and verified), so the result is
-; the stock SAVE's, block for block. CLOSE 1 (the DOS's) writes the last block, the entry and the BAM. Job 0
-; stays idle: before the OPEN, M-R finds buffer 0 free (bufuse $024F bit 0), the writer goes in and v_wcl marks
-; it used, so neither the OPEN (it takes buffer 0 when it must start a directory block) nor the second write
-; buffer lands on it; v_wfix gives it back on every way out (a DOS error inside the block change never returns:
-; the C64 times out and runs v_wfix by M-E). Not for us (V, the original ISAVE, as if we had not been there): a
-; wildcard in the name, an empty or backward range, one past $CFFF, one the caller's BASIC ROM hides, a drive
-; that does not answer, buffer 0 held by a file of the caller's, a DOS error on OPEN.
+; address by the DOS's own path, then our writer (v_wgo, below) into drive buffers 0 and 1 ($0300-$04FF) and its
+; write job into the stack page ($0146) by M-W, started by M-E. The body comes in blocks (v_sd0..: a count, the
+; bytes, their XOR): the drive's ready (CLK low), the C64's answer, then per byte four bit pairs on CLK and DATA
+; 12 C64 cycles apart from a start edge (v_sby, v_rx), under a raster guard with sprites off. A bad XOR: both
+; lines let go, and the block again (v_RT tries, then 25). Each full buffer goes through the DOS's own block
+; change at our skew (v_blk: the next block allocated in the BAM, this one linked and written by job 0 with no
+; verify revolution, the DOS's double buffer kept), so the result is the stock SAVE's chain and bytes. CLOSE 1
+; (the DOS's) writes the last block, the entry and the BAM. Before the OPEN, M-R finds buffers 0 and 1 free
+; (bufuse $024F bits 0, 1), and v_wcl marks them used, so neither the OPEN nor the second write buffer lands on
+; the writer; v_wfix gives them back on every way out (a DOS error inside the block change never returns: the C64
+; times out and runs v_wfe by M-E, which raises the same error again). Not for us (V, the original ISAVE, as if
+; we had not been there): a wildcard in the name, an empty or backward range, one past $CFFF, one the caller's
+; BASIC ROM hides, a drive that does not answer, buffer 0 or 1 held by a file of the caller's, a DOS error on OPEN.
 .macro kcl t                    ; kcall (hookres.s), defined here first: X lost
         ldx #<t
         stx kj + 1
