@@ -3,7 +3,8 @@ a plain reset does not apply it) load the boot program from device 8 five times 
 LOAD"*",8,1 (standard protocol, ROM receive code) and compare every byte with the file.
 
     BREADBIN_ULTIMATE=host python3 stockload.py build/breadbin.prg [TIMES]
-    BREADBIN_ULTIMATE=host python3 stockload.py build/loadkit/kit.d64:h [TIMES]   (a file in an image)
+    BREADBIN_ULTIMATE=host python3 stockload.py build/loadkit/kit.d64:h [TIMES [WAIT]]   (a file in an image; WAIT: seconds
+    before the first screen read, which halts the CPU: give a stock-speed LOAD of a big file its time)
 
 On a bad load it also reads the drive's error channel with the JiffyDOS wedge "@".
 2026-10-31, physical 1541 (JiffyDOS 5.0 drive ROM), screen on: 5 of 5 identical (14,362 bytes each).
@@ -37,6 +38,7 @@ def from_d64(path, name):
 arg, _, name = sys.argv[1].partition(":")
 prg = from_d64(arg, name) if name else open(arg, "rb").read()
 times = int(sys.argv[2]) if len(sys.argv) > 2 else 5
+wait = int(sys.argv[3]) if len(sys.argv) > 3 else 40
 addr, body = prg[0] | prg[1] << 8, prg[2:]
 print(f"file: load addr ${addr:04x}, {len(body)} bytes", flush=True)
 ok = 0
@@ -46,9 +48,9 @@ for n in range(1, times + 1):
     time.sleep(6)
     t0 = time.time()
     feed('load"%s",8,1\n' % (name or "*"))
-    time.sleep(40)
+    time.sleep(wait)
     done = False
-    while time.time() - t0 < 200:
+    while time.time() - t0 < wait + 160:
         sc = [l for l in screen().split("\n") if l.strip()]
         if sc[-1].strip() == "ready." and any(l.startswith("load") for l in sc):
             done = True
