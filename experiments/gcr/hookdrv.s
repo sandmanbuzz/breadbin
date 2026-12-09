@@ -98,7 +98,10 @@ dsvx:    lda dnl                 ; SAVE dnm from dxy to dsnd (SETLFS 1, ddev, ds
         sta zp
         lda dxy + 1
         sta zp + 1
-        lda #zp
+        lda dsp01                 ; dsp01: $01 for the SAVE (0 as RUN left it, $37)
+        beq dsv3
+        sta $01
+dsv3:   lda #zp
         ldx dsnd
         ldy dsnd + 1
         jsr $ffd8
@@ -108,6 +111,8 @@ dsvx:    lda dnl                 ; SAVE dnm from dxy to dsnd (SETLFS 1, ddev, ds
         sta dsp                 ; the SAVE's P
         and #$fe                ; dd5 reads the error channel when C is clear in dp
         sta dp
+        lda #$37
+        sta $01
         lda $90
         sta dst
         jmp dd5
@@ -272,6 +277,7 @@ dtod:   .byte 0, 0, 0           ; TOD after the LOAD: minutes, seconds, tenths (
 dscr:   .byte $1b               ; $d011 for the LOAD
 dspr:   .byte 0                 ; $d015 for the LOAD
 dvic:   .byte 0, 0              ; $d011, $d015 after it
+dsp01:  .byte 0
 dmode:  .byte 0                 ; RES lab (above)
 drel:   .byte 0                 ; RES lab: mode 6 releases ATN when not 0
 dhc:   .word 0                 ; RES lab: mode 6's count (above)

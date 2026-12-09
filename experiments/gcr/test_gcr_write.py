@@ -3337,7 +3337,54 @@ class HookSaveCycle(HookSave):
     def test_cycle(self):
         fast = self.run_seq(False)
         rom = self.run_seq(True)
-        self.assertEqual(fast, rom, "the directory, the blocks free and V as after the ROM's SAVEs")
+        # Writer B's skew (6, the DOS's 10) puts blocks elsewhere: what V finds is compared by kind and count
+        strip = lambda l: (l[0], l[1], [x.split(": ")[0] + x[x.index(" used"):] for x in l[2]])
+        self.assertEqual(strip(fast), strip(rom), "the directory, the blocks free and V as after the ROM's SAVEs")
+
+
+class HookSaveBig(HookSave):
+    """A DTB-sized file (177 blocks, $1000-$BF9E, BASIC banked out) by the fast path on a blank disk (tracks 17
+    down: 21 sectors), the same range by the ROM's SAVE, then 80 blocks more by the fast path: the same bytes by
+    their chains, and the disk as V finds it."""
+    test_pass = test_fast = None
+
+    def test_big(self):
+        v, r, prg = self.start("saveb")
+        L = r["labels"]
+        sys.path.insert(0, LAB)
+        import d64lay
+        blank = os.path.join(os.path.dirname(r["img"]), "blank.d64")
+        with open(blank, "wb") as f:
+            f.write(d64lay.Disk(b"BLANK", b"BL").img)
+        end = 0x1000 + 177 * 254 - 2
+        end2 = 0x1000 + 80 * 254 - 2
+        try:
+            self.poke(v, 0x1000, bytes(random.Random(5).getrandbits(8) for _ in range(0x8000)))
+            self.poke(v, 0x9000, bytes(random.Random(6).getrandbits(8) for _ in range(0x1000)))
+            self.poke(v, L["dsp01"], b"\x36")                  # BASIC out for the SAVEs: $A000-$BFFF the RAM's
+            v._cmd('attach "%s" 8' % blank)
+            v._cmd("x", wait=0.5)
+            t0 = time.time()
+            self.assertEqual(self.sv(v, L, b"BIG", start=0x1000, end=end, secs=400)[::2], (0, 0), "the fast SAVE")
+            print("hooksave big: fast %.0f s" % (time.time() - t0), file=sys.stderr)
+            self.assertEqual(self.sv(v, L, b"REF", start=0x1000, end=end, stock=True, secs=600)[::2], (0, 0),
+                             "the ROM's SAVE")
+            self.assertEqual(self.sv(v, L, b"LOW", start=0x1000, end=end2, secs=400)[::2], (0, 0), "80 blocks more")
+            v._cmd("detach 8")
+            time.sleep(1)
+        finally:
+            v.close()
+        with open(blank, "rb") as f:
+            img = f.read()
+        ref = d64lay.chain_of(img, b"REF")[1]
+        for nm, n in ((b"BIG", 177), (b"LOW", 80)):
+            ch, got = d64lay.chain_of(img, nm)
+            print("hooksave big: %s %d blocks, %s" % (nm.decode(), len(ch), " ".join("%d/%d" % x for x in ch)),
+                  file=sys.stderr)
+            self.assertEqual((len(ch), got), (n, ref[:n * 254]), "%r as REF" % nm)
+        bad = d64lay.validate(img)
+        print("hooksave big: V %s" % bad, file=sys.stderr)
+        self.assertTrue(len(bad) <= 3 and all(b.endswith("used but free") for b in bad), "V: %s" % bad)
 
 
 class HookSaveWP(HookSave):

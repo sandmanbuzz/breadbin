@@ -467,8 +467,10 @@ v_wend:
 v_WN      = v_wend - $0300
         .org v_wimg + v_WN
 .assert v_WN < 256, error, "sv: the writer past buffer 0"
-; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow ($01BB): free in the stock,
-; the 1541-II and the JiffyDOS drive ROMs (no reference to $0146-$01BA in any of them).
+; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow, but for one byte:
+; an OPEN for write sets the pointer of the channel's second buffer, none yet ($FF), by STA $0099,Y with Y
+; $FE ($DCCB in the stock ROM, $DCCF in the 1541-II's), so $0197 becomes $02. v_wb sits there: v_blk writes
+; it before every job. A read's GCR overflow starts at $01BA (a write's at $01BB), so the image ends at $01B9.
 v_simg:
         .org $0146
 ; v_job: job 0's execute ($E0) code. The job loop has the head on $06's track; write the data buffer
@@ -481,10 +483,8 @@ v_job:    lda v_wb
         sta $3a
         lda $1c00
         and #$10
-        bne v_j1
-        lda #$08
-        jmp $f969
-v_j1:     jsr $f78f               ; the buffer to GCR (69 bytes at $01BB, the rest in place)
+        beq v_wp
+        jsr $f78f               ; the buffer to GCR (69 bytes at $01BB, the rest in place)
         jsr $f510               ; the header of $06/$07
         ldx #9                  ; the header gap
 v_j2:     bvc v_j2
@@ -512,6 +512,14 @@ v_j5:     bvc v_j5
         sta $1c01
         iny
         bne v_j4
+        jmp v_j6                ; over v_wb
+v_wil:    .byte 10
+v_wer:    .byte 0                 ; v_sto's M-W: the error (BCD), track, sector
+v_wtk:    .byte 0
+v_wsc:    .byte 0
+.assert * <= $0197, error, "sv: the job's first part past $0197"
+        .res $0197 - *
+v_wb:     .byte 0                 ; the data buffer's page (v_job's); the OPEN's $02 lands here
 v_j6:     lda ($30),y
 v_j7:     bvc v_j7
         clv
@@ -524,18 +532,15 @@ v_j8:     bvc v_j8
         sta $1c0c               ; read
         sty $1c03               ; Y 0: port A in
         lda #1
+        .byte $2c               ; BIT abs: over the LDA #8
+v_wp:     lda #$08
         jmp $f969
-v_wil:    .byte 10
-v_wb:     .byte 0                 ; the data buffer's page (v_job's)
 v_wn:     .byte 0
 v_wv:     .byte 0
-v_wer:    .byte 0                 ; v_sto's M-W: the error (BCD), track, sector
-v_wtk:    .byte 0
-v_wsc:    .byte 0
 v_send:
 v_SN      = v_send - $0146
         .org v_simg + v_SN
-.assert v_send <= $01bb, error, "sv: the job past the GCR overflow"
+.assert v_send <= $01ba, error, "sv: the job into the GCR overflow (a read's starts at $01BA)"
 
 ; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
 kss:    txa

@@ -13,6 +13,7 @@ survived, that the bytes are right in memory after LOAD and on the disk after
 SAVE, and that the saved file is closed and allocated in the BAM. It prints one
 JSON line per video standard and exits non-zero if any run or check fails.
 """
+import time
 import argparse
 import hashlib
 import io
@@ -171,6 +172,9 @@ def peek_ram(v, start, end):
     return bytes(data)
 
 
+MONITOR_BEFORE_SAVE = []
+
+
 def benchmark(v, op, timeout):
     v.keybuf(bytes([KEY[op]]))
     res = []
@@ -184,7 +188,47 @@ def benchmark(v, op, timeout):
         if r:
             res.append(r)
         return bool(r)
-    v._wait(done, timeout, what=f"DTB {op} result")
+    try:
+        v._wait(done, timeout, what=f"DTB {op} result")
+    except TimeoutError as e:   # where the C64 and drive 8 stand, for a hang
+        v.sock.sendall(b"r\nbt\nm 0000 00ff\nm 0100 01ff\ndevice c:\n")   # a drive watchpoint leaves
+        time.sleep(2)                                    # the monitor on drive 8: what it stopped on
+        v.sock.settimeout(2)
+        first = b""
+        try:
+            while d := v.sock.recv(65536):
+                first += d
+        except OSError:
+            pass
+        v._running = False
+        dump = [first.decode(errors="replace"), v._cmd("r")] + [v._cmd(f"m 8:{a:04x} {a + 0xff:04x}") for a in (0, 0x100, 0x200, 0x300)]
+        dump += [v._cmd("m 8:1800 180f"), v._cmd("m 8:1c00 1c0f"), v._cmd("bank ram"), v._cmd("m fba0 fd3f"),
+                 v._cmd("bank cpu")]
+        v.sock.sendall(b"device 8:\n")                  # the drive's registers (its prompt is not _cmd's)
+        time.sleep(1)
+        v.sock.sendall(b"r\n")
+        time.sleep(1)
+        v.sock.sendall(b"device c:\n")
+        time.sleep(1)
+        v.sock.settimeout(3)
+        raw = b""
+        try:
+            while True:
+                d = v.sock.recv(65536)
+                if not d:
+                    break
+                raw += d
+        except OSError:
+            pass
+        dump.append(raw.decode(errors="replace"))
+        try:                                            # checkpoint hits the emulator logged (trace)
+            v.log.flush()
+            with open(v.log.name, errors="replace") as f:
+                hits = [l for l in f if "#" in l or "TRACE" in l.upper()]
+            dump.append("vice log:\n" + "".join(hits[-60:]))
+        except OSError:
+            pass
+        raise TimeoutError(f"{e}\n" + "\n".join(" ".join(d.split()) for d in dump)) from None
     return res[0]
 
 
@@ -262,6 +306,18 @@ def run_one(std, loader, install, timeout, allow_stock_load=False, allow_stock_s
             hz = clock_hz_bit(v)
             v._cmd(f'attach "{blank}" 8')
             v._cmd("x", wait=0.5)
+            if MONITOR_BEFORE_SAVE:         # what trace checkpoints print arrives inside later answers
+                cmd0 = v._cmd
+                def cmd_hits(c, *a, **k):
+                    out = cmd0(c, *a, **k)
+                    ls = out.splitlines()
+                    for i, l in enumerate(ls):
+                        if "(Trace" in l or "(Stop" in l:
+                            print("hit:", " | ".join(ls[i:i + 3]), file=sys.stderr)
+                    return out
+                v._cmd = cmd_hits
+            for c in MONITOR_BEFORE_SAVE:   # --monitor: e.g. a watchpoint for a hang (the dump shows where it stopped)
+                print(v._cmd(c).strip(), file=sys.stderr)
             out["save"] = benchmark(v, "save", timeout)
             check_clock(v, hz, "SAVE")
             after_save = vectors(v)
@@ -307,7 +363,10 @@ def main(argv=None):
     r.add_argument("--min-save-bps", type=int,
                    help="fail if measured SAVE throughput is below this floor")
     r.add_argument("--timeout", type=int, default=600, help="host seconds per step")
+    r.add_argument("--monitor", action="append", default=[],
+                   help="a VICE monitor command sent just before the SAVE (debugging; repeatable)")
     a = ap.parse_args(argv)
+    MONITOR_BEFORE_SAVE[:] = getattr(a, "monitor", [])
     for name in ("min_load_bps", "min_save_bps"):
         value = getattr(a, name, None)
         if value is not None and value <= 0:
