@@ -886,3 +886,13 @@ Same machine and drive as the entry above (JiffyDOS KERNAL and drive ROM, drive 
 | NTSC-50, no hook (JiffyDOS) | 11.9 s, 3,778 B/s, 9x | 48.5 s, 927 B/s |
 
 After each LOAD the bytes at `$2000-$9FFF` and `$C000-$CF9B` matched DTB's fill, which had been wiped first (`$A000-$BFFF` is not readable by DMA with BASIC in). The data file was laid out by the JiffyDOS drive's SAVE, so these are not yet comparable with a stock-ROM drive's score.
+
+### 2026-12-09, stock DOS ROM in the physical 1541 (stock and JiffyDOS C64 KERNAL)
+
+The drive's JiffyDOS DOS ROM was swapped back to the stock one (`73 cbm dos v2.6 1541`).
+
+- DTB 1.1, stock KERNAL and stock drive (`tools/hw/dtbhw.py --kernal stock`): hook LOAD 9.0 s, 4,995 B/s (12x), NTSC and PAL, bytes correct; no hook 112.5 s, 400 B/s (DTB's 1x, so the harness agrees with DTB); ROM SAVE about 371 B/s.
+- DTB 1.1, JiffyDOS KERNAL and stock drive, freshly formatted disk: hook LOAD 9.1 s, 4,940 B/s; SAVE 340 B/s.
+- Load kit, JiffyDOS KERNAL and stock drive (`loadkit.py run --soak 20`, 28 steps): PASS, 0 failed steps. Fast LOAD 8.2-8.8 s (5,100-5,450 B/s) cold, warm and after a ROM LOAD (113 s, 397 B/s); the missing-file step falls back cleanly (reason 6, error 62).
+- One unexplained hang: the first run of that kit on this drive hung on step 1 (cold hook LOAD never finished in 1,395 s), and a later attempt failed to install (the ROM's own LOAD of H gave file not found). The disk had been written with the Keymaster nibbler and track 19 repaired with `mcdup.sh`; it had not been read back with the ROM LOAD before the run. After rewriting the same image the same way and checking both files with `stockload.py` (H, and X which takes about 112 s), the short run (8 of 8) and the full run (28 of 28) passed. The emulator run of the same ROM mix passed throughout. Treat it as a bad copy until it repeats; if it does, the thing to learn is why the hook did not fall back.
+- `stockload.py` now takes a first-read wait (for stock-speed loads of big files) and no longer compares `$A000-$BFFF`, which reads back as ROM.
