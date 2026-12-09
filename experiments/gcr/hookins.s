@@ -50,7 +50,7 @@ ent:    sei
         sta zp
         lda #>SVB
         sta zp + 1
-        ldx #SVP
+        ldx #SVS
         jsr icp
         inc $01
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the

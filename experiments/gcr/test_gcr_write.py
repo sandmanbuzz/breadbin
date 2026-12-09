@@ -3008,7 +3008,9 @@ class HookRes(Hook):
                 self._brkn == int(os.environ.get("HOOK_BRKN", "0")):
             v._cmd("device 8:")                 # lab: stop the drive at an exec range ("lo hi") in the
             for r in os.environ["HOOK_DRVBRK"].split(";"):         # HOOK_BRKN'th run of HOOK_BRKMODE, then dump
-                v._cmd("break exec %s" % r)
+                b = re.search(r"BREAK: *(\d+)", v._cmd("break exec %s" % r))
+                if b and os.environ.get("HOOK_DRVIGN"):            # its first HOOK_DRVIGN hits passed over
+                    v._cmd("ignore %s %s" % (b.group(1), os.environ["HOOK_DRVIGN"]))
             v._cmd("device c:")
             v._cmd("x")                         # no peeks (they would resume it): the break holds the monitor
             time.sleep(secs)

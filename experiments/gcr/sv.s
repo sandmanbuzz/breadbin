@@ -101,17 +101,17 @@ sg3:    lda #0
         pla
         and #3
         bne svp                 ; a file of the caller's holds one: the ROM's SAVE
-        lda #<v_wimg            ; the writer: M-W to $0300, then its job to $0146
+        lda #<(v_wimg + v_io)   ; the writer: M-W to $0300, then its job to $0146
         sta v_us
-        lda #>v_wimg
+        lda #>(v_wimg + v_io)
         sta v_us+1
         lda #0
         ldx #3
         ldy #(v_WN + 31) / 32
         jsr v_up
-        lda #<v_simg            ; v_up left v_us at the writer's last whole piece, past its end
+        lda #<(v_simg + v_io)   ; v_up left v_us at the writer's last whole piece, past its end
         sta v_us
-        lda #>v_simg
+        lda #>(v_simg + v_io)
         sta v_us+1
         lda #$46
         ldx #1
@@ -301,8 +301,13 @@ v_u1:     ldx #v_smw - svst
         lda #32
         jsr kout
         ldy #0
-v_u3:     lda $ffff,y
-v_us      = v_u3 + 1
+v_u3:     lda hb35                ; the images under I/O: RAM there for the read (IRQs off)
+        and #$fe
+        sta $01
+v_u7:     lda $ffff,y
+v_us      = v_u7 + 1
+        ldx hb35
+        stx $01
         jsr kout
         iny
         cpy #32
@@ -445,6 +450,95 @@ v_tab:
 .repeat 16, n
         .byte (n & 8) << 1 | (n & 2) << 4
 .endrepeat
+
+
+; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
+kss:    txa
+        pha
+        jsr lsn
+        pla
+        tax
+kss2:   lda svst,x
+        pha
+        and #$7f
+        jsr kout
+        inx
+        pla
+        bpl kss2
+        rts
+knm:    ldy #0
+kn1:    kcl gnm
+        jsr kout
+        iny
+        cpy $b7
+        bne kn1
+        jmp unl
+svst:
+v_smw:    .byte "M-", 'W' | $80
+v_sme:    .byte "M-", 'E' | $80
+v_smr:    .byte "M-", 'R' | $80
+; rderr: the error channel; Z set: "00"
+rderr:  lda #0                  ; EOI from what came before
+        sta $90
+        jsr ktalk
+        jsr acp
+        sta sv_e0
+        jsr acp
+        ora sv_e0
+        eor #'0'
+        sta sv_e0
+sv_re1: bit $90
+        bvs sv_re2
+        jsr acp
+        cmp #13
+        bne sv_re1
+sv_re2: jsr unt
+        lda sv_e0
+        rts
+; lsn: LISTEN 8, SECOND 15; lsa: LISTEN 8, SECOND A; kout: CIOUT A (X, Y kept); kul: UNLSN
+lsn:    lda #$6f
+lsa:    pha
+        lda #8
+        kcl LISTEN
+        pla
+        kcl SECOND
+        rts
+kout:   stx sv_kx
+        sty sv_ky
+        jsr cio
+        ldx sv_kx
+        ldy sv_ky
+        rts
+kul     = unl
+v_nto:  .byte 0
+v_nch:  .byte 0
+v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wfe's order)
+v_n0:   .byte 0
+v_tm:   .byte 0
+v_st:   .byte 0                 ; ST at the end
+rml:    .byte 0                 ; the length (the gate's)
+rmh:    .byte 0
+v_sb:     .byte 0                 ; $DD00's bank bits and TXD (absolute: v_sby's timed ORAs)
+v_sx:     .byte 0                 ; v_sby: the start
+v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
+v_s1:     .byte 0                 ; v_sby: the symbols
+v_s2:     .byte 0
+v_s3:     .byte 0
+v_s4:     .byte 0
+v_rt:     .byte 0                 ; the block's tries left
+v_wv:     .byte 0                 ; v_wt: the value, the mask
+v_wm:     .byte 0
+v_ud:     .byte 0
+v_dh:     .byte 0
+v_wl:     .byte 0
+v_t0:     .byte 0
+v_t1:     .byte 0
+sv_kx:  .byte 0
+sv_ky:  .byte 0
+svend:                          ; the code hsv copies (SVP pages); the drive images stay under I/O (v_up reads them there)
+SVN     = svend - svo
+SVP     = (SVN + 255) / 256
+.assert UT1 + SVP * 256 <= $ff00, error, "sv: hsv's whole-page copy past $FEFF (BENCH's log at $FF00, the vectors at $FFFA; BUFP and REC idle in a SAVE)"
 
 ; The writer (drive 8, $0300; fast2-save-plan.md, "Writer A")
 v_wimg:
@@ -715,93 +809,8 @@ v_SN      = v_send - $0146
         .org v_simg + v_SN
 .assert $0146 + (v_SN + 31) & $1e0 <= $0200, error, "sv: v_up's last piece past the stack page"
 .assert v_send <= $01ba, error, "sv: the job into the GCR overflow (a read's starts at $01BA)"
-
-; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
-kss:    txa
-        pha
-        jsr lsn
-        pla
-        tax
-kss2:   lda svst,x
-        pha
-        and #$7f
-        jsr kout
-        inx
-        pla
-        bpl kss2
-        rts
-knm:    ldy #0
-kn1:    kcl gnm
-        jsr kout
-        iny
-        cpy $b7
-        bne kn1
-        jmp unl
-svst:
-v_smw:    .byte "M-", 'W' | $80
-v_sme:    .byte "M-", 'E' | $80
-v_smr:    .byte "M-", 'R' | $80
-; rderr: the error channel; Z set: "00"
-rderr:  lda #0                  ; EOI from what came before
-        sta $90
-        jsr ktalk
-        jsr acp
-        sta sv_e0
-        jsr acp
-        ora sv_e0
-        eor #'0'
-        sta sv_e0
-sv_re1: bit $90
-        bvs sv_re2
-        jsr acp
-        cmp #13
-        bne sv_re1
-sv_re2: jsr unt
-        lda sv_e0
-        rts
-; lsn: LISTEN 8, SECOND 15; lsa: LISTEN 8, SECOND A; kout: CIOUT A (X, Y kept); kul: UNLSN
-lsn:    lda #$6f
-lsa:    pha
-        lda #8
-        kcl LISTEN
-        pla
-        kcl SECOND
-        rts
-kout:   stx sv_kx
-        sty sv_ky
-        jsr cio
-        ldx sv_kx
-        ldy sv_ky
-        rts
-kul     = unl
-v_nto:  .byte 0
-v_nch:  .byte 0
-v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wfe's order)
-v_n0:   .byte 0
-v_tm:   .byte 0
-v_st:   .byte 0                 ; ST at the end
-rml:    .byte 0                 ; the length (the gate's)
-rmh:    .byte 0
-v_sb:     .byte 0                 ; $DD00's bank bits and TXD (absolute: v_sby's timed ORAs)
-v_sx:     .byte 0                 ; v_sby: the start
-v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
-v_s1:     .byte 0                 ; v_sby: the symbols
-v_s2:     .byte 0
-v_s3:     .byte 0
-v_s4:     .byte 0
-v_rt:     .byte 0                 ; the block's tries left
-v_wv:     .byte 0                 ; v_wt: the value, the mask
-v_wm:     .byte 0
-v_ud:     .byte 0
-v_dh:     .byte 0
-v_wl:     .byte 0
-v_t0:     .byte 0
-v_t1:     .byte 0
-sv_kx:  .byte 0
-sv_ky:  .byte 0
-svend:
-SVN     = svend - svo
-SVP     = (SVN + 255) / 256
-SVB     = $e000 - SVP * 256
-        .org svsrc + SVN
-.assert UT1 + SVP * 256 <= $ff00, error, "sv: hsv's whole-page copy past $FEFF (BENCH's log at $FF00, the vectors at $FFFA; BUFP and REC idle in a SAVE)"
+svall:
+SVS     = (svall - svo + 255) / 256 ; the pages stored under I/O (hookins), the images with the code
+SVB     = $e000 - SVS * 256
+v_io    = SVB - svo            ; a run address in the block plus v_io: where it is stored
+        .org svsrc + (svall - svo)
