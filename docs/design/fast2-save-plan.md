@@ -82,3 +82,14 @@ The JiffyDOS 1541-II drive ROM (`BREADBIN_CI_JIFFY`, same test) holds the same l
 same buffers and `bufuse`, the same first block (T21 S5), the entry at `$0562`; it differs at `$02A3`
 (`$61`, stock `$83`) and in the stack. Its allocation (interleave, `dos_next` dec 0) differs only from the
 second block on, so a writer that asks the DOS for each next block needs no ROM-specific rule.
+
+## Hardware: stage 2 on the physical 1541 (2026-12-09)
+
+`tools/hw/dtbhw.py` (tip ea76461), JiffyDOS KERNAL, stock 1541 drive ROM, device 8 alone, a freshly formatted
+disk, NTSC-50. DTB's F3 SAVE sets `$01=$36` (BASIC out) and saves `$2000-$CF9B`, so it takes the hook's stage 2
+(the DOS makes the entry and first block, sv.s writes the rest with U2): 167.5 s and 167.7 s (268 B/s, two
+sessions). The same session's no-hook run (the ROM's SAVE): 132.1 s (340 B/s). Each time the hook's LOAD then
+read the file back with the right bytes (`bad_bytes` 0). So on the real drive stage 2 is correct and 21%
+slower than the ROM: about one revolution more per block (35.6 s over 177 blocks). Stage 2 alone must not
+ship; the fast writer replaces the U2 loop. (A VICE check with BASIC in saw no difference, because there
+both runs fall back to the ROM.)
