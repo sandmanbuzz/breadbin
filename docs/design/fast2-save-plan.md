@@ -170,3 +170,33 @@ the bytes faster.
   ROM, NTSC-50, fresh disk): SAVE 98.7 s (455 B/s; the same session's earlier no-hook run gave the ROM 340
   B/s, so 1.34x), the hook's LOAD read it back right (`bad_bytes` 0, 4,940 B/s). Writer A is the compatible base; the target (2.8-3.0 kB/s, about 2.3 blocks a
   revolution) needs Writer B, which writes the sectors itself, a track at a time.
+
+## Writer B: where a block's time goes (2026-12-09)
+
+Measured on tip 301f552 (`HookSaveBig`, VICE, stock ROMs, skew 11, the drive's clock; `HOOK_TRACE` on the
+writer's entry points, a block from the middle of the file). A data block takes about 104 ms:
+
+| Phase | Time | What |
+| --- | --- | --- |
+| Receive | 47 ms | 254 bytes from the C64 (`v_rx`): about 183 us a byte, most of it the handshake |
+| Block change | 2.4 ms | `v_blk`: `$DF93`, the next block (`$F11E`), the link |
+| Before the encode | 2.6 ms | `v_dir`'s checks, `v_pre`'s checksum |
+| GCR encode | 22.4 ms | the ROM's `$F78F` (325 bytes, 69 of them at `$01BB`) |
+| Header wait | 19-22 ms | `v_dir` until the block's own header: the skew's margin |
+| Write | 8.7 ms | `v_wr`: gap, sync, 325 bytes, read mode |
+
+Skew 11 is 11 sectors of about 9.5 ms (zone 1): receive, block change, encode and write add up to about
+83 ms, and the rest is the wait. Without the 22 ms encode the same loop fits about 7 sectors (about 3.7
+kB/s in the data phase); the receive is then the largest part. Each track change adds about 130 ms, and
+the fixed costs (writer upload 1.17 s, OPEN about 1.45 s) are separate.
+
+Choices for the encode, from these numbers:
+
+- **The C64 sends GCR** (G-blocks): 325 bytes instead of 254 costs about 13 ms more receive to save 22 ms,
+  and needs about 390 bytes on the C64 that the I/O block does not have.
+- **The drive encodes during the receive**, each 4-byte group as it completes (the ROM's `$F6D0` or our
+  own), so the encode hides in the handshake's idle time. The first group (the link, known only at the
+  block change) and the last (the checksum) wait for `v_blk`; the link goes to variables, not the buffer
+  (GCR output overwrites bytes 0 and 1 by then). The last block of the file, which the DOS's CLOSE writes,
+  must stay plain: the C64 marks it.
+- **A faster encoder before the write**: about 10 ms with tables, which the drive has no room for.
