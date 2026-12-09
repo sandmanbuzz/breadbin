@@ -1126,6 +1126,8 @@ A failure anywhere after step 3 goes this way:
 
 If the DOS does not come back, the answer is DEVICE NOT PRESENT (C set, A 5).
 
+**Accepted gap: a directory that overstates a file** (owner, 2026-12-09: document it, do not spend code on it). If a file's directory entry gives more blocks than its chain has, predicted blocks can land past the file's real end (never past the entry's count, nor into the hook) before the load falls back (`rst` 8). The original `ILOAD` then loads the file correctly, but the memory just past its end may have been overwritten. A count that understates the file only falls back.
+
 The drive keeps nothing between LOADs: each LOAD starts a session and QUITs. This is a measured choice; see "Where the time goes" below.
 
 **Measured** (a83d595):
