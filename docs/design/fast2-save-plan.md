@@ -166,5 +166,7 @@ the bytes faster.
   `tools/hw/dtbhw.py`'s `hook_prg()`, stock ROMs, tip f6be4f2): SAVE 98.8 s PAL, 98.6 s NTSC for 44,956
   bytes (455 and 456 B/s, 1.23x the ROM's SAVE), both verified by the harness; LOAD 7.7 s (5,838 B/s).
   That is 0.56 s a block, about 0.36 blocks a revolution: the ROM's own SAVE (370 B/s, 0.69 s a block)
-  less its bus time. Writer A is the compatible base; the target (2.8-3.0 kB/s, about 2.3 blocks a
+  less its bus time. On the physical 1541 (`tools/hw/dtbhw.py`, tip 0e09cf2, JiffyDOS KERNAL, stock drive
+  ROM, NTSC-50, fresh disk): SAVE 98.7 s (455 B/s; the same session's earlier no-hook run gave the ROM 340
+  B/s, so 1.34x), the hook's LOAD read it back right (`bad_bytes` 0, 4,940 B/s). Writer A is the compatible base; the target (2.8-3.0 kB/s, about 2.3 blocks a
   revolution) needs Writer B, which writes the sectors itself, a track at a time.
