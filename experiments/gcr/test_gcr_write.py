@@ -2454,6 +2454,78 @@ def drive_roms():
     return out
 
 
+class SvEnc(unittest.TestCase):
+    """sv.s's v_enc (the hook's SAVE, a full block to GCR on the C64) on py65 against gcr.encode: the setup's
+    table generator run from the hook's own bytes, then v_enc on random blocks at several pointers (a page
+    crossed or not, the first block's 252 bytes after the load address or a later block's 254): OUT[0] b2,
+    OUT[s - 4] the stream's byte s (5..319), OUT[316] b255, OUT[317] the XOR of b2..b255, v_cx $FF and OUT's
+    XOR, the bytes staged before the first block's put back, ($AC) kept, and the time inside the drive's block
+    change (21.6 ms; fast2-save-plan.md)."""
+
+    def test_enc(self):
+        from py65.devices.mpu6502 import MPU
+        sys.path[:0] = [LAB, os.path.join(ROOT, "tools", "hw")]
+        import ldtool
+        import loadkit
+        r = ldtool.build(loadkit.test_file(), b"X", hook=True, ldname=b"H", k=10)
+        L, prg = r["labels"], r["prg"]
+        mem = bytearray(65536)
+        mem[0x0801:0x0801 + len(prg) - 2] = prg[2:]
+        run = mem[L["svsrc"]:L["svsrc"] + L["svend"] - L["svo"]]
+        enc = mem[L["encsrc"]:L["encsrc"] + L["encend"] - L["v_enc"]]
+        mem[L["svo"]:L["svo"] + len(run)] = run
+        mem[L["v_enc"]:L["v_enc"] + len(enc)] = enc
+        m = MPU()
+        m.memory[:] = mem
+
+        def go(pc, stop, limit=200000):
+            m.pc, n = pc, 0
+            while m.pc != stop and n < limit:
+                m.step()
+                n += 1
+            self.assertEqual(m.pc, stop, "py65: no stop")
+
+        go(L["v_g1"] - 2, L["v_sd0"] - 2)                   # the generator: ldx #15 .. lda #252
+        m.memory[0xC000:0xC003] = [0x20, L["v_enc"] & 255, L["v_enc"] >> 8]
+        out, wc = 0xF902, 0xFE00 + 192 + 32 + 2
+        rnd = random.Random(1)
+        worst = 0
+        for first in (False, True):
+            for ac in (0x4000, 0x40F0, 0x41FF, 0x4282, 0x0204, 0x2FDE) + tuple(range(0x4301, 0x4400, 17)):
+                n = 252 if first else 254
+                body = bytes(rnd.randrange(256) for _ in range(n))
+                pre = bytes(rnd.randrange(256) for _ in range(2))
+                la = bytes(rnd.randrange(256) for _ in range(2))
+                m.memory[ac - 2:ac] = pre
+                m.memory[ac:ac + n] = body
+                m.memory[0xAC], m.memory[0xAD] = ac & 255, ac >> 8
+                m.memory[0xC1], m.memory[0xC2] = la
+                m.memory[wc] = n
+                m.memory[out:out + 318] = [0x55] * 318
+                m.sp = 0xFF
+                c0 = m.processorCycles
+                go(0xC000, 0xC003)
+                worst = max(worst, m.processorCycles - c0)
+                d = (la if first else b"") + body
+                stream = gcr.encode(bytes([7, 1, 2]) + d + b"\0\0\0")
+                x = 0
+                for b in d:
+                    x ^= b
+                want = bytes([d[0]]) + stream[5:320] + bytes([d[253], x])
+                got = bytes(m.memory[out:out + 318])
+                self.assertEqual(got, want, "OUT, first %s at $%04X: from %d" % (
+                    first, ac, next((i for i in range(318) if got[i] != want[i]), -1)))
+                cx = 0xFF
+                for b in want:
+                    cx ^= b
+                self.assertEqual(m.memory[0xFD], cx, "v_cx")
+                self.assertEqual(bytes(m.memory[ac - 2:ac]), pre, "the staged bytes put back")
+                self.assertEqual((m.memory[0xAC], m.memory[0xAD]), (ac & 255, ac >> 8), "($AC) kept")
+                self.assertEqual(bytes(m.memory[ac:ac + n]), body, "the block kept")
+        print("v_enc: at most %d cycles (%.1f ms PAL)" % (worst, worst / 985.248), file=sys.stderr)
+        self.assertLess(worst / 985.248, 21.6, "v_enc past the drive's block change")
+
+
 class Quit5(unittest.TestCase):
     """quit5.s (ld.s's QUIT) on py65 against each 1541 ROM at hand: from RAM full of noise, the stub (its
     seek an RTS) reaches $EB25 (past $EB22's LDX #$45, TXS) with $0000-$07FF, VIA 1's ports and A/X/Y/SP/P as the
@@ -2562,6 +2634,7 @@ class Hook(unittest.TestCase):
     RG15 = 0
     K = 10
     DEC = 1
+    BENCH = True            # blog's log at $FF00 (cmdlog)
     VEC = bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
 
     def setUp(self):
@@ -2582,7 +2655,7 @@ class Hook(unittest.TestCase):
         v._cmd("x")
 
     def image(self, tag, prg, **kw):
-        r = self.ldtool.build(prg, b"X", bench=True, k=self.K, dec=self.DEC, hook=True, test=True, ldname=b"H", **kw)
+        r = self.ldtool.build(prg, b"X", bench=self.BENCH, k=self.K, dec=self.DEC, hook=True, test=True, ldname=b"H", **kw)
         img = os.path.join(ROOT, "build", "hook_%s_%s.d64" % (type(self).__name__, tag))
         os.makedirs(os.path.dirname(img), exist_ok=True)
         with open(img, "wb") as f:
@@ -2676,7 +2749,7 @@ class Hook(unittest.TestCase):
         tk, tb, td, tr, tq = rec["t"]
         print("hook %s: total %.3f s, %.0f B/s (%.1fx DTB's 400 B/s)" % (
             what, rec["cycles"] / hz, n / (rec["cycles"] / hz), n / (rec["cycles"] / hz) / 400), file=sys.stderr)
-        if rec["rst"] == 0 and tq:
+        if rec["rst"] == 0 and tq and tr > td:
             print("hook %s: I0 and its status %.3f s" % (what, rec["ti"] / hz), file=sys.stderr)
             print("hook %s: I0+M-W+M-E %.3f s, stream+session %.3f s, directory %.3f s, file %.3f s (%.0f B/s), "
                   "QUIT and the DOS back %.3f s, LOADING and the return %.3f s" % (
@@ -3145,6 +3218,7 @@ class HookSave(HookRes):
     every SAVE back (V, X $80) to the original ISAVE, so each SAVE must answer exactly as the ROM's own: the
     same C, A, ST and error channel for a new file, an existing one, a missing device and a broken signature,
     with the file as saved and the hook's LOAD unharmed after."""
+    BENCH = False               # v_enc's room is blog's: a BENCH build has no fast SAVE (v_blk takes GCR only)
 
     def sv(self, v, L, name, end=0x2300, dev=8, stock=False, start=0x2000, secs=120):
         """SAVE name from $2000 to end on dev by the driver (through ISAVE as installed, or the ROM's own)."""
@@ -3233,6 +3307,9 @@ class HookSave(HookRes):
         import d64lay
         with open(r["img"], "rb") as f:
             img = f.read()
+        if os.environ.get("HOOK_KEEP"):     # a directory the disk is copied into (run.sh: BREADBIN_CI_OUT, /out)
+            with open(os.path.join(os.environ["HOOK_KEEP"], os.path.basename(r["img"])), "wb") as f:
+                f.write(img)
         bam = d64lay.offset(18, 0)
         print("hooksave disk: %d blocks free, V %s" % (sum(img[bam + 4 + 4 * k] for k in range(35) if k != 17),
                                                          d64lay.validate(img)[:6]), file=sys.stderr)

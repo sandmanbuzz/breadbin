@@ -48,6 +48,13 @@ is5:    lda svxsrc - 1,x
         sta SVX - 1,x
         dex
         bne is5
+.ifndef BENCH
+        ldx #ENCN               ; v_enc (sv.s) at VENC, $FF00 up (blog's log there in a BENCH build)
+is6:    lda encsrc - 1,x
+        sta VENC - 1,x
+        dex
+        bne is6
+.endif
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
         ldx $0331               ; live stub's orig (read before the copy below replaces it)
         cmp #<hook

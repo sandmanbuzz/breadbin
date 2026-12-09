@@ -248,3 +248,21 @@ less one. That gap decides which skew works: at skew 8 it is 7 sectors (66.6 ms)
 first sector of a new track chosen from the first header seen after the seek (about half a revolution per
 track change on a real disk), a wrap that keeps the full skew (about 7%, 22 drive bytes), and the upload
 (with fast2's priming of the drive code).
+
+The C64 encodes (tip 9e25373): `v_enc` at `$FF00` (248 bytes, in the hook) turns a full block into its GCR
+groups 1 to 63 while the drive changes blocks (21.3 ms at most on the C64, checked against `gcr.encode` in
+py65 by `SvEnc`); a count of 255 marks a GCR block. The C64 sends 253 bytes into the buffer's `$00-$FC` and
+65 into `$01BF-$01FF`; the drive's `v_blk` makes group 0 (the link) by `$F6D0` and group 64 (the checksum) by
+`$F7D9`, then writes. BENCH builds keep no fast SAVE (every SAVE goes to the ROM).
+
+A bad block on the first track change (32 KB file, the last block on track 22): `$F11E` reads the BAM there
+(18/0 into buffer 3), and that read's GCR overflow (from `$01BA` up) overwrote the received bytes at `$01BF`
+before `v_blk` wrote them. Fix: a GCR block's next-block link is allocated before its bytes come. The first
+block's in `v_m2` (a `JSR $F11E` the C64 patches in when the file is longer than 252 bytes, `BIT` otherwise),
+each later block's at the end of `v_blk` when the next block is GCR. Retries do not re-run `v_blk`.
+
+Measured (VICE, stock ROMs): `HookSave`, `HookSaveFull`, `HookSaveWP`, `HookSaveBig` OK (6 tests). DTB PAL,
+each with its save and load verify: skew 7 1,690 B/s, 8 2,391, 9 2,161, 10 2,025 (best before: 2,007 at 9
+and 10). Skew 8 now fits the wrap's 7-sector gap; skew 7 misses. The default skew should move to 8 (one
+sector of margin is then gone: check on hardware and NTSC before it does). Next levers: the 2-byte window,
+the first sector after a track change, the full skew at the wrap, the upload.
