@@ -93,3 +93,73 @@ read the file back with the right bytes (`bad_bytes` 0). So on the real drive st
 slower than the ROM: about one revolution more per block (35.6 s over 177 blocks). Stage 2 alone must not
 ship; the fast writer replaces the U2 loop. (A VICE check with BASIC in saw no difference, because there
 both runs fall back to the ROM.)
+
+## Writer A: the DOS keeps the file (2026-12-09)
+
+Stage 2's metadata path is replaced. The DOS now owns everything it would own in a stock SAVE; we only move
+the bytes faster.
+
+- **The DOS's block change, traced** (VICE, stock ROM): a byte for a write channel goes through `$D19D`, which
+  stores it (`$CFF1`: `STA ($99,X)`, `INC $99,X`) and, when the pointer wraps, runs `$D1A3`. That routine
+  allocates the next block (`$F11E`, which marks the BAM at `$0700` and sets it dirty), stores the link, and
+  writes the full buffer with job `$90` (`$D0C7`, which also counts the block in `$B5/$BB`). The DOS's own
+  verify job (`$A0`) follows each write. It then switches buffers (`$CF1E`).
+- **The second write buffer.** After the first block change the channel holds two buffers: `$A8` = `$81`
+  (buffer 1, `$0400`) and `$AF` = `$02` (buffer 2, `$0500`), and `bufuse` reads `$FE`
+  (`HookSaveTrace`, three blocks written). So `$0500` is the DOS's from the first block change on, and only
+  buffer 0 (`$0300`) is free.
+- **Buffer 0 before the OPEN.** The OPEN itself can take buffer 0: when the new entry needs a new directory
+  block, the file got `$80` (buffer 0) as its first buffer (`$A8` = `$80`, the 32 KB file of
+  `HookSave.test_fast`, whose entry was the directory's ninth). The DOS then wrote our writer's code as the
+  file's first block. So the C64 first reads `bufuse` by `M-R $024F` and falls back to the original `ISAVE` if
+  bit 0 is set (a file of the caller's holds buffer 0), sends the writer, and marks buffer 0 used
+  (`M-E v_wcl`), all before the OPEN.
+- **Shape.** `OPEN 1,8,1,"NAME"` (the ROM SAVE's own), then the error channel read by `TALK 15` (not
+  `OPEN`/`CLOSE 15`, which closes every file). Any error, such as 63, 26 or 72, means nothing is open, and the
+  original `ISAVE` runs again and gives the same answer (after `M-E v_wfix` gives buffer 0 back). Then the load address through the DOS's own path
+  (`LISTEN`, `SECOND $61`, two bytes). The writer goes into `$0300` with `M-W` and starts with `M-E`. The body
+  follows in chunks: the first chunk is 252 bytes, which fills block 1; each later chunk is 254 bytes, the
+  last one shorter, and a count of 0 ends the session. Last comes `CLOSE 1`, the DOS's own, which writes the
+  last block, the entry and the BAM.
+- **The writer** (`sv.s`, `v_wcl` to `v_wend`, 165 bytes in `$0300`):
+  - Buffer 0 is marked used (`$024F` bit 0) for the session, so neither the OPEN nor the second write buffer
+    lands there, and job 0 stays idle. `v_wfix` clears only bit 0 (the DOS's own bits have moved by then).
+  - It sets `$82`/`$83` from SA 1's `lintab`.
+  - For each chunk it receives the bytes straight into the channel's active buffer (`$DF93`, `($99,X)`), as
+    `$CFF1` would. When the pointer wraps, it calls `$D1A3` with interrupts on.
+  - So every block, its link, its BAM bit and its count are the DOS's own, and the result is the stock
+    SAVE's, block for block (the same `$69` interleave).
+- **Transfer.** The drive signals ready by pulling CLK low with DATA released. The C64 answers by pulling
+  DATA low, the drive lets CLK go, and the C64 starts by pulling CLK low. Then come the bytes, bit 7 first:
+  each bit's DATA (low means 1) is set together with a CLK edge (released, then low, in turn), and the drive
+  reads DATA after it sees the edge.
+  - The C64 is the strobe, so badlines and sprites only stretch the edges. Nothing on the C64 is timed except
+    minimum gaps: edges at least 30 cycles apart and 60 between bytes, which is the drive loop's worst case.
+  - ATN is never used, so other drives on the bus never wake.
+  - The drive aborts to the DOS if ATN shows up while it waits.
+- **Failure.** A DOS error inside `$D1A3` (72 disk full, a write or verify error, 26 if the tab moves
+  mid-file) goes through `$C1C8` or `$E60A` to `$E645` and the DOS's idle loop, and never returns. The C64 sees
+  no ready signal within about 5 s. Then:
+  - It reads the error channel to its end, keeping the error and the last two numbers (track, sector).
+  - The `M-E` that follows would reset the message to `00, OK` (`$C150` runs `$E6BC` for every command), so
+    the C64 first writes the three to the writer (`M-W v_wer`), and `v_wfix` releases the bus, gives buffer
+    0 back and raises the same error again (`$80`/`$81`, A, `JMP $E645`).
+  - In the ROM's SAVE the error meets the DOS while SA 1's bytes arrive, so `$E645` frees the file's
+    channel (`$D227`) with no entry and no BAM write: a `*` file of 0 blocks. Under our `M-E` the current SA
+    is 15, which `$E645` leaves alone, so `v_wfix` sets `$84` to `$61` first. The C64's `CLOSE 1` then finds
+    nothing open, as the ROM's does.
+  - ST is `$83`, as after the stock KERNAL's SAVE (its later bytes and the CLOSE meet no listener). The
+    JiffyDOS KERNAL's SAVE ends with `$03` there (both timeouts, no "device not present"); `sv.s` does not
+    tell the KERNALs apart and gives `$83` under both. Either way ST is non-zero with both timeout bits.
+  - `HookSaveFull`: the same C, error channel (72), directory, blocks free, what V finds and `bufuse` as
+    the ROM's SAVE on a copy of the same disk, under the stock and the JiffyDOS ROMs; ST as above.
+- **Names.** The hook's name gate is the LOAD's (no `:`, `,`, `$`, `@` or a lone `*`), which sent every
+  `SAVE "@0:NAME"` to the original `ISAVE`. A SAVE now passes `:` and a leading `@`, `$` and `*` (the DOS's
+  OPEN reads them as the ROM's SAVE would have it); a `,` (a type or a mode) still goes to the original, and
+  `sv.s` still refuses `*` and `?` anywhere. `HookSaveCycle`: 24 SAVEs of random sizes over 6 names, 18 of
+  them `@0:` replaces, each read back byte-exact by the ROM's LOAD, then the directory, blocks free and what V
+  finds equal to the same sequence by the ROM's SAVE.
+- **Write protect at the OPEN** (26) is a DOS error on OPEN: buffer 0 back, the original `ISAVE` answers
+  (`HookSaveWP`: the same C, A, ST and 26 as the ROM's SAVE).
+- **Speed.** Writer A goes no faster than the DOS's own write, write-verify and interleave (it removes only
+  the serial bus cost). Writer B is the track-at-a-time job.

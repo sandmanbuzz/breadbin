@@ -1,11 +1,17 @@
-; sv.s: the SAVE (fast2-save-plan.md). Stored under I/O at SVB (hookins.s), copied onto UT1.. by hsv and run
-; there, the KERNAL out, IRQs off, the caller's zero page and $FFFA-$FFFF set aside (hm9). Stage 2, the
-; metadata path: every byte still goes through the DOS (raw IEC, no logical files: the caller's table is
-; never touched). The DOS makes the entry and the first block (the ROM's own SAVE of a 0-byte body), we read
-; the entry and the BAM back through a "#" buffer, plan the chain by the DOS's rule (d64lay.dos_next, K 10),
-; write each block with U2, then the BAM and the entry's block count, and I0. Not for us (V, the original
-; ISAVE, as if we had not been there): a wildcard in the name, an empty or backward range, one past $CFFF,
-; one the caller's BASIC ROM hides, a drive that does not answer, an error when the DOS makes the entry.
+; sv.s: the SAVE (fast2-save-plan.md, "Writer A"). Stored under I/O at SVB (hookins.s), copied onto UT1.. by hsv
+; and run there, the KERNAL out, IRQs off, the caller's zero page and $FFFA-$FFFF set aside (hm9). The DOS keeps
+; the file: OPEN 1 (the ROM SAVE's own: the DOS makes the entry, checks the name, write protect, room), the load
+; address by the DOS's own path, then our writer (v_wgo, below) into drive buffer 0 ($0300) by M-W and M-E. It
+; takes the body over CLK and DATA (v_wrx: CLK the strobe, one bit an edge, no timing on the C64: badlines and
+; sprites only slow it) straight into the channel's buffer, and each full block goes through the DOS's own block
+; change ($D1A3: the next block allocated in the BAM, this one linked, written and verified), so the result is
+; the stock SAVE's, block for block. CLOSE 1 (the DOS's) writes the last block, the entry and the BAM. Job 0
+; stays idle: before the OPEN, M-R finds buffer 0 free (bufuse $024F bit 0), the writer goes in and v_wcl marks
+; it used, so neither the OPEN (it takes buffer 0 when it must start a directory block) nor the second write
+; buffer lands on it; v_wfix gives it back on every way out (a DOS error inside the block change never returns:
+; the C64 times out and runs v_wfix by M-E). Not for us (V, the original ISAVE, as if we had not been there): a
+; wildcard in the name, an empty or backward range, one past $CFFF, one the caller's BASIC ROM hides, a drive
+; that does not answer, buffer 0 held by a file of the caller's, a DOS error on OPEN.
 .macro kcl t                    ; kcall (hookres.s), defined here first: X lost
         ldx #<t
         stx kj + 1
@@ -13,8 +19,6 @@
         stx kj + 2
         jsr kc
 .endmacro
-BAMC    = $ff00                 ; the BAM's track entries (18/0 bytes 4-143; BENCH's log, if any, lost)
-SVK     = 10                    ; the DOS's interleave
 svsrc:
         .org UT1
 svo:    ldy #15                 ; no wildcard (the DOS's to refuse)
@@ -52,409 +56,350 @@ sg1:    lda pat,y
         lda $c2
         cmp #$c0
         bcc svp
-sg3:    lda rml                 ; blocks: (length + 2) / 254, up
-        clc
-        adc #2
-        sta sv_tl
-        lda rmh
-        adc #0
-        sta th
-        lda #0
-        sta nb
-sg4:    inc nb
-        lda sv_tl
-        cmp #255
-        lda th
-        sbc #0
-        bcc sg5
-        lda sv_tl
-        sbc #254
-        sta sv_tl
-        bcs sg4
-        dec th
-        bcc sg4
+        jmp sg3
 svp:    jmp hpass
-sg5:    lda #0
+sg3:    lda #0
         sta $90
-        lda #$f1                ; the ROM's SAVE of nothing: OPEN 1, the name; the load address; CLOSE
-        jsr lsa
+        jsr lsn                 ; M-R $024F: buffer 0 ($0300) free?
         bit $90
         bmi svp                 ; no drive 8
-        jsr knm
-        lda #$61
-        jsr lsa
-        lda $c1
+        ldx #v_smr - svst
+        jsr kss2
+        lda #$4f
         jsr kout
-        lda $c2
-        jsr kout
-        jsr kul
-        lda #$e1
-        jsr lsa
-        jsr kul
-        jsr rderr
-        bne svp                 ; 63, 26, ...: the ROM's SAVE again, the same answer
-        lda #$f2                ; OPEN 2: "#"
-        jsr lsa
-        lda #'#'
+        lda #2
         jsr kout
         jsr kul
-        lda #18                 ; the entry: the first closed PRG of this name, along the directory's links
-        sta dt
-        lda #1
-        sta ds
-        lda #19
-        sta sv_tl
-se1:    lda dt
-        ldx ds
-        jsr rdblk
-        ldx #2
-se2:    lda BUFP,x
-        cmp #$82
-        bne se4
-        ldy #0
-se3:    lda BUFP + 3,x
-        cmp pat,y
-        bne se4
-        inx
-        iny
-        cpy #16
-        bne se3
-        txa
-        sec
-        sbc #16
-        tax
-        stx eo                  ; the entry's type byte
-        lda BUFP + 1,x
-        sta ct
-        lda BUFP + 2,x
-        sta cs
-        jmp sb0
-se4:    txa
-        and #$e0
-        clc
-        adc #34
-        tax
-        bcc se2
-        lda BUFP
-        beq sfl
-        sta dt
-        lda BUFP + 1
-        sta ds
-        dec sv_tl
-        bne se1
-sfl:    jmp sfail
-sb0:    lda #18                 ; the BAM's track entries
-        ldx #0
-        jsr rdblk
-        ldx #139
-sb1:    lda BUFP + 4,x
-        sta BAMC,x
-        dex
-        cpx #$ff
-        bne sb1
-        lda #0                  ; free blocks off the directory track against the blocks after the first
-        sta sv_tl
-        sta th
-        ldx #136
-sb2:    cpx #68                 ; track 18
-        beq sb3
-        lda BAMC,x
-        clc
-        adc sv_tl
-        sta sv_tl
-        bcc sb3
-        inc th
-sb3:    dex
-        dex
-        dex
-        dex
-        cpx #252
-        bne sb2
-        lda th
-        bne sw0
-        ldx nb
-        dex
-        cpx sv_tl
-        beq sw0
-        bcs sfl
-sw0:    lda $c1                 ; the blocks: link, (the load address,) the bytes
-        sta src
-        lda $c2
-        sta src + 1
-        lda #252
-        sta pay
-sw1:    lda rmh                 ; this block's bytes: min(pay, rm)
-        bne sv_sw2
-        lda rml
-        cmp pay
-        bcc sw3
-        beq sw3
-sv_sw2:    lda pay
-        sta cnt0
-        lda ct                  ; not the last: the next by the DOS's rule
+        jsr ktalk
+        jsr acp
         pha
-        lda cs
-        pha
-        jsr anx
-        lda ct
-        sta l0w
-        lda cs
-        sta l1w
+        jsr unt
         pla
-        sta cs
-        pla
-        sta ct
-        jmp sw4
-sw3:    sta cnt0                ; the last: link 0, the last byte's index
-        ldx pay
-        cpx #252
-        bne sw3a
-        clc
-        adc #2
-sw3a:   clc
-        adc #1
-        sta l1w
-        lda #0
-        sta l0w
-sw4:    lda #0
-        jsr bpos
-        lda #$62
-        jsr lsa
-        lda l0w
-        jsr kout
-        lda l1w
-        jsr kout
-        lda pay
-        cmp #252
-        bne sw5
-        lda $c1
-        jsr kout
-        lda $c2
-        jsr kout
-sw5:    ldy #0
-sw6:    lda (src),y
-        jsr kout
-        iny
-        cpy cnt0
-        bne sw6
-        jsr kul
-        lda #'2'
-        ldx ct
-        ldy cs
-        jsr ublk
-        lda src                 ; on: src, rm
-        clc
-        adc cnt0
-        sta src
-        bcc sw7
-        inc src + 1
-sw7:    lda rml
-        sec
-        sbc cnt0
-        sta rml
-        bcs sw8
-        dec rmh
-sw8:    lda #254
-        sta pay
-        lda l0w
-        beq sc0
-        sta ct
-        lda l1w
-        sta cs
-        jmp sw1
-sc0:    lda #18                 ; the BAM: 18/0 read again (the buffer held the last block), its entries ours
-        ldx #0
-        jsr rdblk
-        lda #4
-        jsr bpos
-        lda #$62
-        jsr lsa
-        ldy #0
-sc1:    lda BAMC,y
-        jsr kout
-        iny
-        cpy #140
-        bne sc1
-        jsr kul
-        lda #'2'
-        ldx #18
-        ldy #0
-        jsr ublk
-        lda dt                  ; the entry's block count
-        ldx ds
-        jsr rdblk
-        lda eo
-        clc
-        adc #28
-        jsr bpos
-        lda #$62
-        jsr lsa
-        lda nb
-        jsr kout
-        lda #0
-        jsr kout
-        jsr kul
-        lda #'2'
-        ldx dt
-        ldy ds
-        jsr ublk
-        jsr scls
-        ldx #si0 - svst          ; I0: the DOS's BAM from the disk
+        lsr
+        bcs svp                 ; a file of the caller's holds it: the ROM's SAVE
+        lda #0                  ; the writer to $0300: M-W in pieces of 32
+        sta v_wo
+v_su1:    ldx #v_smw - svst
         jsr kss
+        lda v_wo
+        jsr kout
+        lda #3
+        jsr kout
+        lda #v_WN
+        sec
+        sbc v_wo
+        cmp #33
+        bcc v_su2
+        lda #32
+v_su2:    sta v_wc
+        jsr kout
+        ldy v_wo
+v_su3:    lda v_wimg,y
+        jsr kout
+        iny
+        dec v_wc
+        bne v_su3
+        sty v_wo
         jsr kul
-        jsr rderr
+        lda v_wo
+        cmp #v_WN
+        bne v_su1
+        lda #<v_wcl
+        jsr v_kme                 ; M-E v_wcl: buffer 0 the writer's before the OPEN can take it
+        lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
+        jsr lsa
+        jsr knm
+        jsr rderr               ; TALK 15: no CLOSE, the file stays open
+        beq sg4
+        lda #<v_wfix              ; 63, 26, 72: nothing open; buffer 0 back, the ROM's SAVE again
+        jsr v_kme
+        jmp svp
+sg4:    lda #$61                ; the load address, by the DOS's own path
+        jsr lsa
+        lda $c1
+        sta $ac
+        jsr kout
+        lda $c2
+        sta $ad
+        jsr kout
+        jsr kul
+        lda #<v_wgo
+        jsr v_kme                 ; M-E v_wgo: the drive is ours after this UNLISTEN
+        lda $dd00               ; the bank bits, TXD; ATN, CLK and DATA let go
+        and #$07
+        sta v_sb
+        lda #252                ; the first block's room: link, load address
+v_sd0:    sta v_wc
+        lda $ae                 ; the bytes left: min(room, end - pointer)
+        sec
+        sbc $ac
+        tax
+        lda $af
+        sbc $ad
+        bne v_sd1
+        cpx v_wc
+        bcs v_sd1
+        stx v_wc
+v_sd1:  inc v_nch
+        jsr v_rdy
+        bcs v_sto
+        lda v_wc
+        beq v_sd4                 ; none: the end told
+        jsr v_sby
+        ldy #0
+v_sd2:    lda ($ac),y
+        jsr v_sby
+        iny
+        cpy v_wc
+        bne v_sd2
+        lda v_sb
+        sta $dd00
+        tya
+        clc
+        adc $ac
+        sta $ac
+        bcc v_sd3
+        inc $ad
+v_sd3:    lda #254
+        bne v_sd0
+v_sd4:    jsr v_sby
+        lda v_sb
+        sta $dd00
+v_sd5:    lda #$e1                ; CLOSE 1: the DOS writes the last block, the entry, the BAM
+        jsr lsa
+        jsr kul
         lda #$61                ; as the ROM's SAVE leaves it
         sta $b9
-        lda #0
+        lda v_st
         sta $90
         clc
         clv
         jmp hout
-; sfail: the entry made but not ours to fill (not found, the disk too full): scratched, the ROM's SAVE again
-sfail:  jsr scls
-        ldx #svss - svst
-        jsr kss
-        jsr knm
-        jsr rderr
-        jmp hpass
-scls:   lda #$e2                ; CLOSE 2
-        jsr lsa
-        jmp kul
-
-; anx: the block after ct/cs, taken in BAMC (the DOS's rule: d64lay.Disk._next, dos_next)
-anx:    ldx ct
-        jsr ans                 ; ns, the entry's offset
-        lda BAMC,y
-        bne an3
-        lda ct                  ; full: the next track away from 18, from the far end the other side
-        cmp #18
-        bcs an1
-        dec ct
-        bne anx
-        lda #19
-        bne an2
-an1:    inc ct
-        cmp #35
-        bcc anx
-        lda #17
-an2:    sta ct
+; v_sto: the drive gone from the session (a DOS error in its block change, 72, 25, ...: the DOS left for its
+; idle loop, buffer 0 still ours). The message read ("nn,text,tt,ss": the error and the last two numbers), then
+; v_wfix by M-E with them (the M-E's own parse set "00, OK"): buffer 0 back and the same error raised again
+; ($E645 with A and $80/$81, as the DOS's own), then CLOSE as the ROM's SAVE does
+v_sto:    inc v_nto
+        lda v_sb
+        sta $dd00
         lda #0
-        sta cs
-        beq anx
-an3:    lda cs
-        clc
-        adc #SVK
-        cmp ns
-        bcc an5
-        sbc ns
-        beq an5
-        sbc #1                  ; (C set)
-an5:    sta cs
-an6:    jsr abit
-        and BAMC + 1,y
-        bne an7
-        inc cs
-        lda cs
-        cmp ns
-        bcc an6
-        lda #0
-        sta cs
-        beq an6
-an7:    jsr abit
-        eor #$ff
-        and BAMC + 1,y
-        sta BAMC + 1,y
-        ldx ct
-        jsr ans
-        tya
-        tax
-        dec BAMC,x
-        rts
-; ans: X a track: ns its sectors, Y its BAMC offset
-ans:    lda #21
-        cpx #18
-        bcc as1
-        lda #19
-        cpx #25
-        bcc as1
-        lda #18
-        cpx #31
-        bcc as1
-        lda #17
-as1:    sta ns
-        dex
-        txa
-        asl
-        asl
-        tay
-        rts
-; abit: A cs's bit, Y its byte's offset in BAMC less 1
-abit:   ldx ct
-        jsr ans
-        lda cs
-        lsr
-        lsr
-        lsr
-        sta sv_tl
-        tya
-        clc
-        adc sv_tl
-        tay
-        lda cs
-        and #7
-        tax
-        lda #1
-ab1:    dex
-        bmi ab2
-        asl
-        bne ab1
-ab2:    rts
-
-; rdblk: A/X track/sector into BUFP through buffer 2 (U1, B-P 0, 256 bytes)
-rdblk:  tay
-        lda #'1'
-        jsr ublk2
-        lda #0
-        jsr bpos
-        lda #8
-        kcl TALK
-        lda #$62
-        kcl TKSA
-        ldy #0
-rb1:    sty sv_ky
+        sta $90
+        jsr ktalk
         jsr acp
-        ldy sv_ky
-        sta BUFP,y
+        asl
+        asl
+        asl
+        asl
+        sta v_er
+        jsr acp
+        and #$0f
+        ora v_er
+        sta v_er
+v_se1:    bit $90
+        bvs v_se3
+        jsr acp
+        cmp #13
+        beq v_se3
+        cmp #','
+        bne v_se2
+        lda v_n1                  ; a field ends: the last two numbers kept
+        sta v_n0
+        lda #0
+        sta v_n1
+        beq v_se1
+v_se2:    and #$0f                ; n1 = 10 n1 + digit (garbage in the text field, dropped at its comma)
+        sta v_tm
+        lda v_n1
+        asl
+        asl
+        adc v_n1
+        asl
+        adc v_tm
+        sta v_n1
+        jmp v_se1
+v_se3:    jsr unt
+        lda v_er
+        beq v_se5
+        lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
+        sta v_st
+v_se5:    ldx #v_smw - svst         ; M-W v_wer: the error, its track and sector
+        jsr kss
+        lda #<v_wer
+        jsr kout
+        lda #>v_wer
+        jsr kout
+        lda #3
+        jsr kout
+        ldy #0
+v_se4:    lda v_er,y
+        jsr kout
         iny
-        bne rb1
-        jmp unt
-; ublk: A '1' or '2', X track, Y sector: "U<A> 2 0 X Y"
-ublk:   sty cs0
-        stx ct0
-        jmp ub0
-ublk2:  sty ct0
-        stx cs0
-ub0:    pha
-        ldx #su - svst
+        cpy #3
+        bne v_se4
+        jsr kul
+        lda #<v_wfix
+        jsr v_kme
+        jmp v_sd5
+; v_kme: M-E $03xx (A the low byte)
+v_kme:    pha
+        ldx #v_sme - svst
         jsr kss
         pla
         jsr kout
-        ldx #s20 - svst
-        jsr kss2
-        lda ct0
-        jsr kdec
-        lda #' '
+        lda #3
         jsr kout
-        lda cs0
-        jsr kdec
         jmp kul
-; bpos: "B-P 2 A"
-bpos:   pha
-        ldx #sbp - svst
-        jsr kss
-        pla
-        jsr kdec
-        jmp kul
+; v_rdy: the drive's ready (CLK low, DATA high), our answer (DATA low), its CLK let go, our start (CLK low).
+; C set: no ready in about 5 s
+v_rdy:    lda #0
+        sta v_t0
+        sta v_t1
+        lda #5
+        sta v_t2
+v_ry1:    lda $dd00
+        and #$c0
+        cmp #$80
+        beq v_ry2
+        dec v_t0
+        bne v_ry1
+        dec v_t1
+        bne v_ry1
+        dec v_t2
+        bne v_ry1
+        sec
+        rts
+v_ry2:    lda v_sb
+        ora #$20
+        sta $dd00
+v_ry3:    bit $dd00
+        bvc v_ry3
+        lda v_sb
+        ora #$10
+        sta $dd00
+        clc
+        rts
+; v_sby: A to the drive, bit 7 first: each bit's DATA (low: 1) with a CLK edge (let go, then low), the edges at
+; least 30 cycles apart and 60 between bytes (v_wrx's worst). Y kept
+v_sby:    sta v_sv
+        ldx #12
+v_sy0:    dex
+        bne v_sy0
+        ldx #4
+v_sy1:    asl v_sv
+        lda v_sb
+        bcc v_sy2
+        ora #$20
+v_sy2:    sta $dd00
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        asl v_sv
+        lda v_sb
+        ora #$10
+        bcc v_sy3
+        ora #$20
+v_sy3:    sta $dd00
+        nop
+        nop
+        nop
+        nop
+        nop
+        dex
+        bne v_sy1
+        rts
+
+; The writer (drive 8, $0300; fast2-save-plan.md, "Writer A")
+v_wimg:
+        .org $0300
+v_wcl:    lda $024f               ; buffer 0 ours (this code): neither the OPEN nor the second write buffer lands here
+        ora #1
+        sta $024f
+        rts
+v_wgo:    lda $022c               ; SA 1's channel
+        and #$0f
+        sta $82
+        lda #1
+        sta $83
+v_wnx:    sei
+        jsr $df93               ; the channel's active buffer
+        asl
+        tax
+        lda #$08                ; ready: CLK low
+        sta $1800
+v_w0:     lda $1800               ; the C64's DATA let go (its last bit may have been a 1)
+        bmi v_wat
+        lsr
+        bcs v_w0
+v_w1:     lda $1800               ; its answer: DATA low
+        bmi v_wat
+        lsr
+        bcc v_w1
+        lda #0
+        sta $1800
+v_w2:     lda $1800               ; its start: CLK low
+        and #4
+        beq v_w2
+        jsr v_wrx                 ; the count: 0 the end
+        beq v_wfix
+        sta v_wn
+v_w3:     jsr v_wrx
+        sta ($99,x)             ; as the DOS's $CFF1
+        inc $99,x
+        dec v_wn
+        bne v_w3
+        lda $99,x
+        bne v_wnx
+        cli
+        jsr $d1a3               ; the DOS's block change ($D19D's): next block allocated, this one written
+        jmp v_wnx
+v_wat:
+v_wfix:   lda #0                  ; the bus let go, buffer 0 back
+        sta $1800
+        lda $024f
+        and #$fe
+        sta $024f
+        cli
+        lda v_wer                 ; v_sto's: the DOS's error again, as it left it
+        beq v_wf1
+        ldx v_wtk
+        stx $80
+        ldx v_wsc
+        stx $81
+        ldx #$61                  ; as if SA 1's byte had met it: $E645 frees the file's channel (no entry,
+        stx $84                   ; no BAM: the ROM's SAVE's "*" file), CLOSE 1 then finds nothing
+        jmp $e645
+v_wf1:    rts
+; v_wrx: a byte from the C64 (v_sby): 4 times a CLK let go and a CLK low, DATA read after each. X kept
+v_wrx:    ldy #4
+v_wr1:    lda $1800
+        and #4
+        bne v_wr1
+        lda $1800
+        lsr
+        rol v_wv
+v_wr2:    lda $1800
+        and #4
+        beq v_wr2
+        lda $1800
+        lsr
+        rol v_wv
+        dey
+        bne v_wr1
+        lda v_wv
+        rts
+v_wn:     .byte 0
+v_wv:     .byte 0
+v_wer:    .byte 0                 ; v_sto's M-W: the error (BCD), track, sector
+v_wtk:    .byte 0
+v_wsc:    .byte 0
+v_wend:
+v_WN      = v_wend - v_wcl
+        .org v_wimg + v_WN
+.assert v_WN <= 256, error, "sv: the writer past buffer 0"
+
 ; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN); knm: the name, UNLSN
 kss:    txa
         pha
@@ -477,40 +422,9 @@ kn1:    kcl gnm
         bne kn1
         jmp unl
 svst:
-svss:    .byte "S", ':' | $80
-si0:    .byte "I", '0' | $80
-su:     .byte 'U' | $80
-s20:    .byte " 2 0", ' ' | $80
-sbp:    .byte "B-P 2", ' ' | $80
-; kdec: A in decimal, no leading zeros
-kdec:   sta dv
-        lda #0
-        sta dz
-        lda #100
-        jsr dg
-        lda #10
-        jsr dg
-        lda dv
-        ora #$30
-        jmp kout
-dg:     sta dd
-        ldx #0
-dg1:    lda dv
-        cmp dd
-        bcc dg2
-        sbc dd
-        sta dv
-        inx
-        bne dg1
-dg2:    txa
-        bne dg3
-        bit dz
-        bpl dg4
-dg3:    ora #$30
-        sec
-        ror dz
-        jmp kout
-dg4:    rts
+v_smw:    .byte "M-", 'W' | $80
+v_sme:    .byte "M-", 'E' | $80
+v_smr:    .byte "M-", 'R' | $80
 ; rderr: the error channel; Z set: "00"
 rderr:  lda #0                  ; EOI from what came before
         sta $90
@@ -544,29 +458,25 @@ kout:   stx sv_kx
         ldy sv_ky
         rts
 kul     = unl
-rml:    .byte 0                 ; the bytes left
+v_nto:  .byte 0
+v_nch:  .byte 0
+v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wer's order)
+v_n0:   .byte 0
+v_n1:   .byte 0
+v_tm:   .byte 0
+v_st:   .byte 0                 ; ST at the end
+rml:    .byte 0                 ; the length (the gate's)
 rmh:    .byte 0
-sv_tl:     .byte 0
-th:     .byte 0
-nb:     .byte 0                 ; the file's blocks
-dt:     .byte 0                 ; the entry's directory block, its offset there
-ds:     .byte 0
-eo:     .byte 0
-ct:     .byte 0                 ; this block
-cs:     .byte 0
-ns:     .byte 0
-pay:    .byte 0                 ; this block's room for bytes (252 the first: the load address)
-cnt0:   .byte 0                 ; this block's bytes
-l0w:    .byte 0                 ; its link
-l1w:    .byte 0
-ct0:    .byte 0
-cs0:    .byte 0
-dv:     .byte 0
-dd:     .byte 0
-dz:     .byte 0
-sv_e0:     .byte 0
-sv_kx:     .byte 0
-sv_ky:     .byte 0
+v_sb:     .byte 0                 ; $DD00's bank bits and TXD
+v_sv:     .byte 0
+v_wo:     .byte 0
+v_wc:     .byte 0
+v_t0:     .byte 0
+v_t1:     .byte 0
+v_t2:     .byte 0
+sv_e0:  .byte 0
+sv_kx:  .byte 0
+sv_ky:  .byte 0
 svend:
 SVN     = svend - svo
 SVP     = (SVN + 255) / 256

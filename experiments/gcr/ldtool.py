@@ -313,7 +313,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
         o = base + lb[r] - rbase
         patched[o] |= 0x10
         patched[o + 1:o + 3] = bytes([(0xDD00 - xv) & 255, (0xDD00 - xv) >> 8])
-    assert bytes(patched) == code15, "ld: the RG 15 patch differs from the RG 15 build"
+    assert bytes(patched) == code15, "ld: the RG 15 patch differs from the RG 15 build at %s, %d, %d" % (
+        [hex(i) for i in range(min(len(patched), len(code15))) if patched[i] != code15[i]][:8], len(patched), len(code15))
     ld = code
     disk.add(ldname, ld, 10)
     dir_first(disk, ldname)

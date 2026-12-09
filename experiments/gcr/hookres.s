@@ -49,12 +49,14 @@ hpv:    ldx hmd                 ; V: the original ILOAD or ISAVE (X the mode)
         bit hv
         rts
 hm2:    ldy #0                  ; the name into pat ($A0 after it): no drive, no type or mode (':' ','), no
-hm3:    kcall gnm                ; directory ('$'), no '@', no "*" alone (the DOS's last file)
+hm3:    kcall gnm                ; directory ('$'), no '@', no "*" alone (the DOS's last file). A SAVE may
+        cmp #','                ; name a drive and replace ("@0:", "0:": its OPEN's to read; sv.s checks for
+        beq hpv                 ; wildcards), not a type or mode
+        bit hmd
+        bmi hm3s
         cmp #':'
         beq hpv
-        cmp #','
-        beq hpv
-        sta pat,y
+hm3s:   sta pat,y
         iny
         cpy $b7
         bne hm3
@@ -64,7 +66,9 @@ hm4:    cpy #16
         sta pat,y
         iny
         bne hm4
-hm5:    lda pat
+hm5:    bit hmd
+        bmi hm6
+        lda pat
         cmp #'$'
         beq hpv
         cmp #'@'
