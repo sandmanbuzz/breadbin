@@ -27,6 +27,8 @@
 v_wn    = $0205                 ; v_wnx: the bytes to come
 v_ck    = $0206                 ; v_rx: the XOR
 v_k     = $0207                 ; v_rx: the jumpers' bits its shifts leave (v_wg2)
+v_t     = $0208                 ; v_r1: the byte
+v_p     = $52                   ; v_rx: the page's pointer (the GCR's scratch: not in use while receiving)
 v_bx    = $0209                 ; v_wnx: the channel's buffer, times 2
 v_bp    = $020a                 ; v_wnx: its pointer at the block's start
 v_sp    = $020b                 ; v_wat: SP in v_wg2
@@ -34,8 +36,8 @@ v_sp    = $020b                 ; v_wat: SP in v_wg2
 v_RT    = 4                     ; a block's tries
 .endif
 .ifndef v_SK
-v_SK    = 11                    ; the next block this many sectors on ($F11E: one fewer past the wrap). DTB PAL
-                                ; (VICE): 9 961 B/s (a turn missed), 10 and 11 1,889, 12 1,770: 11 a sector of margin
+v_SK    = 10                    ; the next block this many sectors on ($F11E: one fewer past the wrap). DTB PAL
+                                ; (VICE, a96b518): 8 1,561 B/s, 9 and 10 2,007, 11 1,873: 10 a sector of margin
 .endif
 ; Our zero page: the caller's $02 and $FB-$FE are set aside with the rest (hm9) and put back on every way out
 sv_e0   = $02                   ; rderr: the error's two digits
@@ -661,7 +663,8 @@ v_w0:     lda $1800               ; the C64's DATA let go
         sta $1800
         lda #0
         sta v_ck
-        jsr v_rx                ; the count
+        jsr v_r1                ; the count
+        lda v_t
         pha
         sta v_wn
         tay
@@ -674,13 +677,17 @@ v_w0:     lda $1800               ; the C64's DATA let go
         sei
         lda #2                  ; the pointer v_blk left (a bad XOR puts it back)
         sta v_bp
-v_w3:     jsr v_rx
+v_w3:     ldx v_bx                ; the bytes into the buffer from its pointer, as the DOS's $CFF1, and past them
+        lda $9a,x
+        sta v_p+1
+        lda $99,x
+        tay
+        clc
+        adc v_wn
+        jsr v_rx
         ldx v_bx
-        sta ($99,x)             ; as the DOS's $CFF1
-        inc $99,x
-        dec v_wn
-        bne v_w3
-v_w4:     jsr v_rx                ; the XOR
+        sty $99,x
+v_w4:     jsr v_r1                ; the XOR (into v_ck: 0 when good)
         pla
         ldy v_ck
         bne v_bad
@@ -705,13 +712,20 @@ v_wdl:    lda $1800
         lsr
         bcc v_wdl
         rts
-; v_rx: a byte from the C64 (v_sby), into v_ck by XOR. Ready (DATA let go), then its start (CLK low) and four
-; bit pairs on CLK and DATA, 12 C64 cycles apart; read 14, 26, 38, 50 cycles after the start's poll read (its
-; latency up to 7: PAL's pairs are 12.18 drive cycles, NTSC's 11.73, the reads at least 1.3 us after a pair's
-; change, 1.6 before the next), then busy (DATA held). Each read shifted in as it comes (bits 3, 1 and 4 ours,
-; 0; ATN's bit 7 and the jumpers' leave by the shifts but for v_k). A, X, Y lost
-v_rx:     lda #0
-        sta $1800
+; v_rx: bytes from the C64 (v_sby) into (v_p),Y up to A (Y on: A there), each into v_ck by XOR; v_r1: one into
+; v_t. Per byte: ready (DATA let go), then its start (CLK low) and four bit pairs on CLK and DATA, 12 C64 cycles
+; apart; read 14, 26, 38, 50 cycles after the start's poll read (its latency up to 7: PAL's pairs are 12.18
+; drive cycles, NTSC's 11.73, the reads at least 1.3 us after a pair's change, 1.6 before the next), then busy
+; (DATA held). Each read shifted in as it comes (bits 3, 1 and 4 ours, 0; ATN's bit 7 and the jumpers' leave by
+; the shifts but for v_k). A, X lost
+v_r1:     lda #>v_t
+        sta v_p+1
+        ldy #<v_t
+        lda #<v_t + 1
+v_rx:     sta v_re+1
+        lda #0
+        sta v_p
+v_r2:     sta $1800               ; ready (A 0)
         lda $1800               ; ATN: back to the DOS
         bmi v_wat
         lda #4
@@ -737,13 +751,16 @@ v_r0:     bit $1800
         nop
         nop
         eor $1800               ; 50: CLK bit 2, DATA bit 0
-        ldy #2
-        sty $1800               ; busy
+        ldx #2
+        stx $1800               ; busy
         eor v_k
-        tay
+        sta (v_p),y
         eor v_ck
         sta v_ck
-        tya
+        lda #0
+        iny
+v_re:     cpy #0
+        bne v_r2
         rts
 ; v_dir: job 0's write without the job loop, when the head is on $06's track, the motor up and no step under
 ; way ($20: bit 4, the motor-off countdown, may be set). The header from $06/$07 and the disk's ID, our search

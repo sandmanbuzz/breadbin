@@ -224,3 +224,11 @@ start. DTB PAL (VICE, stock ROMs, each with its verify): skew 8 861 B/s, 9 1,322
 3 ms saved); skew 10's allocation has a 9-sector gap at each wrap (`$F11E`'s one fewer), which the block
 still misses now and then. Next: the drive's per-byte path (the receive inline, a `(zp),Y` store, the XOR in
 zero page), then the encode.
+
+The drive's receive inline (tip a96b518): `v_rx` takes the bytes into `(v_p),Y` up to an end (`v_p` is GCR
+scratch at `$52`, unused while receiving), `v_r1` one byte into `v_t`; from the last read to the next ready
+is now about 37 cycles (60 before). The C64 is the pacer again: 117 to 118 cycles a byte at the median, 137
+on average (the raster guard), the receive about 35 ms (43.3). The header wait grew by what was saved (the
+encode and the wait together 53.8 ms). DTB PAL (VICE, stock ROMs, each with its verify): skew 7 906 B/s, 8
+1,561, 9 and 10 2,007, 11 1,873. The default skew is now 10, a sector of margin over 9. Next: the encode
+(22.4 ms through `$F78F`), which now decides the skew.
