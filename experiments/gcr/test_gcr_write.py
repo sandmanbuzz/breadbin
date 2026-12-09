@@ -2606,6 +2606,23 @@ class Hook(unittest.TestCase):
         L = r["labels"]
         self.wait(v, lambda: self.peek(v, L["drdy"])[0] == 1, 120, "the install")
         self.assertEqual(self.peek(v, L["rg15"])[0], self.RG15, "the clock's RG")
+        if os.environ.get("HOOK_TRACE"):    # lab: trace exec points ("a;b", "8:a" the drive's): hits to stderr
+            for a in os.environ["HOOK_TRACE"].split(";"):
+                dev, _, a = a.rpartition(":")
+                v._cmd("device %s:" % (dev or "c"))
+                v._cmd("trace exec %s" % a)
+            v._cmd("device c:")
+            v._cmd("x")
+            cmd0 = v._cmd
+
+            def cmd_hits(c, *a, **k):
+                out = cmd0(c, *a, **k)
+                ls = out.splitlines()
+                for i, ln in enumerate(ls):
+                    if "(Trace" in ln:
+                        print("hit:", " | ".join(x.strip() for x in ls[i:i + 2]), file=sys.stderr)
+                return out
+            v._cmd = cmd_hits
         return v, r, prg
 
     def step(self, v, L, name=b"X", sa=0, xy=0x2000, ver=0, fill=True, dev=8, secs=300, edv=8):
@@ -3221,11 +3238,9 @@ class HookSave(HookRes):
             ch, got = d64lay.chain_of(img, b"F%d" % n)
             print("hooksave F%d: %d blocks, %s" % (n, len(ch), " ".join("%d/%d" % x for x in ch[:24])), file=sys.stderr)
             self.assertEqual(got, b"\x00\x20" + data[:n], "F%d on the disk" % n)
-        # the stock DOS's own: each exact 254-multiple (F252, F506) leaves its next block allocated (HookSaveRef:
-        # the ROM's SAVE of the same sizes finds two the same way; HookSaveCycle compares V with the ROM's)
-        bad = d64lay.validate(img)
-        self.assertEqual(len(bad), 2, "the disk as V finds it: %s" % bad)
-        self.assertTrue(all(b.endswith("used but free") for b in bad), "the disk as V finds it: %s" % bad)
+        # the stock DOS leaves the block after an exact 254-multiple (F252, F506) allocated (HookSaveRef finds two
+        # on the ROM's SAVE); Writer B changes block only when more comes, so V finds nothing
+        self.assertEqual(d64lay.validate(img), [], "the disk as V finds it")
 
 
 class HookSaveFull(HookSave):
@@ -3350,9 +3365,11 @@ class HookSaveCycle(HookSave):
     def test_cycle(self):
         fast = self.run_seq(False)
         rom = self.run_seq(True)
-        # Writer B's skew (6, the DOS's 10) puts blocks elsewhere: what V finds is compared by kind and count
-        strip = lambda l: (l[0], l[1], [x.split(": ")[0] + x[x.index(" used"):] for x in l[2]])
-        self.assertEqual(strip(fast), strip(rom), "the directory, the blocks free and V as after the ROM's SAVEs")
+        # the ROM's leaves a block allocated after a file of an exact 254-multiple ("used but free"), Writer B none:
+        # the same directory, those blocks more free, and a clean V
+        leak = [x for x in rom[2] if x.endswith("used but free")]
+        self.assertEqual((fast[0], fast[1], fast[2]), (rom[0], rom[1] + len(leak), []),
+                         "the directory, the blocks free and V as after the ROM's SAVEs, less its leaked blocks")
 
 
 class HookSaveBig(HookSave):
@@ -3398,6 +3415,49 @@ class HookSaveBig(HookSave):
         bad = d64lay.validate(img)
         print("hooksave big: V %s" % bad, file=sys.stderr)
         self.assertTrue(len(bad) <= 3 and all(b.endswith("used but free") for b in bad), "V: %s" % bad)
+
+
+    def test_after_load(self):
+        """DTB's order: the hook's LOAD first (srv5 left resident in drive 8), a blank disk, then the 177
+        blocks: the file closed in the directory, its bytes by its chain."""
+        v, r, prg = self.start("savel")
+        L = r["labels"]
+        sys.path.insert(0, LAB)
+        import d64lay
+        blank = os.path.join(os.path.dirname(r["img"]), "blank.d64")
+        with open(blank, "wb") as f:
+            f.write(d64lay.Disk(b"BLANK", b"BL").img)
+        end = 0x1000 + 177 * 254 - 2
+        try:
+            self.load(v, L, prg, "the hook's LOAD first")
+            data = bytes(random.Random(7).getrandbits(8) for _ in range(end - 0x1000))
+            self.poke(v, 0x1000, data)
+            self.poke(v, L["dsp01"], b"\x36")
+            v._cmd('attach "%s" 8' % blank)
+            v._cmd("x", wait=0.5)
+            self.poke(v, L["dnm"], b"S:BIG")                   # DTB scratches its file first
+            self.poke(v, L["dnl"], b"\x05")
+            self.poke(v, L["ddev"], b"\x08")
+            self.poke(v, L["dedv"], b"\x08")
+            self.poke(v, L["dp"], b"\x00")
+            self.poke(v, L["derr"], b"\x00\x00")
+            self.drun(v, L, 7, 30)
+            print("hooksave after load: scratch %r" % self.peek(v, L["derr"], 2), file=sys.stderr)
+            self.assertEqual(self.sv(v, L, b"BIG", start=0x1000, end=end, secs=400)[::2], (0, 0), "the fast SAVE")
+            v._cmd("detach 8")
+            time.sleep(1)
+        finally:
+            v.close()
+        with open(blank, "rb") as f:
+            img = f.read()
+        ent = [img[d64lay.offset(18, 1) + 32 * e:][:32] for e in range(8)]
+        print("hooksave after load: entries %s" % [(e[2], bytes(e[5:21]).rstrip(b"\xa0")) for e in ent if e[2]],
+              file=sys.stderr)
+        ch, got = d64lay.chain_of(img, b"BIG")
+        self.assertEqual((len(ch), got), (177, b"\x00\x10" + data), "BIG closed, its bytes")
+        if os.environ.get("HOOK_KEEP"):                     # lab: the disk for a look (a directory the test may write)
+            open(os.path.join(os.environ["HOOK_KEEP"], "big.d64"), "wb").write(img)
+        self.assertEqual(d64lay.validate(img), [], "the BAM and the directory as V would leave them")
 
 
 class HookSaveWP(HookSave):

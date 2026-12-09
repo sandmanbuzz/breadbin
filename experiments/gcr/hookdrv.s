@@ -16,7 +16,21 @@ ddw:    lda dgo
 dm0:    cmp #2
         bne dsv2
         jmp dsvx
-dsv2:
+dsv2:   cmp #7                  ; 7: OPEN 15,ddev,15,dnm (a DOS command), CLOSE 15, then the error channel
+        bne dsv7
+        lda dnl
+        ldx #<dnm
+        ldy #>dnm
+        jsr SETNAM
+        lda #15
+        tay
+        ldx ddev
+        jsr SETLFS
+        jsr OPEN
+        lda #15
+        jsr $ffc3
+        jmp dd5
+dsv7:
         cmp #1
         beq drx0
         sei

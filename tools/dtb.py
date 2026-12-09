@@ -15,6 +15,7 @@ JSON line per video standard and exits non-zero if any run or check fails.
 """
 import time
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -22,6 +23,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -173,6 +175,7 @@ def peek_ram(v, start, end):
 
 
 MONITOR_BEFORE_SAVE = []
+KEEP = []
 
 
 def benchmark(v, op, timeout):
@@ -202,7 +205,7 @@ def benchmark(v, op, timeout):
             pass
         v._running = False
         dump = [first.decode(errors="replace"), v._cmd("r")] + [v._cmd(f"m 8:{a:04x} {a + 0xff:04x}") for a in (0, 0x100, 0x200, 0x300)]
-        dump += [v._cmd("m 8:1800 180f"), v._cmd("m 8:1c00 1c0f"), v._cmd("bank ram"), v._cmd("m fba0 fd3f"),
+        dump += [v._cmd("m 8:1800 180f"), v._cmd("m 8:1c00 1c0f"), v._cmd("bank ram"), v._cmd("m fba0 feff"),
                  v._cmd("bank cpu")]
         v.sock.sendall(b"device 8:\n")                  # the drive's registers (its prompt is not _cmd's)
         time.sleep(1)
@@ -263,7 +266,9 @@ def run_one(std, loader, install, timeout, allow_stock_load=False, allow_stock_s
         out = {"std": std, "dtb_version": "1.1", "dtb_zip_sha256": SHA256,
                "loader": os.path.basename(loader) if loader else "none",
                **rom_configuration()}
-        with vicetest.Vice(boot, extra=extra, boot_device=None) as v:
+        with contextlib.ExitStack() as keep, vicetest.Vice(boot, extra=extra, boot_device=None) as v:
+            if KEEP:                # --keep DIR: the disk as the SAVE left it (VICE quit first), also after a hang
+                keep.callback(shutil.copy, blank, os.path.join(KEEP[0], f"dtb-{std}.d64"))
             v.wait_for("ready.", timeout=30)
             stock_vectors = vectors(v)
             if loader:
@@ -319,6 +324,7 @@ def run_one(std, loader, install, timeout, allow_stock_load=False, allow_stock_s
             for c in MONITOR_BEFORE_SAVE:   # --monitor: e.g. a watchpoint for a hang (the dump shows where it stopped)
                 print(v._cmd(c).strip(), file=sys.stderr)
             out["save"] = benchmark(v, "save", timeout)
+            print("save:", out["save"], file=sys.stderr)
             check_clock(v, hz, "SAVE")
             after_save = vectors(v)
             if loader and after_save != active_vectors:
@@ -363,10 +369,12 @@ def main(argv=None):
     r.add_argument("--min-save-bps", type=int,
                    help="fail if measured SAVE throughput is below this floor")
     r.add_argument("--timeout", type=int, default=600, help="host seconds per step")
+    r.add_argument("--keep", help="a directory to copy the benchmark's disk into after the run (debugging)")
     r.add_argument("--monitor", action="append", default=[],
                    help="a VICE monitor command sent just before the SAVE (debugging; repeatable)")
     a = ap.parse_args(argv)
     MONITOR_BEFORE_SAVE[:] = getattr(a, "monitor", [])
+    KEEP[:] = [a.keep] if getattr(a, "keep", None) else []
     for name in ("min_load_bps", "min_save_bps"):
         value = getattr(a, name, None)
         if value is not None and value <= 0:

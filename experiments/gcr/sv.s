@@ -5,10 +5,12 @@
 ; write job into the stack page ($0146) by M-W, started by M-E. The body comes in blocks (v_sd0..: a count, the
 ; bytes, their XOR): the drive's ready (CLK low), the C64's answer, then per byte four bit pairs on CLK and DATA
 ; 12 C64 cycles apart from a start edge (v_sby, v_rx), under a raster guard with sprites off. A bad XOR: both
-; lines let go, and the block again (v_RT tries, then 25). Each full buffer goes through the DOS's own block
-; change at our skew (v_blk: the next block allocated in the BAM, this one linked and written by job 0 with no
-; verify revolution, the DOS's double buffer kept), so the result is the stock SAVE's chain and bytes. CLOSE 1
-; (the DOS's) writes the last block, the entry and the BAM. Before the OPEN, M-R finds buffers 0 and 1 free
+; lines let go, and the block again (v_RT tries, then 25). A full buffer goes through the DOS's own block change
+; at our skew when the next block's count says more comes (v_blk: the next block allocated in the BAM, this one
+; linked and written by job 0 with no verify revolution, one buffer: the DOS's double buffer would take the BAM's),
+; so a file that ends on a block's last byte allocates nothing past it and the result is the stock SAVE's chain
+; and bytes. The BAM goes to disk once, at CLOSE ($02F9 bit 6, v_wgo), not at each track change. CLOSE 1 (the
+; DOS's) writes the last block, the entry and the BAM. Before the OPEN, M-R finds buffers 0 and 1 free
 ; (bufuse $024F bits 0, 1), and v_wcl marks them used, so neither the OPEN nor the second write buffer lands on
 ; the writer; v_wfix gives them back on every way out (a DOS error inside the block change never returns: the C64
 ; times out and runs v_wfe by M-E, which raises the same error again). Not for us (V, the original ISAVE, as if
@@ -35,6 +37,12 @@ v_RT    = 4                     ; a block's tries
 .ifndef v_SK
 v_SK    = 6                     ; Writer B's skew: the next block this many sectors on
 .endif
+; Our zero page: the caller's $02 and $FB-$FE are set aside with the rest (hm9) and put back on every way out
+sv_e0   = $02                   ; rderr: the error's two digits
+v_sv    = $fb                   ; v_sby: the byte
+v_wc    = $fc                   ; the block's count
+v_cx    = $fd                   ; the block's XOR
+v_n1    = $fe                   ; v_sto: the number being read
 svsrc:
         .org UT1
 svo:    ldy #15                 ; no wildcard (the DOS's to refuse)
@@ -166,19 +174,23 @@ v_sr:     jsr v_rdy
         sta v_cx
         lda v_wc
         jsr v_sby
-        bcs v_gu
-        ldy #0
+        bcs v_sto
         lda v_wc
         beq v_sd6
+        lda #$80                ; the drive's ready for the first byte: after its block change (v_wt's time)
+        tax
+        jsr v_wt
+        bcs v_sto
+        ldy #0
 v_sd2:    lda ($ac),y
         jsr v_sby
-        bcs v_gu
+        bcs v_sto
         iny
         cpy v_wc
         bne v_sd2
 v_sd6:    lda v_cx
         jsr v_sby
-        bcs v_gu
+        bcs v_sto
         lda #$80                ; DATA let go (a good block's comes after its write)
         tax
         jsr v_wt
@@ -190,9 +202,7 @@ v_sd6:    lda v_cx
         bcs v_sto
         dec v_rt
         bne v_sr
-v_gu:     lda #$25                ; no good block in v_RT, or the drive out of step: 25, WRITE ERROR
-        sta v_gf
-        bne v_sto
+        beq v_sto               ; no good block in v_RT tries: the drive's error, or 25 (v_se3)
 v_sd7:    lda v_wc
         beq v_sd4                 ; the end taken
         clc
@@ -257,14 +267,13 @@ v_se2:    and #$0f                ; n1 = 10 n1 + digit (garbage in the text fiel
         sta v_n1
         jmp v_se1
 v_se3:    jsr unt
-        lda v_gf                  ; given up: 25 in place of the channel's (its "00, OK")
-        beq v_se6
+        lda v_er                  ; "00, OK" (given up, or the drive late): 25, WRITE ERROR, never a success
+        bne v_se6
+        lda #$25
         sta v_er
-v_se6:    lda v_er
-        beq v_se5
-        lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
+v_se6:    lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
         sta v_st
-v_se5:    ldx #v_sme - svst         ; M-E v_wfe, the error, its track and sector after it ($0205-$0207)
+        ldx #v_sme - svst         ; M-E v_wfe, the error, its track and sector after it ($0205-$0207)
         jsr kss
         lda #<v_wfe
         jsr kout
@@ -341,9 +350,11 @@ v_dl:     pha
         lda v_sb
         sta $dd00
 v_ry1:    rts
-; v_wt: until ($DD00 & X) = A, about 1.8 s (a block's write and the next allocation well inside). C set: not in time
+; v_wt: until ($DD00 & X) = A, about 6 s (a block change that writes the BAM: 1.6 s from track 17 under DTB,
+; more farther off). C set: not in time. Y lost
 v_wt:     sta v_wv
         stx v_wm
+        ldy #4
         lda #0
         sta v_t0
         sta v_t1
@@ -354,6 +365,8 @@ v_wt1:    lda $dd00
         dec v_t0
         bne v_wt1
         dec v_t1
+        bne v_wt1
+        dey
         bne v_wt1
         sec
         rts
@@ -471,7 +484,6 @@ v_blk:    jsr $df93
         bne v_b1
         inc $bb,x
 v_b1:
-        jsr $cf1e               ; the DOS's double buffer: CLOSE goes back to this one if the next stays empty
         jsr $d6d0               ; the channel at the next block
         lda #2
         jmp $d4c8
@@ -504,6 +516,8 @@ v_wcl:    lda $69                 ; the DOS's interleave, for v_wfix
         rts
 v_wgo:    lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
         sta $69
+        lda #$40                ; the BAM to disk at CLOSE, not at each track change: $EFF1 skips it with bit 6
+        sta $02f9               ; set, as in the DOS's scratch and validate (the M-E's end, $C194, zeroes it)
         lda $022c               ; SA 1's channel
         and #$0f
         sta $82
@@ -541,6 +555,14 @@ v_w0:     lda $1800               ; the C64's DATA let go
         sta v_wn
         tay
         beq v_w4
+        ldx v_bx                ; bytes for a full buffer: its block change first, so a file that ends on a
+        lda $99,x               ; block's last byte allocates no block past it (CLOSE writes the full one)
+        bne v_w3
+        cli
+        jsr v_blk
+        sei
+        lda #2                  ; the pointer v_blk left (a bad XOR puts it back)
+        sta v_bp
 v_w3:     jsr v_rx
         ldx v_bx
         sta ($99,x)             ; as the DOS's $CFF1
@@ -552,13 +574,13 @@ v_w4:     jsr v_rx                ; the XOR
         ldy v_ck
         bne v_bad
         tay
-        beq v_we
-        ldx v_bx
-        lda $99,x
         bne v_wnx
-        cli
-        jsr v_blk
-        jmp v_wnx
+v_we:     lda #$08                ; the end: ready, the C64's answer, then v_wfix
+        sta $1800
+        jsr v_wdl
+v_wat:    ldx v_sp
+        txs
+        jmp v_wfix
 v_bad:    lda #0                  ; both let go
         sta $1800
         jsr v_wdl
@@ -566,12 +588,6 @@ v_bad:    lda #0                  ; both let go
         lda v_bp
         sta $99,x
         jmp v_wnx
-v_we:     lda #$08                ; the end: ready, the C64's answer, then v_wfix
-        sta $1800
-        jsr v_wdl
-v_wat:    ldx v_sp
-        txs
-        jmp v_wfix
 ; v_wdl: the C64's DATA low (ATN: back to the DOS)
 v_wdl:    lda $1800
         bmi v_wat
@@ -762,31 +778,25 @@ v_nto:  .byte 0
 v_nch:  .byte 0
 v_er:   .byte 0                 ; v_sto: the error, its track and sector (v_wfe's order)
 v_n0:   .byte 0
-v_n1:   .byte 0
 v_tm:   .byte 0
 v_st:   .byte 0                 ; ST at the end
 rml:    .byte 0                 ; the length (the gate's)
 rmh:    .byte 0
-v_sb:     .byte 0                 ; $DD00's bank bits and TXD
-v_sv:     .byte 0
+v_sb:     .byte 0                 ; $DD00's bank bits and TXD (absolute: v_sby's timed ORAs)
 v_sx:     .byte 0                 ; v_sby: the start
 v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
 v_s1:     .byte 0                 ; v_sby: the symbols
 v_s2:     .byte 0
 v_s3:     .byte 0
 v_s4:     .byte 0
-v_cx:     .byte 0                 ; the block's XOR
 v_rt:     .byte 0                 ; the block's tries left
-v_gf:     .byte 0                 ; given up: 25
 v_wv:     .byte 0                 ; v_wt: the value, the mask
 v_wm:     .byte 0
 v_ud:     .byte 0
 v_dh:     .byte 0
 v_wl:     .byte 0
-v_wc:     .byte 0
 v_t0:     .byte 0
 v_t1:     .byte 0
-sv_e0:  .byte 0
 sv_kx:  .byte 0
 sv_ky:  .byte 0
 svend:

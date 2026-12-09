@@ -131,6 +131,8 @@ set -- "$img" "$@"
 # lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through
 for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v}\" \"\$@\""; done
 [ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
+# BREADBIN_CI_OUT=<dir>: a host directory the container may write, at /out (e.g. DTB_ARGS="--keep /out")
+[ -n "${BREADBIN_CI_OUT:-}" ] && set -- -v "$(cd "$BREADBIN_CI_OUT" && pwd):/out" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.
 rev=${BUILDREV:-$(make -s -C "$repo" --no-print-directory print-buildrev 2>/dev/null || echo unknown)}
