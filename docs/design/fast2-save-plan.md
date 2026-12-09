@@ -200,3 +200,9 @@ Choices for the encode, from these numbers:
   (GCR output overwrites bytes 0 and 1 by then). The last block of the file, which the DOS's CLOSE writes,
   must stay plain: the C64 marks it.
 - **A faster encoder before the write**: about 10 ms with tables, which the drive has no room for.
+
+Checked (tip fc72f85, the same test): 205 drive cycles of plain delay after every fourth received byte
+(a stand-in for `$F6D0`'s group) made write plus receive 15 ms longer (55.3 to 70.3 ms, median of 400
+blocks). The receive is paced by the drive's own per-byte loop, not by the C64, so an encode inside it
+is not free. The receive's own cost (about 180 cycles a byte: the ready and busy stores, the ATN test,
+`v_k`, the running XOR, `($99,X)`'s pointer, the call) is the next lever, ahead of where the encode runs.
