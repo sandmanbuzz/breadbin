@@ -40,17 +40,7 @@ ent:    sei
         lda #>IMGB
         sta zp + 1
         dec $01
-        ldx #>(BOOTN + IMGN + FASTN + 255)
-        jsr icp
-        lda #<svsrc             ; the SAVE's code (sv.s) against the top
-        sta src
-        lda #>svsrc
-        sta src + 1
-        lda #<SVB
-        sta zp
-        lda #>SVB
-        sta zp + 1
-        ldx #SVS
+        ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + 255) ; the SAVE's code (sv.s) right after: SVB
         jsr icp
         inc $01
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
@@ -263,4 +253,3 @@ IMGN    = * - img
 fast:   .incbin "ld_fast.bin"   ; srv5's fast stage (fs5.s: hookres's hfst)
 FASTN   = * - fast
 .include "sv.s"
-.assert IMGB + BOOTN + IMGN + FASTN <= SVB, error, "hook: the drive side under I/O meets the SAVE's code"

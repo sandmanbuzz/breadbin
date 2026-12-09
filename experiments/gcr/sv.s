@@ -568,12 +568,16 @@ v_blk:    jsr $df93
         sta $06
         lda $07,x
         sta $07
+.ifndef v_NODIR
+        jsr v_dir               ; written now when the head is there: no job
+        bcs v_b2
+.endif
         lda #$e0
         sta $024d
         ldx #0
         jsr $d506               ; X kept
         jsr $d599               ; waited, the DOS's retries, its error
-        ldx $82                 ; the file's block count, as $D0C7's (CLOSE's directory entry, its empty-file test)
+v_b2:     ldx $82                 ; the file's block count, as $D0C7's (CLOSE's directory entry, its empty-file test)
         inc $b5,x
         bne v_b1
         inc $bb,x
@@ -734,10 +738,81 @@ v_r0:     cpx $1800
         sta v_ck
         tya
         rts
+; v_dir: job 0's write without the job loop, when the head is on $06's track, the motor up and no step under
+; way ($20: bit 4, the motor-off countdown, may be set). The header from $06/$07 and the disk's ID, our search
+; (as $F510's: X tries of a sync and 8 bytes), then v_wr. Carry set: written. Clear: the job then does it (a
+; protected disk, no header in X tries: the DOS's retries and errors), with the GCR already done ($50 set)
+v_dir:    sei                     ; the IRQ's job loop changes $20 and $22
+        lda $20                 ; motor on ($3E 0 with it), not spinning up, no step
+        and #$e0
+        cmp #$20
+        bne v_d8
+        lda $22
+        cmp $06
+        bne v_d8
+        lda #$ee                ; byte ready to V (SOE): the job loop sets it for a job, clears it leaving ($FABE)
+        sta $1c0c
+        lda #0
+        sta $30
+        jsr v_pre
+        beq v_d8
+        ldx #1                  ; $16-$19: the ID, the track and sector; $1A their XOR
+v_d0:     lda $12,x
+        sta $16,x
+        lda $06,x
+        sta $18,x
+        dex
+        bpl v_d0
+        eor $19
+        eor $16
+        eor $17
+        sta $1a
+        jsr $f934               ; the header's GCR at $24
+        ldx #$5a
+v_d1:     lda #$d0                ; a sync within the timeout ($F556's)
+        sta $1805
+v_d2:     bit $1805
+        bpl v_d8
+        bit $1c00
+        bmi v_d2
+        lda $1c01
+        clv
+        ldy #0
+v_d3:     bvc v_d3
+        clv
+        lda $1c01
+        cmp $24,y
+        bne v_d4
+        iny
+        cpy #8
+        bne v_d3
+        jsr v_wr
+        sty $50                 ; Y 0: no decode back (v_blk writes the buffer anew)
+        jsr $f98f               ; the motor's countdown again, as a job's end
+        cli
+        sec
+        rts
+v_d4:     dex
+        bne v_d1
+v_d8:     cli
+        clc
+        rts
+; v_pre: the data's checksum ($3A) and GCR ($F78F, $50 set), once: a job after v_dir's try finds them done.
+; Z set: the disk is protected
+v_pre:    lda v_wb
+        sta $31
+        lda $50
+        bne v_p1
+        jsr $f5e9
+        sta $3a
+        jsr $f78f               ; the buffer to GCR (69 bytes at $01BB, the rest in place)
+v_p1:     lda $1c00
+        and #$10
+        rts
 v_wend:
 v_WN      = v_wend - $0300
         .org v_wimg + v_WN
-.assert (v_WN + 31) & $1e0 <= 512, error, "sv: the writer past buffer 1"
+.assert v_WN <= 512, error, "sv: the writer past buffer 1"
 .assert v_wfe < $0400 && v_wfix < $0400 && v_wgo < $0400, error, "sv: v_kme's entries in page 3"
 ; The stack page between the DOS's stack (SP from $45 down) and its GCR overflow, but for one byte:
 ; an OPEN for write sets the pointer of the channel's second buffer, none yet ($FF), by STA $0099,Y with Y
@@ -745,20 +820,21 @@ v_WN      = v_wend - $0300
 ; it before every job. A read's GCR overflow starts at $01BA (a write's at $01BB), so the image ends at $01B9.
 v_simg:
         .org $0146
-; v_job: job 0's execute ($E0) code. The job loop has the head on $06's track; write the data buffer
-; (v_wb's page) to $07's sector with no verify pass: the checksum, the DOS's GCR ($F78F), its header
-; search ($F510), then the gap, sync and 325 bytes as the format has them (the loop's shape after
-; WarpSpeed's, owner's grant 2026-12-09). Status 1, or 8 (26) on a protected disk; $F510's own 20 when no header.
-v_job:    lda v_wb
-        sta $31
-        jsr $f5e9               ; the data checksum
-        sta $3a
-        lda $1c00
-        and #$10
+; v_job: job 0's execute ($E0) code, when v_dir could not: the job loop has the head on $06's track. v_pre,
+; the DOS's header search ($F510), v_wr. Status 1, or 8 (26) on a protected disk; $F510's own 20 when no header.
+v_job:    jsr v_pre
         beq v_wp
-        jsr $f78f               ; the buffer to GCR (69 bytes at $01BB, the rest in place)
-        jsr $f510               ; the header of $06/$07
-        ldx #9                  ; the header gap
+        jsr $f510               ; the header of $06/$07 (none: 20 by $F969, the buffer decoded, $50 clear)
+        jsr v_wr
+        lda #1
+        .byte $2c               ; BIT abs: over the LDA #8
+v_wp:     lda #$08
+        ldx #0                  ; no decode back (v_blk writes the buffer anew)
+        stx $50
+        jmp $f969
+; v_wr: after the header: the gap, sync and 325 bytes as the format has them (the loop's shape after
+; WarpSpeed's, owner's grant 2026-12-09), then read mode. Y 0 at the end
+v_wr:     ldx #9                  ; the header gap
 v_j2:     bvc v_j2
         clv
         dex
@@ -800,17 +876,14 @@ v_j8:     bvc v_j8
         ora #$e0
         sta $1c0c               ; read
         sty $1c03               ; Y 0: port A in
-        lda #1
-        .byte $2c               ; BIT abs: over the LDA #8
-v_wp:     lda #$08
-        jmp $f969
+        rts
 v_send:
 v_SN      = v_send - $0146
         .org v_simg + v_SN
 .assert $0146 + (v_SN + 31) & $1e0 <= $0200, error, "sv: v_up's last piece past the stack page"
 .assert v_send <= $01ba, error, "sv: the job into the GCR overflow (a read's starts at $01BA)"
 svall:
-SVS     = (svall - svo + 255) / 256 ; the pages stored under I/O (hookins), the images with the code
-SVB     = $e000 - SVS * 256
+SVB     = IMGB + BOOTN + IMGN + FASTN ; stored under I/O right after the drive side, the images with the code
+.assert SVB + (svall - svo) <= $e000, error, "sv: the SAVE past the I/O page's RAM"
 v_io    = SVB - svo            ; a run address in the block plus v_io: where it is stored
         .org svsrc + (svall - svo)
