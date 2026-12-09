@@ -232,3 +232,19 @@ on average (the raster guard), the receive about 35 ms (43.3). The header wait g
 encode and the wait together 53.8 ms). DTB PAL (VICE, stock ROMs, each with its verify): skew 7 906 B/s, 8
 1,561, 9 and 10 2,007, 11 1,873. The default skew is now 10, a sector of margin over 9. Next: the encode
 (22.4 ms through `$F78F`), which now decides the skew.
+
+The whole file (tip a96b518, `HookSaveBig`, skew 11, `HOOK_TRACE` on the C64's `v_sl`; 433 blocks): 407 of
+the block-to-block intervals are exactly 11 sectors, each track change 24 to 25 (234 ms against 105: the
+seek and the first block's work push it past sector 0 of the new track, which costs about a revolution
+under VICE, whose tracks are aligned; on a disk the 1541 formatted the alignment is arbitrary, so about half
+a revolution on average). For DTB at skew 10 (177 blocks, 8 track changes) that is about 16.9 s of data
+phase, about 1 s of track changes and 2.6 s fixed (upload 1.17 s, OPEN 1.45 s) of 22.4 s.
+
+The skew rule at the wrap: `$F11E` adds the interleave to the sector and, when the sum passes the track's
+last sector, takes the track's sector count off and one more (`$F173`), so the gap after a wrap is the skew
+less one. That gap decides which skew works: at skew 8 it is 7 sectors (66.6 ms), less a sector's write
+(9.5 ms), against about 62.4 ms of work, and the block misses. Levers, in order of size: the C64 encodes
+(skew 8, about 12% on the data phase), a 2-byte transfer window (skew 7 with the encode, about 28%), the
+first sector of a new track chosen from the first header seen after the seek (about half a revolution per
+track change on a real disk), a wrap that keeps the full skew (about 7%, 22 drive bytes), and the upload
+(with fast2's priming of the drive code).
