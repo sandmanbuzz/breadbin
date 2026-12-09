@@ -39,7 +39,7 @@ v_SK    = 11                    ; the next block this many sectors on ($F11E: on
 .endif
 ; Our zero page: the caller's $02 and $FB-$FE are set aside with the rest (hm9) and put back on every way out
 sv_e0   = $02                   ; rderr: the error's two digits
-v_sv    = $fb                   ; v_sby: the byte
+v_to    = $fb                   ; v_sby: the ready's wait
 v_wc    = $fc                   ; the block's count
 v_cx    = $fd                   ; the block's XOR
 v_n1    = $fe                   ; v_sto: the number being read
@@ -152,7 +152,7 @@ sg4:    lda #$61                ; the load address, by the DOS's own path
         and #$07
         sta v_sb
         ora #$10
-        sta v_sx                  ; v_sby's start: CLK low
+        sta v_sxi+1               ; v_sby's start: CLK low
         ldx #15                   ; v_sby's symbols with the bank bits: v_ta of a nibble's bits 3/1, v_tb of 2/0
 v_sd9:    lda v_tab,x
         ora v_sb
@@ -166,11 +166,12 @@ v_sd9:    lda v_tab,x
         sta v_tb,x
         dex
         bpl v_sd9
-        lda $d011                 ; v_sby's guard: YSCROLL + 1
+        lda $d011                 ; v_sby's guard: (line + 1 - YSCROLL) & 6 not 0
         and #7
+        eor #7
         clc
-        adc #1
-        sta v_ys
+        adc #2
+        sta v_sk+1
         lda #0                    ; no sprite DMA in v_sby's stores (hout puts them back); the screen stays on
         sta $d015
         lda #252                ; the first block's room: link, load address
@@ -193,26 +194,29 @@ v_sd1:  inc v_nch
 ; go, the block again, v_RT times at most)
 v_sr:     jsr v_rdy
         bcs v_sto
-        lda #0
-        sta v_cx
         lda v_wc
-        jsr v_sby
+        jsr v_s1
         bcs v_sto
-        lda v_wc
+        lda v_wc                ; the XOR of the count and the bytes, in the drive's block change
+        sta v_cx
         beq v_sd6
+        ldy v_wc
+        dey
+        beq v_sd8
+v_sd2:  eor ($ac),y
+        dey
+        bne v_sd2
+v_sd8:  eor ($ac),y
+        sta v_cx
         lda #$80                ; the drive's ready for the first byte: after its block change (v_wt's time)
         tax
         jsr v_wt
         bcs v_sto
-        ldy #0
-v_sd2:    lda ($ac),y
-        jsr v_sby
+        ldy #0                  ; C clear (v_wt)
+        jsr v_sl
         bcs v_sto
-        iny
-        cpy v_wc
-        bne v_sd2
 v_sd6:    lda v_cx
-        jsr v_sby
+        jsr v_s1
         bcs v_sto
         lda #$80                ; DATA let go (a good block's comes after its write)
         tax
@@ -414,64 +418,70 @@ v_wt1:    lda $dd00
         rts
 v_wt2:    clc
         rts
-; v_sby: A to the drive (v_rx), into v_cx by XOR; Y kept. The nibbles first (X the high one, v_lo the low),
-; then the drive's ready (both let go; CLK low: out of step, C set, as no ready in about 4 ms), then a raster
-; line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the read), then the start (CLK
-; low) 14 cycles after the read and the symbols (v_ta, v_tb of each nibble) 12 apart, the last at 62, all let
-; go 12 after it. C clear
-v_sby:    sta v_sv
-        eor v_cx
-        sta v_cx
-        lda v_sv
+; v_sby: bytes to the drive (v_rx): v_sl ($AC),Y.. up to v_wc - 1 (C clear), v_s1 A alone. The nibbles first (X
+; the high one, v_lo the low), then the drive's ready (both let go; CLK low: out of step, C set, as no ready in
+; about 4 ms), then a raster line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the
+; read), then the start (CLK low) 12 cycles after the read and the symbols (v_ta, v_tb of each nibble) 12 apart,
+; the last at 60, all let go 12 after it. C clear
+v_s1:   ldy v_wc
+        dey
+        clc
+        .byte $2c               ; over the LDA
+v_sl:   lda ($ac),y
+        tax
         and #$0f
         sta v_lo
-        lda v_sv
+        txa
         lsr
         lsr
         lsr
         lsr
         tax
-        sty v_y
-        ldy #0
-v_sy1:    bit $dd00
-        bvc v_sy3                 ; CLK low
-        bmi v_sy2
-        dey
-        bne v_sy1
-v_sy3:    ldy v_y
-        sec
-        rts
-v_sy2:    ldy v_sx
-        sec
-v_sy4:    lda $d012
-        sbc v_ys
-        and #7
-        cmp #6
-        bcs v_sy4
-        sty $dd00               ; 14: the start
+        bit $dd00
+        bvc v_sq                ; CLK low
+        bpl v_sw
+v_sg:   lda $d012               ; C clear
+v_sk:   adc #0                  ; 1 - YSCROLL (v_sd9's)
+        and #6
+        beq v_sz
+v_sxi:  lda #0                  ; the start (v_sd9's)
+        sta $dd00               ; 12: the start
         lda v_ta,x
         nop
         nop
-        sta $dd00               ; 26
+        sta $dd00               ; 24
         lda v_tb,x
         ldx v_lo
-        sta $dd00               ; 38
+        sta $dd00               ; 36
         lda v_ta,x
         nop
         nop
-        sta $dd00               ; 50
+        sta $dd00               ; 48
         lda v_tb,x
         nop
         nop
-        sta $dd00               ; 62
+        sta $dd00               ; 60
         lda v_sb
         nop
         nop
-        sta $dd00               ; 74: let go
-        ldy v_y
+        sta $dd00               ; 72: let go
+        iny
+        cpy v_wc
+        bne v_sl
         clc
         rts
-.assert >v_sy4 = >(v_sy4 + 51), error, "sv: v_sby's timed part across a page (its BCS)"
+v_sz:   clc
+        bcc v_sg
+v_sw:   lda #0                  ; the ready: about 4 ms
+        sta v_to
+v_sw1:  bit $dd00
+        bvc v_sq
+        bmi v_sg
+        dec v_to
+        bne v_sw1
+v_sq:   sec
+        rts
+.assert >v_sxi = >(v_sxi + 50), error, "sv: v_sby's timed part across a page"
 ; CLK $10 and DATA $20 of a nibble's bits 3 and 1 (its bits 2 and 0: the nibble shifted once)
 v_tab:
 .repeat 16, n
@@ -546,10 +556,7 @@ v_st:   .byte 0                 ; ST at the end
 rml:    .byte 0                 ; the length (the gate's)
 rmh:    .byte 0
 v_sb:     .byte 0                 ; $DD00's bank bits and TXD (absolute: v_sby's timed ORAs)
-v_sx:     .byte 0                 ; v_sby: the start
-v_ys:     .byte 0                 ; v_sby: YSCROLL + 1
-v_lo:     .byte 0                 ; v_sby: the low nibble (absolute: its timed LDX), Y
-v_y:      .byte 0
+v_lo:     .byte 0                 ; v_sby: the low nibble (absolute: its timed LDX)
         .res (- *) & 15           ; v_ta and v_tb on 16: neither across a page
 v_ta:     .res 16                 ; v_sby: the symbols with the bank bits (v_sd9)
 v_tb:     .res 16
