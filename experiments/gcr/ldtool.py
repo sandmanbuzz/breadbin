@@ -60,6 +60,7 @@ def assemble(tmp, defs):
     with open(cfg, "w") as f:
         f.write("MEMORY { M: start=$0000, size=$10000, file=%O; }\nSEGMENTS { CODE: load=M, type=rw; }\n")
     subprocess.run(["ca65", "-g", "-I", tmp, "-I", LAB, "--bin-include-dir", tmp] + ["-D" + d for d in defs] +
+                   (["-l", os.environ["LDTOOL_LIST"]] if os.environ.get("LDTOOL_LIST") else []) +
                    [os.path.join(LAB, "ld.s"), "-o", obj], check=True)
     subprocess.run(["ld65", "-C", cfg, obj, "-o", bin_, "-Ln", lbl], check=True)
     with open(bin_, "rb") as f:

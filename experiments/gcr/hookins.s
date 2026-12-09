@@ -42,6 +42,16 @@ ent:    sei
         dec $01
         ldx #>(BOOTN + IMGN + FASTN + 255)
         jsr icp
+        lda #<svsrc             ; the SAVE's code (sv.s) against the top
+        sta src
+        lda #>svsrc
+        sta src + 1
+        lda #<SVB
+        sta zp
+        lda #>SVB
+        sta zp + 1
+        ldx #SVP
+        jsr icp
         inc $01
         lda $0330               ; ILOAD: the ROM's (or whoever hooked it before us); if it is us already, the
         ldx $0331               ; live stub's orig (read before the copy below replaces it)
@@ -252,4 +262,5 @@ img:    .incbin "ld_img.bin"
 IMGN    = * - img
 fast:   .incbin "ld_fast.bin"   ; srv5's fast stage (fs5.s: hookres's hfst)
 FASTN   = * - fast
-.assert IMGB + BOOTN + IMGN + FASTN <= $e000, error, "hook: the drive side under I/O"
+.include "sv.s"
+.assert IMGB + BOOTN + IMGN + FASTN <= SVB, error, "hook: the drive side under I/O meets the SAVE's code"

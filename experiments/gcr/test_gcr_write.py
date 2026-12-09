@@ -3123,7 +3123,7 @@ class HookSave(HookRes):
     same C, A, ST and error channel for a new file, an existing one, a missing device and a broken signature,
     with the file as saved and the hook's LOAD unharmed after."""
 
-    def sv(self, v, L, name, end=0x2300, dev=8, stock=False):
+    def sv(self, v, L, name, end=0x2300, dev=8, stock=False, start=0x2000):
         """SAVE name from $2000 to end on dev by the driver (through ISAVE as installed, or the ROM's own)."""
         vec = self.peek(v, 0x0332, 2)
         if stock:
@@ -3131,7 +3131,7 @@ class HookSave(HookRes):
         self.poke(v, L["dsnd"], bytes([end & 255, end >> 8]))
         self.poke(v, L["dnm"], name)
         self.poke(v, L["dnl"], bytes([len(name)]))
-        self.poke(v, L["dfil"], bytes([0, dev, 0, 0, 0x00, 0x20]))
+        self.poke(v, L["dfil"], bytes([0, dev, 0, 0, start & 255, start >> 8]))
         self.poke(v, L["dedv"], bytes([dev]))
         self.poke(v, L["derr"], b"\x00\x00")
         self.drun(v, L, 2, 120)
@@ -3150,7 +3150,8 @@ class HookSave(HookRes):
             self.assertEqual(self.peek(v, L["sorig"], 2), bytes([0xED, 0xF5]), "sorig the ROM's ISAVE")
             data = bytes((i * 7 + 3) & 255 for i in range(0x300))
             self.poke(v, 0x2000, data)
-            self.assertEqual(self.sv(v, L, b"S"), (0, self.sv(v, L, b"R", stock=True)[1], 0, b"00"), "a new file")
+            self.assertEqual(self.sv(v, L, b"R", stock=True)[::2], (0, 0), "the ROM's SAVE")
+            self.assertEqual(self.sv(v, L, b"S")[::2], (0, 0), "a new file (the fast path's)")
             self.assertEqual(self.sv(v, L, b"S"), self.sv(v, L, b"R", stock=True), "an existing file (63)")
             self.assertEqual(self.sv(v, L, b"S", dev=9), self.sv(v, L, b"R", dev=9, stock=True), "no device 9")
             sig = self.peek(v, L["hsig"], 1)
@@ -3168,6 +3169,53 @@ class HookSave(HookRes):
             self.poke(v, 0x0330, hook)
         finally:
             v.close()
+
+
+    def test_fast(self):
+        """The fast path (no fallback: sorig counts them) for 1, 2, 252-254, 506-507 bytes and 32 KB: each file
+        on the disk byte-exact by its chain, read back by the ROM's LOAD (the small), the disk as V would
+        find it after the lot and a ROM SAVE after them (the DOS's BAM ours after I0)."""
+        v, r, prg = self.start("savef")
+        L = r["labels"]
+        sizes = (1, 2, 252, 253, 254, 506, 507, 0x8000)
+        rnd = random.Random(7)
+        data = bytes(rnd.getrandbits(8) for _ in range(0x8000))
+        try:
+            self.poke(v, 0x2000, data)
+            self.poke(v, 0x03e0, bytes([0xEE, 0xEF, 0x03, 0x4C, 0xED, 0xF5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+            self.poke(v, L["sorig"], bytes([0xE0, 0x03]))      # the ROM's ISAVE, counted in $03EF
+            for n in sizes:
+                got = self.sv(v, L, b"F%d" % n, end=0x2000 + n)
+                print("hooksave F%d: fallbacks %d, %s" % (n, self.peek(v, 0x03ef)[0], " ".join(
+                    "%s %02x" % (k, self.peek(v, L[k])[0]) for k in ("nb", "dt", "ds", "eo", "ct", "cs", "sv_tl", "th"))),
+                    file=sys.stderr)
+                self.assertEqual((got[0], got[2], got[3]), (0, 0, b"00"), "%d bytes" % n)
+                self.assertEqual(self.peek(v, 0x03ef)[0], 0, "%d bytes: the fast path" % n)
+            self.assertEqual(self.sv(v, L, b"B", end=0xc000, start=0xbf00)[::2], (0, 0), "under BASIC")
+            self.assertEqual(self.peek(v, 0x03ef)[0], 1 if self.peek(v, L["hs01"])[0] & 3 == 3 else 0, "under BASIC")
+            self.poke(v, L["sorig"], bytes([0xED, 0xF5]))
+            self.assertEqual(self.sv(v, L, b"Z", end=0x2100, stock=True)[::2], (0, 0), "a ROM SAVE after")
+            hook = self.peek(v, 0x0330, 2)
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            for n in sizes[:-1]:
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, name=b"F%d" % n, xy=0x6000, fill=False, edv=8, secs=300)
+                self.assertEqual((rec["c"], rec["err"], rec["xy"]), (0, b"00", 0x6000 + n), "the ROM's LOAD of F%d" % n)
+                self.assertEqual(self.peek(v, 0x6000, n), data[:n], "F%d as saved, byte-exact" % n)
+            self.poke(v, 0x0330, hook)
+            v._cmd("detach 8")
+            time.sleep(1)
+        finally:
+            v.close()
+        sys.path.insert(0, LAB)
+        import d64lay
+        with open(r["img"], "rb") as f:
+            img = f.read()
+        for n in sizes:
+            ch, got = d64lay.chain_of(img, b"F%d" % n)
+            print("hooksave F%d: %d blocks, %s" % (n, len(ch), " ".join("%d/%d" % x for x in ch[:24])), file=sys.stderr)
+            self.assertEqual(got, b"\x00\x20" + data[:n], "F%d on the disk" % n)
+        self.assertEqual(d64lay.validate(img), [], "the disk as V finds it")
 
 
 for _n in [n for n in dir(HookRes) if n.startswith("test") and n not in HookSave.__dict__]:

@@ -28,11 +28,12 @@ LDING  = $f5d2                  ; ILOAD's LOADING / VERIFYING (direct mode)
 ; hmain: (the stub sent a load, X 0, or a save, X $80)
 hmain:  lda $01                 ; kc's banks for the way back
         sta hb35
-        txa                     ; a save: the original ISAVE (V, X $80)
-        bne hpvx
+        stx hmd
+        txa
+        bne hm0                 ; a save: neither $93 nor $90 (ISAVE's own)
         sta $93                 ; ILOAD's own start
         sta $90
-        tsx
+hm0:    tsx
         stx hsp
         ldy $b7                 ; not for us: no name, a long one, a file open on device 8 (QUIT resets the drive)
         beq hpv
@@ -44,8 +45,8 @@ hm1:    dex
         lda $0263,x
         cmp #8
         bne hm1
-hpv:    ldx #0                  ; V: the original ILOAD (X 0: a load)
-hpvx:   bit hv
+hpv:    ldx hmd                 ; V: the original ILOAD or ISAVE (X the mode)
+        bit hv
         rts
 hm2:    ldy #0                  ; the name into pat ($A0 after it): no drive, no type or mode (':' ','), no
 hm3:    kcall gnm                ; directory ('$'), no '@', no "*" alone (the DOS's last file)
@@ -95,15 +96,18 @@ hm6b:
         lda #11
         sta rst
         bne hpv
-hm9:    lda $d011               ; ours from here: the screen and the sprites off for the whole LOAD (no bad
-        and #$7f                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
-        sta hd11                ; back. KERNAL loader only: not approved for breadbin's own kernel
+hm9:    lda $d015               ; ours from here: the screen and the sprites off for the whole LOAD (no bad
+        sta hd15                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
+        lda $d011               ; back. KERNAL loader only: not approved for breadbin's own kernel. A SAVE
+        and #$7f                ; leaves them on
+        sta hd11
+        bit hmd
+        bmi hm9s
         and #$6f
         sta $d011
-        lda $d015
-        sta hd15
         lda #0
         sta $d015
+hm9s:
         lda $b9                 ; the state that is put back on every way out
         sta hsa
         lda $02
@@ -145,7 +149,10 @@ hm8:    lda $fffa,x             ; for the load, an RTI each
 .ifdef BENCH
         sta logn
 .endif
-        kcall SRCHNG
+        bit hmd
+        bpl hm9l
+        jmp hsv
+hm9l:   kcall SRCHNG
         lda #$60                ; as ILOAD (its OPEN's secondary address)
         sta $b9
 .ifdef RES
@@ -209,6 +216,22 @@ hb2:    lda #2                  ; no "up" from boot.s
 hb4:    ldx #0
         jsr snap                ; tb: srv5 in a session
         jmp rmain
+; hsv: a SAVE (sv.s): srv5's deaf time out if it was resident (its next ATN hands drive 8 back), then the
+; SAVE's code from SVB (under I/O) onto UT1.. (the next LOAD's mkut rebuilds them), and on there
+hsv:
+.ifdef RES
+        lda hrs
+        beq hsv1
+        jsr hdef
+hsv1:
+.endif
+        ldy #>UT1
+        sty zp + 1
+        lda #<SVB
+        ldx #>SVB
+        ldy #SVP
+        jsr hc0
+        jmp svo
 IMGA    = IMGN - (IMGN > 1024) * (IMGN - 1024)
 .assert IMGN <= 2048, error, "hook: the stream in two stages"
 
@@ -569,7 +592,7 @@ hpass:  lda hsa                 ; the original ILOAD reads the secondary address
         sta $b9
         lda #0
         sta $90
-        tax                     ; X 0: a load
+        ldx hmd                 ; X the mode
         bit hv
 ; hout: the screen, the sprites, zero page and RAM $FFFA-$FFFF back (A, X, Y and the flags kept), to the stub
 hout:   php
@@ -668,6 +691,7 @@ hsa:    .byte 0
 hz:     .res 5
 hcra:   .byte 0
 hcrb:   .byte 0
+hmd:    .byte 0                 ; 0 a load, $80 a save (the stub's X)
 hd11:   .byte 0
 hd15:   .byte 0
 hvec:   .res 6

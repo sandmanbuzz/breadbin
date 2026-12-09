@@ -160,6 +160,47 @@ def chain_of(img, name):
     raise KeyError(name)
 
 
+def validate(img):
+    """What the DOS's V would find wrong ([] for none): every closed file's chain and the directory's
+    blocks used once each, the BAM marking exactly those used, each track's count its bitmap's, each entry's
+    block count its chain's length."""
+    bad, used = [], {(DIRT, 0)}
+
+    def take(t, s, who):
+        if not (1 <= t <= 35 and s < gcr.sectors(t)):
+            bad.append("%s: %d/%d off the disk" % (who, t, s))
+            return False
+        if (t, s) in used:
+            bad.append("%s: %d/%d used twice" % (who, t, s))
+            return False
+        used.add((t, s))
+        return True
+    t, s = DIRT, 1
+    while t and take(t, s, "directory"):
+        blk = img[offset(t, s):offset(t, s) + 256]
+        for e in range(8):
+            ent = blk[32 * e:32 * e + 32]
+            if not ent[2] & 0x80:
+                continue
+            who, n, ft, fs = ent[5:21].rstrip(b"\xa0").decode("latin-1"), 0, ent[3], ent[4]
+            while ft and take(ft, fs, who):
+                n += 1
+                ft, fs = img[offset(ft, fs)], img[offset(ft, fs) + 1]
+            if n != ent[30] + 256 * ent[31]:
+                bad.append("%s: %d blocks, the entry says %d" % (who, n, ent[30] + 256 * ent[31]))
+        t, s = blk[0], blk[1]
+    bam = img[offset(DIRT, 0):offset(DIRT, 0) + 256]
+    for t in range(1, 36):
+        e = bam[4 * t:4 * t + 4]
+        bits = e[1] | e[2] << 8 | e[3] << 16
+        for s in range(gcr.sectors(t)):
+            if bool(bits >> s & 1) == ((t, s) in used):
+                bad.append("BAM: %d/%d %s" % (t, s, "free but used" if (t, s) in used else "used but free"))
+        if e[0] != bin(bits).count("1"):
+            bad.append("BAM: track %d count %d, bitmap %d" % (t, e[0], bin(bits).count("1")))
+    return bad
+
+
 def rand_prg(blocks, seed, load=0x1000):
     """A PRG exactly `blocks` blocks long, its last block full."""
     rnd = random.Random(seed)
