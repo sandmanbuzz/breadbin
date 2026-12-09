@@ -3117,6 +3117,63 @@ for _n in [n for n in dir(Hook) if n.startswith("test") and n not in HookRes.__d
     setattr(HookRes, _n, None)  # HookRes runs its own tests only (Hook's run with RES already: the default)
 
 
+class HookSave(HookRes):
+    """ISAVE hook skeleton (fast2-save-plan.md): the stub takes ISAVE ($0332) too and the resident part sends
+    every SAVE back (V, X $80) to the original ISAVE, so each SAVE must answer exactly as the ROM's own: the
+    same C, A, ST and error channel for a new file, an existing one, a missing device and a broken signature,
+    with the file as saved and the hook's LOAD unharmed after."""
+
+    def sv(self, v, L, name, end=0x2300, dev=8, stock=False):
+        """SAVE name from $2000 to end on dev by the driver (through ISAVE as installed, or the ROM's own)."""
+        vec = self.peek(v, 0x0332, 2)
+        if stock:
+            self.poke(v, 0x0332, bytes([0xED, 0xF5]))
+        self.poke(v, L["dsnd"], bytes([end & 255, end >> 8]))
+        self.poke(v, L["dnm"], name)
+        self.poke(v, L["dnl"], bytes([len(name)]))
+        self.poke(v, L["dfil"], bytes([0, dev, 0, 0, 0x00, 0x20]))
+        self.poke(v, L["dedv"], bytes([dev]))
+        self.poke(v, L["derr"], b"\x00\x00")
+        self.drun(v, L, 2, 120)
+        self.poke(v, 0x0332, vec)
+        r = (self.peek(v, L["dsp"])[0] & 1, self.peek(v, L["da"])[0], self.peek(v, L["dst"])[0] & 0xbf,
+             self.peek(v, L["derr"], 2))
+        print("hooksave %r dev %d%s: C %d A %02x ST %02x error %r" % ((name, dev, " (ROM)" if stock else "") + r),
+              file=sys.stderr)
+        return r
+
+    def test_pass(self):
+        v, r, prg = self.start("save")
+        L = r["labels"]
+        try:
+            self.assertEqual(self.peek(v, 0x0332, 2), bytes([L["shook"] & 255, L["shook"] >> 8]), "ISAVE the stub's")
+            self.assertEqual(self.peek(v, L["sorig"], 2), bytes([0xED, 0xF5]), "sorig the ROM's ISAVE")
+            data = bytes((i * 7 + 3) & 255 for i in range(0x300))
+            self.poke(v, 0x2000, data)
+            self.assertEqual(self.sv(v, L, b"S"), (0, self.sv(v, L, b"R", stock=True)[1], 0, b"00"), "a new file")
+            self.assertEqual(self.sv(v, L, b"S"), self.sv(v, L, b"R", stock=True), "an existing file (63)")
+            self.assertEqual(self.sv(v, L, b"S", dev=9), self.sv(v, L, b"R", dev=9, stock=True), "no device 9")
+            sig = self.peek(v, L["hsig"], 1)
+            self.poke(v, L["hsig"], b"\x00")                   # the resident part overwritten: the ROM's at once
+            self.assertEqual(self.sv(v, L, b"T"), (0, self.sv(v, L, b"Q", stock=True)[1], 0, b"00"), "no signature")
+            self.poke(v, L["hsig"], sig)
+            self.load(v, L, prg, "the hook's LOAD after the SAVEs", edv=8)
+            hook = self.peek(v, 0x0330, 2)
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            for nm in (b"S", b"T"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, name=nm, xy=0x6000, fill=False, edv=8, secs=300)
+                self.assertEqual((rec["c"], rec["err"], rec["xy"]), (0, b"00", 0x6300), "the ROM's LOAD of %r" % nm)
+                self.assertEqual(self.peek(v, 0x6000, 0x300), data, "%r as saved, byte-exact" % nm)
+            self.poke(v, 0x0330, hook)
+        finally:
+            v.close()
+
+
+for _n in [n for n in dir(HookRes) if n.startswith("test") and n not in HookSave.__dict__]:
+    setattr(HookSave, _n, None)
+
+
 class HookResDump(HookRes):
     """Reference: a normal hook LOAD (QUIT and the DOS's full reset), the error channel read, then the drive's RAM."""
     def image(self, tag, prg, **kw):

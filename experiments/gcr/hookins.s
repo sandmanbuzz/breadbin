@@ -53,6 +53,16 @@ ent:    sei
         ldx orig + 1
 is0:    sta io
         stx io + 1
+        lda $0332               ; ISAVE: the same, against the live stub's sorig
+        ldx $0333
+        cmp #<shook
+        bne is2
+        cpx #>shook
+        bne is2
+        lda sorig
+        ldx sorig + 1
+is2:    sta iso
+        stx iso + 1
         ldx #STN - 1            ; the stub
 is1:    lda stsrc,x
         sta STUB,x
@@ -70,10 +80,18 @@ is4:    lda s2src,x
         sta orig
         lda io + 1
         sta orig + 1
+        lda iso
+        sta sorig
+        lda iso + 1
+        sta sorig + 1
         lda #<hook
         sta $0330
         lda #>hook
         sta $0331
+        lda #<shook
+        sta $0332
+        lda #>shook
+        sta $0333
         cli
 .ifdef TEST
         jmp drv
@@ -82,6 +100,7 @@ is4:    lda s2src,x
 .endif
 is01:   .byte 0
 io:     .word 0
+iso:    .word 0
 icp:    ldy #0                  ; X pages from (src) to (zp)
 ic1:    lda (src),y
         sta (zp),y
@@ -149,23 +168,25 @@ rgo:    .byte rg1 - rgb, rg2 - rgb, rg3 - rgb, rg4 - rgb
 rgl:    .byte <(PORT - ASR), <(PORT - REL), <(PORT - ASR), <(PORT - REL)
 .assert >(PORT - ASR) = >(PORT - REL), error, "hook: the RG 15 operands' high bytes"
 
-; the stub ($02A7-$02FF, its variables at $0334): ILOAD's target. A load (A 0) from device 8 goes to the resident part (the
-; KERNAL out, IRQs off) if its signature holds; it answers with C, A, X, Y as the KERNAL's LOAD does, or with
-; V set: not for us, and the original ILOAD runs as if we had not been there (its own A 0: a load). A verify,
+; the stub ($02A7-$02FF, its variables at $0334): ILOAD's and ISAVE's target. A load (A 0) or a save from
+; device 8 goes to the resident part (the KERNAL out, IRQs off; X 0 a load, $80 a save) if its signature
+; holds; it answers with C, A, X, Y as the KERNAL's LOAD or SAVE does, or with V set (X as it came): not for
+; us, and the original ILOAD (its own A 0: a load) or ISAVE runs as if we had not been there. A verify,
 ; another device, a signature that does not hold: the original at once. kc: a KERNAL call from the resident
-; part (kj's operand the target; A in, A, X, Y and C out; IRQs as the KERNAL leaves them, off on return).
+; part (kj's operand the target; A in, A, X, Y and C out; IRQs as the KERNAL leaves them, off on return;
+; hb35 is the resident part's, set on its entry). ISAVE's ABI: $C1/$C2 to $AE/$AF, $BA, $BB/$B7; A, X, Y
+; carry nothing ($F5DD stored them), so X is free for the mode.
 stsrc:
         .org STUB
 hook:   tax                     ; A: 0 load, 1 verify (kept for the original)
         bne pass
-        lda $ba
+hk2:    lda $ba
         cmp #8
         bne pass0
         lda $01
         sta hs01
         and #$f8
         ora #$05                ; the KERNAL and BASIC out, I/O in
-        sta hb35
         sei
         sta $01
         lda hsig
@@ -185,8 +206,12 @@ hook:   tax                     ; A: 0 load, 1 verify (kept for the original)
 pass1:  lda hs01
         sta $01
         cli
-pass0:  lda #0
+pass0:  txa                     ; a load: A 0 again
+        bne spass
 pass:   jmp (orig)
+spass:  jmp (sorig)
+shook:  ldx #$80                ; ISAVE
+        bne hk2
 kc:     pha
         lda hs01
         sta $01
@@ -198,6 +223,7 @@ kj:     jsr $ffff
         sta $01
         pla
         rts
+sorig:  .word $f5ed
 stend:
 STN     = stend - STUB
         .org stsrc + STN

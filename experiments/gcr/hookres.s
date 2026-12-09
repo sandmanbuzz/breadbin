@@ -25,8 +25,11 @@ LDING  = $f5d2                  ; ILOAD's LOADING / VERIFYING (direct mode)
         jsr kc
 .endmacro
 
-; hmain: (the stub sent only loads; A is its signature's byte)
-hmain:  lda #0
+; hmain: (the stub sent a load, X 0, or a save, X $80)
+hmain:  lda $01                 ; kc's banks for the way back
+        sta hb35
+        txa                     ; a save: the original ISAVE (V, X $80)
+        bne hpvx
         sta $93                 ; ILOAD's own start
         sta $90
         tsx
@@ -41,7 +44,8 @@ hm1:    dex
         lda $0263,x
         cmp #8
         bne hm1
-hpv:    bit hv                  ; V: the original ILOAD
+hpv:    ldx #0                  ; V: the original ILOAD (X 0: a load)
+hpvx:   bit hv
         rts
 hm2:    ldy #0                  ; the name into pat ($A0 after it): no drive, no type or mode (':' ','), no
 hm3:    kcall gnm                ; directory ('$'), no '@', no "*" alone (the DOS's last file)
@@ -565,6 +569,7 @@ hpass:  lda hsa                 ; the original ILOAD reads the secondary address
         sta $b9
         lda #0
         sta $90
+        tax                     ; X 0: a load
         bit hv
 ; hout: the screen, the sprites, zero page and RAM $FFFA-$FFFF back (A, X, Y and the flags kept), to the stub
 hout:   php
