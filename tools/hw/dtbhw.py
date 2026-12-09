@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """DTB 1.1 with its defaults on the physical 1541, with the resident LOAD hook installed (docs/dtb.md).
 
-    python3 tools/hw/dtbhw.py [--std ntsc|pal] [--stock] [--dry-run]
+    python3 tools/hw/dtbhw.py [--std ntsc|pal] [--kernal jiffy|stock] [--no-hook] [--dry-run]
 
 The 1541 disk is FORMATTED. No disk has to be written first: the hook (H) and DTB (from .dtb/, see
 tools/dtb.py fetch) go into memory by DMA, the C64 formats the disk, then F3 (SAVE, the ROM's) and
 F5 (LOAD) at DTB's menu, once. Between a key and its fixed wait nothing is sent (a DMA halts the CPU and breaks an
 IEC transfer). DTB's own bytes are wiped before LOAD and compared after it, except $A000-$BFFF (DMA sees BASIC
-there). --stock: no hook, the baseline. Takes the ultimate lock, quiets the bus, puts the configuration back.
+there). --no-hook: the baseline. --kernal stock: switches the C64's KERNAL for the run; the drive's ROM is a chip. Takes the ultimate lock, quiets the bus, puts the configuration back.
 Exit: 0 both results and the right bytes; 1 not; 2 refused or the harness failed."""
 import argparse
 import json
@@ -99,7 +99,7 @@ def measure(u, op, wait, log, sleep):
     return dtb.parse_result(text, op)
 
 
-def fake_server(stock):
+def fake_server(no_hook):
     """For --dry-run: an idle key buffer, DTB's screens, the hook's vector and DTB's bytes."""
     fake = loadkit.fake_server({"soak": 0, "runid": 0})
     rows = ["test clock"] + [t for op in ("save", "load") for t in
@@ -111,7 +111,7 @@ def fake_server(stock):
         if a == 0x0400:
             fake.poke(a, bytes(ord(c) - 96 if c.isalpha() else ord(c) for c in text))
         elif a == 0x0330:
-            fake.poke(a, bytes([0xA5, 0xF4]) if stock else HOOK)
+            fake.poke(a, bytes([0xA5, 0xF4]) if no_hook else HOOK)
         elif a == 0xC6:
             fake.poke(a, b"\0")
         elif a >= dtb.DATA_START:
@@ -123,14 +123,16 @@ def fake_server(stock):
 def session(u, a, log, sleep):
     prg = dtb_prg()
     load_at = prg[0] | prg[1] << 8
-    if a.stock:
+    if a.no_hook:
         u.reset()
     else:
         u.run_prg(hook_prg())
     sleep(5)
     vector = u.readmem(0x0330, 2)
     log("ILOAD $%02x%02x" % (vector[1], vector[0]))
-    if (vector == HOOK) == a.stock:
+    if a.kernal == "stock" and "jiffydos" in screen(u).lower():
+        raise loadkit.Refused("the KERNAL is still JiffyDOS")
+    if (vector == HOOK) == a.no_hook:
         raise loadkit.Refused("ILOAD is not what this run needs: the hook did not install, or was left over")
     line(u, 'open15,8,15,"n0:dtb run,dr":close15', sleep)
     log("formatting the disk in drive 8, no contact for %d s" % a.format_wait)
@@ -159,10 +161,11 @@ def session(u, a, log, sleep):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--std", choices=sorted(MODES), default="ntsc")
-    ap.add_argument("--stock", action="store_true", help="no hook: the machine's own LOAD")
+    ap.add_argument("--no-hook", action="store_true", help="the machine's own LOAD")
+    ap.add_argument("--kernal", choices=("jiffy", "stock"), default="jiffy")
     ap.add_argument("--format-wait", type=int, default=150)
     ap.add_argument("--save-wait", type=int, default=240)
-    ap.add_argument("--load-wait", type=int, default=60)
+    ap.add_argument("--load-wait", type=int, default=180)   # the stock ROM's LOAD takes two minutes
     ap.add_argument("--out", default=os.path.join(loadkit.ROOT, "build", "dtbhw"))
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
@@ -176,7 +179,7 @@ def main(argv=None):
                      + (argv if argv is not None else sys.argv[1:]))
     os.makedirs(a.out, exist_ok=True)
     path = os.path.join(a.out, "%s%s-%s-%s.log" % ("dry-" if a.dry_run else "", a.std,
-                        "stock" if a.stock else "hook", time.strftime("%Y%m%d-%H%M%S")))
+                        "%s-%s" % (a.kernal, "nohook" if a.no_hook else "hook"), time.strftime("%Y%m%d-%H%M%S")))
     code, result, fake = 2, None, None
     with open(path, "w") as lf:
         def log(msg):
@@ -192,7 +195,7 @@ def main(argv=None):
         sleep = (lambda s: None) if a.dry_run else time.sleep
         try:
             if a.dry_run:
-                fake = fake_server(a.stock)
+                fake = fake_server(a.no_hook)
                 u = ultimate.Ultimate(fake.host, port=fake.port)
             else:
                 u = ultimate.Ultimate.from_env()
@@ -204,6 +207,10 @@ def main(argv=None):
             try:
                 if MODES[a.std]:
                     loadkit.cfg_put(u, loadkit.SYSMODE, MODES[a.std])
+                    u.reboot()
+                    sleep(loadkit.REBOOT)
+                if a.kernal == "stock":
+                    loadkit.cfg_put(u, loadkit.KERNALROM, "")
                     u.reboot()
                     sleep(loadkit.REBOOT)
                 loadkit.quiet_bus(u, log, sleep)
@@ -222,7 +229,7 @@ def main(argv=None):
         finally:
             if fake:
                 fake.stop()
-    print(json.dumps({"exit": code, "std": a.std, "stock": a.stock, "result": result,
+    print(json.dumps({"exit": code, "std": a.std, "kernal": a.kernal, "hook": not a.no_hook, "result": result,
                       "log": os.path.relpath(path, loadkit.ROOT)}))
     return code
 
