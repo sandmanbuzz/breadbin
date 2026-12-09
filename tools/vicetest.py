@@ -228,9 +228,9 @@ class Vice(Target):
     # and then waits SETTLE for stragglers. (A trailing sentinel command does not work: VICE
     # handles the second line only when the next command arrives.) `x` is never answered, which
     # is why _running is tracked and a second x to a running emulator is not sent.
-    _MON_PROMPT = re.compile(r"\(C:\$[0-9a-f]{4}\) $")
+    _MON_PROMPT = re.compile(r"\([C89]:\$[0-9a-f]{4}\) $")
     _MON_ROW = re.compile(r">C:([0-9a-f]{4})  ")
-    _MON_ANY = re.compile(r"\(C:\$[0-9a-f]{4}\) ")
+    _MON_ANY = re.compile(r"\([C89]:\$[0-9a-f]{4}\) ")
     SETTLE = 0.03       # quiet time after the last prompt that confirms the answer is complete
     _running = False    # class level: some tests build a Vice without running __init__; a fresh monitor is open
 

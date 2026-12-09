@@ -2977,6 +2977,7 @@ class HookRes(Hook):
     """RES lab: srv5 stays resident after the hook's LOAD (no QUIT); any foreign ATN hands the drive back to
     the DOS (srv5.s hand), which serves that same ATN. Each check is the first bus contact after a hook LOAD."""
     RESDRV = True
+    _brkn = 0
     TRACE = ()             # drive ROM addresses to log (VICE trace) around the first direct call
 
     def image(self, tag, prg, **kw):
@@ -2986,6 +2987,17 @@ class HookRes(Hook):
         self.poke(v, L["dmode"], bytes([mode]))
         self.poke(v, L["ddone"], b"\x00")
         self.poke(v, L["dgo"], b"\x01")
+        if os.environ.get("HOOK_DRVBRK") and mode == int(os.environ.get("HOOK_BRKMODE", "2")) and \
+                self._brkn == int(os.environ.get("HOOK_BRKN", "0")):
+            v._cmd("device 8:")                 # lab: stop the drive at an exec range ("lo hi") in the
+            for r in os.environ["HOOK_DRVBRK"].split(";"):         # HOOK_BRKN'th run of HOOK_BRKMODE, then dump
+                v._cmd("break exec %s" % r)
+            v._cmd("device c:")
+            v._cmd("x")                         # no peeks (they would resume it): the break holds the monitor
+            time.sleep(secs)
+            self.rdiag(v)
+            self.fail("HOOK_DRVBRK: stopped for the dump")
+        self._brkn = getattr(self, "_brkn", 0) + (mode == int(os.environ.get("HOOK_BRKMODE", "2")))
         try:
             self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1, secs, "driver mode %d" % mode)
         except AssertionError:
@@ -3001,19 +3013,11 @@ class HookRes(Hook):
         for c in ("m 8:0000 00ff", "m 8:0200 02ff", "m 8:0300 03ff", "m 8:0400 04ff", "m 8:0500 05ff", "m 8:0600 06ff", "m 8:0700 07ff", "m 8:0000 001f", "m 8:0050 005f", "m 8:0070 007f", "m 8:0090 00af", "m 8:0200 020f",
                   "m 8:0250 025f", "m 8:02d0 02ef", "m 8:1800 180f", "m 8:1c00 1c0f", "m 8:0100 010f", "m 8:01e0 01ff"):
             print("hookres diag: drive %s: %s" % (c, " ".join(v._cmd(c).split())), file=sys.stderr)
-        v.sock.sendall(b"device 8:\nr\n")
-        time.sleep(1.5)
-        v.sock.settimeout(1)
-        out = b""
-        try:
-            while True:
-                d = v.sock.recv(65536)
-                if not d:
-                    break
-                out += d
-        except socket.timeout:
-            pass
-        print("hookres diag: drive r: %s" % " ".join(out.decode(errors="replace").split()[-16:]), file=sys.stderr)
+        v._cmd("device 8:")
+        print("hookres diag: drive regs %s" % " ".join(v._cmd("r").split()[-12:]), file=sys.stderr)
+        for ln in v._cmd("chis %s" % os.environ.get("HOOK_CHIS", "60")).splitlines():
+            print("hookres diag: drive chis %s" % ln, file=sys.stderr)
+        v._cmd("device c:")
 
     def direct(self, v, L, what, mode=1):
         self.poke(v, L["dedv"], b"\x08")

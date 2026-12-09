@@ -128,6 +128,8 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_F2_STRESS:-}" ] && set -- -e "BREADBIN_F2_STRESS=$BREADBIN_F2_STRESS" "$@"
 [ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
 [ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
+# lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through
+for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v}\" \"\$@\""; done
 [ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.

@@ -99,6 +99,10 @@ sg3:    lda #0
         ldx #3
         ldy #(v_WN + 31) / 32
         jsr v_up
+        lda #<v_simg            ; v_up left v_us at the writer's last whole piece, past its end
+        sta v_us
+        lda #>v_simg
+        sta v_us+1
         lda #$46
         ldx #1
         ldy #(v_SN + 31) / 32
