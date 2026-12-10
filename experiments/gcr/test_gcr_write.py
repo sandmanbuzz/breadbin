@@ -3316,7 +3316,7 @@ class HookSave(HookRes):
         print("hooksave disk: %d blocks free, V %s" % (sum(img[bam + 4 + 4 * k] for k in range(35) if k != 17),
                                                          d64lay.validate(img)[:6]), file=sys.stderr)
         dt, ds, dl = 18, 1, []                  # the names in each directory sector
-        while dt:
+        while dt and len(dl) < 18:          # capped: a cyclic chain must not hang the test
             blk = img[d64lay.offset(dt, ds):d64lay.offset(dt, ds) + 256]
             dl.append("%d/%d:" % (dt, ds) + ",".join(blk[32 * e + 5:32 * e + 21].rstrip(b"\xa0").decode("latin1")
                                                      for e in range(8) if blk[32 * e + 2]))
@@ -3374,14 +3374,14 @@ class HookSaveFull(HookSave):
             print("hooksave full (%s): %s, %.1f s, timeouts %d" % ("ROM" if stock else "fast", got, time.time() - t,
                   0 if stock else self.peek(v, L["v_nto"])[0]), file=sys.stderr)
             bu = self.dmem(v, 0x024f)
-            ich = self.dmem(v, 0x00ad)          # the DOS's internal read channel's buffer
+            ich = self.dmem(v, 0x00ad)          # drive 1's BAM buffer (a 1541 fails its read: $0F)
             v._cmd("detach 8")
             time.sleep(1)
         finally:
             v.close()
         with open(r["img"], "rb") as f:
             lst = self.listing(f.read())
-        print("hooksave full (%s): bufuse $%02x, internal channel $%02x, %s" % ("ROM" if stock else "fast", bu, ich, lst),
+        print("hooksave full (%s): bufuse $%02x, drive 1 BAM buffer $%02x, %s" % ("ROM" if stock else "fast", bu, ich, lst),
               file=sys.stderr)
         return got, (bu, ich), lst
 
@@ -3396,13 +3396,13 @@ class HookSaveFull(HookSave):
         self.assertEqual(rom[0][2] & 0x7f, 3, "the ROM's SAVE: both timeouts")
         self.assertEqual(fast[0][0], rom[0][0], "C as the ROM's SAVE")
         # The buffers as after the ROM's SAVE, but for one: with the writer in buffers 0 and 1, the DOS's double
-        # buffer takes the internal read channel's idle buffer ($AD, bit 7: inactive: the DOS takes one from another channel when none is free), so
-        # that channel ends with none ($FF) and its buffer free; the DOS allocates it again when it needs one.
+        # buffer takes drive 1's idle BAM buffer ($AD, bit 7: inactive; a 1541 fails its read, so never valid: the DOS
+        # takes one from another channel when none is free), so $AD ends with none ($FF) and its buffer free.
         (fb, fi), (rb, ri) = fast[1], rom[1]
         self.assertEqual(fb & 3, 0, "buffers 0 and 1 given back")
         if fb != rb:
             self.assertTrue(ri & 0x80 and fi == 0xff and rb == fb | 1 << (ri & 0x0f),
-                            "the drive's buffers as after the ROM's SAVE but the internal channel's idle one: "
+                            "the drive's buffers as after the ROM's SAVE but drive 1's idle BAM buffer: "
                             "fast $%02x/$%02x, ROM $%02x/$%02x" % (fb, fi, rb, ri))
         self.assertEqual(fast[2], rom[2], "the directory, the blocks free and V as after the ROM's SAVE")
 
@@ -3453,11 +3453,12 @@ class HookSaveCycle(HookSave):
     def test_cycle(self):
         fast = self.run_seq(False)
         rom = self.run_seq(True)
-        # the ROM's leaves a block allocated after a file of an exact 254-multiple ("used but free"), Writer B none:
-        # the same directory, those blocks more free, and a clean V
-        leak = [x for x in rom[2] if x.endswith("used but free")]
-        self.assertEqual((fast[0], fast[1], fast[2]), (rom[0], rom[1] + len(leak), []),
-                         "the directory, the blocks free and V as after the ROM's SAVEs, less its leaked blocks")
+        # Writer B: the ROM's directory, a clean V and every block not in a file free (664 on a 35-track disk). The
+        # ROM's own BAM is no oracle: it leaves a block allocated after a file of an exact 254-multiple ("used but
+        # free"), and the original 1541 ROM's @-replace frees blocks still in use ("free but used")
+        self.assertEqual((fast[0], fast[1], fast[2]), (rom[0], 664 - sum(e[2] for e in rom[0]), []),
+                         "the directory as after the ROM's SAVEs, every other block free and V clean")
+        self.assertFalse([x for x in rom[2] if not x.startswith("BAM: ")], "the ROM's V: BAM errors only")
 
 
 class HookSaveBig(HookSave):

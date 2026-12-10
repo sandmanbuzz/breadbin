@@ -276,14 +276,17 @@ places). `v_g64` (9 bytes, the stack page's last free ones, `$01B1-$01B9`) does 
 SAVE in a session (`HookSave.test_fast` falls back to the ROM on its 2-byte file).
 
 The second fast SAVE under the JiffyDOS drive ROM fell back to the ROM's. The DOS takes an idle buffer from another
-channel for a write channel's second buffer only when that buffer's job slot holds 0 or 1 (`$D339`); the stock
-1541-II ROM also takes `$0F` there (`$FF3B`), the JiffyDOS 1541-II ROM does not, and it leaves `$0F` in the slot of
-the internal read channel's buffer (`$AD`, 3). So under JiffyDOS our write channel kept off buffer 3, the CLOSE
-read the BAM again into buffer 1, the highest free one, and the next SAVE's gate (buffers 0 and 1 free) refused.
-With the BAM moved out of 0 and 1 by hand instead, an OPEN that needed a new directory sector (the 9th entry)
-got 70 NO CHANNEL and left the block it had taken marked in the BAM (V found it). Holding 0 and 1 through the
-CLOSE was tried too and rejected: the BAM came out wrong and the 72 error was lost. The fix is `v_m0` (12 bytes,
-by M-E before the gate's M-R, which it replaces as the no-drive check): `$AD`'s buffer, when idle, gets 1 in its
-job slot, so the DOS takes it as on the stock ROM. The buffers then end each SAVE as on the stock ROM (`$024F`
-`$F0`, `$AD` none, the BAM in buffer 4) under both ROMs. `HookSave.test_fast` prints the buffers after each
-SAVE and the names per directory sector; its F507 is the 9th entry.
+channel for a write channel's second buffer only when that buffer's job slot holds 0 or 1 (`$D339`); the 1541-II
+ROM also takes `$0F` there (`$FF3B`), the original 1541 ROM and the JiffyDOS 1541-II ROM do not. The buffer in
+question is drive 1's BAM buffer (`$AD`, channel 6's; drive 0's is `$B4`): the file search tries drive 1 too, a
+1541 has none, the controller fails that BAM read with `$0F` (`$F2CD`) and the buffer stays `$AD`'s, idle and
+never valid. So under JiffyDOS our write channel kept off it, the CLOSE read drive 0's BAM again into buffer 1,
+the highest free one, and the next SAVE's gate (buffers 0 and 1 free) refused. With the BAM moved out of 0 and 1
+by hand instead, an OPEN that needed a new directory sector (the 9th entry) got 70 NO CHANNEL and left the block
+it had taken marked in the BAM (V found it). Holding 0 and 1 through the CLOSE was tried too and rejected: the BAM
+came out wrong and the 72 error was lost. The fix is `v_m0` (16 bytes, by M-E before the gate's M-R, which it
+replaces as the no-drive check): `$AD`'s buffer, when idle with no job pending, gets 1 in its job slot, so the DOS
+takes it as the 1541-II ROM does. The buffers then end each SAVE as on that ROM (`$024F` `$F0`, `$AD` none, the BAM
+in buffer 4) under the stock 1541-II, the original 1541 and the JiffyDOS ROMs. `HookSave.test_fast` prints the
+buffers after each SAVE and the names per directory sector; its F507 is the 9th entry. Open: the SAVE path does
+not check that device 8 is a 1541 before its first M-E (it did not before its first M-W either).

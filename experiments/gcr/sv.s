@@ -194,7 +194,7 @@ sg1:    lda pat,y
 svp:    jmp hpass
 sg3:    lda #0
         sta $90
-        lda #<(v_m0i + v_x)     ; M-E v_m0: the idle internal buffer takeable
+        lda #<(v_m0i + v_x)     ; M-E v_m0: drive 1's dead BAM buffer takeable
         sta v_us
         lda #>(v_m0i + v_x)
         sta v_us+1
@@ -983,17 +983,21 @@ v_sto   = v_stoi + v_x
 .endif
 v_m0i:
         .org $0205
-; v_m0: the internal read channel's buffer ($AD), idle (bit 7; $FF: none): its job slot 1, so the DOS may take it
-; for the write channel's second buffer ($D339 takes an idle buffer only at 0 or 1; JiffyDOS's 1541-II ROM leaves
-; $0F there, which the stock 1541-II ROM's $FF3B also takes). Without it, under that ROM, the write channel stays
-; off it, the CLOSE reads the BAM into buffer 1 (so the next SAVE was the ROM's) and an OPEN that needs a new
+; v_m0: drive 1's BAM buffer ($AD: channel 6's, as $F10F finds it; drive 0's is $B4), idle (bit 7; $FF: none) and
+; no job pending there: its job slot 1, so the DOS may take it for the write channel's second buffer ($D339 takes
+; an idle buffer only at 0 or 1). A 1541 has no drive 1: the file search tries it, the controller fails the BAM
+; read with $0F ($F2CD) and the buffer stays $AD's, never valid. The 1541-II ROM's $FF3B also takes $0F; the
+; original 1541 ROM and JiffyDOS's 1541-II ROM do not. Without this, under those, the write channel kept off it,
+; the CLOSE read drive 0's BAM into buffer 1 (so the next SAVE was the ROM's) and an OPEN that needed a new
 ; directory sector got 70 (a block it took left taken in the BAM)
 v_m0:     ldx $ad
         bpl v_m0a
         inx
         beq v_m0a
+        lda $7f,x               ; (X: $81 + the buffer)
+        bmi v_m0a
         lda #1
-        sta $7f,x               ; (X: $81 + the buffer)
+        sta $7f,x
 v_m0a:    rts
 v_m0e:
         .org v_m0i + (v_m0e - v_m0)
