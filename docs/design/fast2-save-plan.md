@@ -288,5 +288,6 @@ came out wrong and the 72 error was lost. The fix is `v_m0` (16 bytes, by M-E be
 replaces as the no-drive check): `$AD`'s buffer, when idle with no job pending, gets 1 in its job slot, so the DOS
 takes it as the 1541-II ROM does. The buffers then end each SAVE as on that ROM (`$024F` `$F0`, `$AD` none, the BAM
 in buffer 4) under the stock 1541-II, the original 1541 and the JiffyDOS ROMs. `HookSave.test_fast` prints the
-buffers after each SAVE and the names per directory sector; its F507 is the 9th entry. Open: the SAVE path does
-not check that device 8 is a 1541 before its first M-E (it did not before its first M-W either).
+buffers after each SAVE and the names per directory sector; its F507 is the 9th entry. Accepted gap (owner, 2026-12-10): the SAVE
+path does not check that device 8 is a 1541 before its first M-E; a user with another drive there is taken to
+know what they are getting into.
