@@ -194,11 +194,18 @@ sg1:    lda pat,y
 svp:    jmp hpass
 sg3:    lda #0
         sta $90
-        jsr lsn                 ; M-R $024F: buffers 0 and 1 ($0300-$04FF) free?
+        lda #<(v_m0i + v_x)     ; M-E v_m0: the idle internal buffer takeable
+        sta v_us
+        lda #>(v_m0i + v_x)
+        sta v_us+1
+        ldy #v_m0e - v_m0
+        lda #<v_m0
+        ldx #>v_m0
+        jsr v_kme
         bit $90
         bmi svp                 ; no drive 8
-        ldx #v_smr - svst
-        jsr kss2
+        ldx #v_smr - svst       ; M-R $024F: buffers 0 and 1 ($0300-$04FF) free?
+        jsr kss
         lda #$4f
         jsr kout
         lda #2
@@ -974,6 +981,22 @@ svxsrc:
 v_sto   = v_stoi + v_x
         .include "svsto.inc"
 .endif
+v_m0i:
+        .org $0205
+; v_m0: the internal read channel's buffer ($AD), idle (bit 7; $FF: none): its job slot 1, so the DOS may take it
+; for the write channel's second buffer ($D339 takes an idle buffer only at 0 or 1; JiffyDOS's 1541-II ROM leaves
+; $0F there, which the stock 1541-II ROM's $FF3B also takes). Without it, under that ROM, the write channel stays
+; off it, the CLOSE reads the BAM into buffer 1 (so the next SAVE was the ROM's) and an OPEN that needs a new
+; directory sector got 70 (a block it took left taken in the BAM)
+v_m0:     ldx $ad
+        bpl v_m0a
+        inx
+        beq v_m0a
+        lda #1
+        sta $7f,x               ; (X: $81 + the buffer)
+v_m0a:    rts
+v_m0e:
+        .org v_m0i + (v_m0e - v_m0)
 v_m1i:
         .org $0205
 v_m1:     lda $69                 ; the DOS's interleave, for v_wfix
@@ -1021,7 +1044,7 @@ v_m3:     jsr v_wfix
         jmp $e645
 v_m3e:
         .org v_m3i + (v_m3e - v_m3)
-.assert v_m1e <= $0229 && v_m2e <= $0229 && v_m3e <= $0229, error, "sv: an M-E past the command buffer's 41 bytes"
+.assert v_m0e <= $0229 && v_m1e <= $0229 && v_m2e <= $0229 && v_m3e <= $0229, error, "sv: an M-E past the command buffer's 41 bytes"
 svxend:
 SVXN    = svxend - svxsrc
 SVX     = rend                 ; right after the resident part (hookins copies it after that part's pages)

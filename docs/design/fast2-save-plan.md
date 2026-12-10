@@ -274,3 +274,16 @@ places). `v_g64` (9 bytes, the stack page's last free ones, `$01B1-$01B9`) does 
 (VICE, each verified): JiffyDOS ROMs skew 8 2,512 B/s, 10 2,111; stock ROMs skew 8 2,391; NTSC stock skew 8 2,391,
 9 2,182, 10 2,025. Not yet working with the JiffyDOS ROMs before and after this change: the hook's second fast
 SAVE in a session (`HookSave.test_fast` falls back to the ROM on its 2-byte file).
+
+The second fast SAVE under the JiffyDOS drive ROM fell back to the ROM's. The DOS takes an idle buffer from another
+channel for a write channel's second buffer only when that buffer's job slot holds 0 or 1 (`$D339`); the stock
+1541-II ROM also takes `$0F` there (`$FF3B`), the JiffyDOS 1541-II ROM does not, and it leaves `$0F` in the slot of
+the internal read channel's buffer (`$AD`, 3). So under JiffyDOS our write channel kept off buffer 3, the CLOSE
+read the BAM again into buffer 1, the highest free one, and the next SAVE's gate (buffers 0 and 1 free) refused.
+With the BAM moved out of 0 and 1 by hand instead, an OPEN that needed a new directory sector (the 9th entry)
+got 70 NO CHANNEL and left the block it had taken marked in the BAM (V found it). Holding 0 and 1 through the
+CLOSE was tried too and rejected: the BAM came out wrong and the 72 error was lost. The fix is `v_m0` (12 bytes,
+by M-E before the gate's M-R, which it replaces as the no-drive check): `$AD`'s buffer, when idle, gets 1 in its
+job slot, so the DOS takes it as on the stock ROM. The buffers then end each SAVE as on the stock ROM (`$024F`
+`$F0`, `$AD` none, the BAM in buffer 4) under both ROMs. `HookSave.test_fast` prints the buffers after each
+SAVE and the names per directory sector; its F507 is the 9th entry.

@@ -3281,10 +3281,12 @@ class HookSave(HookRes):
             self.poke(v, 0x2000, data)
             self.poke(v, 0x03e0, bytes([0xEE, 0xEF, 0x03, 0x4C, 0xED, 0xF5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
             self.poke(v, L["sorig"], bytes([0xE0, 0x03]))      # the ROM's ISAVE, counted in $03EF
-            for n in sizes:
+            for n in sizes:          # F507 is the 9th entry (H, X before): a new directory sector
                 got = self.sv(v, L, b"F%d" % n, end=0x2000 + n)
-                print("hooksave F%d: fallbacks %d, %s, timeouts %d, chunks %d" % (n, self.peek(v, 0x03ef)[0], got,
-                      self.peek(v, L["v_nto"])[0], self.peek(v, L["v_nch"])[0]), file=sys.stderr)
+                print("hooksave F%d: fallbacks %d, %s, timeouts %d, chunks %d, bufuse $%02x, $AD $%02x, BAM $%02x %s" % (
+                      n, self.peek(v, 0x03ef)[0], got, self.peek(v, L["v_nto"])[0], self.peek(v, L["v_nch"])[0],
+                      self.dmem(v, 0x024f), self.dmem(v, 0xad), self.dmem(v, 0xb4),
+                      "dirty" if self.dmem(v, 0x0251) else "clean"), file=sys.stderr)
                 self.assertEqual((got[0], got[2], got[3]), (0, 0, b"00"), "%d bytes" % n)
                 self.assertEqual(self.peek(v, 0x03ef)[0], 0, "%d bytes: the fast path" % n)
             self.assertEqual(self.sv(v, L, b"B", end=0xc000, start=0xbf00)[::2], (0, 0), "under BASIC")
@@ -3313,6 +3315,13 @@ class HookSave(HookRes):
         bam = d64lay.offset(18, 0)
         print("hooksave disk: %d blocks free, V %s" % (sum(img[bam + 4 + 4 * k] for k in range(35) if k != 17),
                                                          d64lay.validate(img)[:6]), file=sys.stderr)
+        dt, ds, dl = 18, 1, []                  # the names in each directory sector
+        while dt:
+            blk = img[d64lay.offset(dt, ds):d64lay.offset(dt, ds) + 256]
+            dl.append("%d/%d:" % (dt, ds) + ",".join(blk[32 * e + 5:32 * e + 21].rstrip(b"\xa0").decode("latin1")
+                                                     for e in range(8) if blk[32 * e + 2]))
+            dt, ds = blk[0], blk[1]
+        print("hooksave directory: " + " ".join(dl), file=sys.stderr)
         for n in sizes:
             ch, got = d64lay.chain_of(img, b"F%d" % n)
             print("hooksave F%d: %d blocks, %s" % (n, len(ch), " ".join("%d/%d" % x for x in ch[:24])), file=sys.stderr)
