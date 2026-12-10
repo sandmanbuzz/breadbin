@@ -645,16 +645,16 @@ v_blk:    lda v_bx
         sta $06
         lda $07,x
         sta $07
-.ifndef v_NODIR
-        jsr v_dir               ; written now when the head is there: no job
-        bcs v_b2
-.endif
         lda #$e0
         sta $024d
         ldx #0
-        jsr $d506               ; X kept
+        jsr $d506
+        sei                     ; the job loop now, not at its next IRQ: the block written here when the head is
+        jsr $f2b0               ; there; else the IRQs go on with it
+        cli
+        ldx #0
         jsr $d599               ; waited, the DOS's retries, its error
-v_b2:     ldx $82                 ; the file's block count, as $D0C7's (CLOSE's directory entry, its empty-file test)
+        ldx $82                 ; the file's block count, as $D0C7's (CLOSE's directory entry, its empty-file test)
         inc $b5,x
         bne v_b1
         inc $bb,x
@@ -662,7 +662,33 @@ v_b1:
         jsr $d6d0               ; the channel at the next block
         lda #2
         jsr $d4c8
-        ldy v_wn                ; a GCR block next: $80/$81 its link, the next block at our skew ($69, v_m2's),
+; the next block on the next track, its zone the same: the head there now, settled while that block comes (33 ms),
+; not by the job loop (about 120 ms, a revolution lost). The DOS's half step ($FA2E, $4A's sign), twice
+        lda $80
+        jsr $f24b               ; its sectors
+        cmp $43
+        bne v_b4
+        lda $80
+        sec
+        sbc $22
+        tax
+        inx
+        cpx #3                  ; -1, 0, 1
+        bcs v_b4
+        asl
+        beq v_b4
+        sta $4a
+        jsr $fa2e
+        ldx #0                  ; 3.8 ms: Shrydar stepping, as srv5's pst has it (3.4 there)
+        ldy #3
+v_b5:   dex
+        bne v_b5
+        dey
+        bne v_b5
+        jsr $fa2e
+        lda $80
+        sta $22
+v_b4:   ldy v_wn                ; a GCR block next: $80/$81 its link, the next block at our skew ($69, v_m2's),
         iny                     ; used in the BAM
         bne v_b3
 ; v_nx: the next block ($F11E) v_SK sectors on, past the wrap too. The stock ROM's takes one more sector off there,
@@ -812,64 +838,7 @@ v_ki:     eor #0                  ; the jumpers' bits the shifts leave (v_m1's)
 v_re:     cpy #0
         bne v_r2
         rts
-; v_dir: job 0's write without the job loop, when the head is on $06's track, the motor up and no step under
-; way ($20: bit 4, the motor-off countdown, may be set). The header from $06/$07 and the disk's ID, our search
-; (as $F510's: X tries of a sync and 8 bytes), then v_wr. Carry set: written. Clear: the job then does it (a
-; protected disk, no header in X tries: the DOS's retries and errors), with the GCR already done ($50 set)
-v_dir:    sei                     ; the IRQ's job loop changes $20 and $22
-        lda $20                 ; motor on ($3E 0 with it), not spinning up, no step
-        and #$e0
-        cmp #$20
-        bne v_d8
-        lda $22
-        cmp $06
-        bne v_d8
-        lda #$ee                ; byte ready to V (SOE): the job loop sets it for a job, clears it leaving ($FABE)
-        sta $1c0c
-        jsr v_pre               ; $30 0 (v_blk)
-        beq v_d8
-        ldx #1                  ; $16-$19: the ID, the track and sector; $1A their XOR
-v_d0:     lda $12,x
-        sta $16,x
-        lda $06,x
-        sta $18,x
-        dex
-        bpl v_d0
-        eor $19
-        eor $16
-        eor $17
-        sta $1a
-        jsr $f934               ; the header's GCR at $24
-        ldx #$5a
-v_d1:     lda #$d0                ; a sync within the timeout ($F556's)
-        sta $1805
-v_d2:     bit $1805
-        bpl v_d8
-        bit $1c00
-        bmi v_d2
-        lda $1c01
-        clv
-        ldy #0
-v_d3:     bvc v_d3
-        clv
-        lda $1c01
-        cmp $24,y
-        bne v_d4
-        iny
-        cpy #8
-        bne v_d3
-        jsr v_wr
-        sty $50                 ; Y 0: no decode back (v_blk writes the buffer anew)
-        jsr $f98f               ; the motor's countdown again, as a job's end
-        cli
-        sec
-        rts
-v_d4:     dex
-        bne v_d1
-v_d8:     cli
-        clc
-        rts
-; v_pre: the data's checksum ($3A) and GCR ($F78F, $50 set), once: a job after v_dir's try finds them done.
+; v_pre: the data's checksum ($3A) and GCR ($F78F, $50 set), once: a job's retry finds them done.
 ; Z set: the disk is protected
 v_pre:    lda v_wb
         sta $31
@@ -891,7 +860,7 @@ v_WN      = v_wend - $0300
 ; it before every job. A read's GCR overflow starts at $01BA (a write's at $01BB), so the image ends at $01B9.
 v_simg:
         .org $0146
-; v_job: job 0's execute ($E0) code, when v_dir could not: the job loop has the head on $06's track. v_pre,
+; v_job: job 0's execute ($E0) code: the job loop has the head on $06's track. v_pre,
 ; the DOS's header search ($F510), v_wr. Status 1, or 8 (26) on a protected disk; $F510's own 20 when no header.
 v_job:    jsr v_pre
         beq v_wp

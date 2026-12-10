@@ -137,6 +137,14 @@ def session(u, a, log, sleep):
     line(u, 'open15,8,15,"n0:dtb run,dr":close15', sleep)
     log("formatting the disk in drive 8, no contact for %d s" % a.format_wait)
     sleep(a.format_wait)
+    line(u, 'new', sleep)
+    line(u, '10 open15,8,15:input#15,e,m$,t,s:print"fmt"e;t;s:close15', sleep)
+    line(u, "run", sleep)
+    sleep(4)
+    text = screen(u).lower()
+    log("the drive after the format: %s" % " | ".join(x for x in text.split("\n") if x.strip())[-120:])
+    if not a.dry_run and "fmt 0" not in text:
+        raise loadkit.Refused("the format failed")
     end = load_at + len(prg) - 2
     u.writemem(load_at, prg[2:])
     u.writemem(0x2D, bytes([end & 255, end >> 8] * 3))
@@ -148,6 +156,9 @@ def session(u, a, log, sleep):
         raise loadkit.Refused("no DTB menu")
     r = {"save": measure(u, "save", a.save_wait, log, sleep)}
     if not r["save"]:
+        keys(u, bytes([0x89]), sleep)   # F2: DTB's "Read device status"
+        sleep(5)
+        log("F2:\n" + screen(u))
         raise loadkit.Refused("no SAVE result")
     u.writemem(WIPE[0], b"\xee" * (WIPE[1] - WIPE[0]))
     r["load"] = measure(u, "load", a.load_wait, log, sleep)
