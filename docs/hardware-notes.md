@@ -886,3 +886,7 @@ Same machine and drive as the entry above (JiffyDOS KERNAL and drive ROM, drive 
 | NTSC-50, no hook (JiffyDOS) | 11.9 s, 3,778 B/s, 9x | 48.5 s, 927 B/s |
 
 After each LOAD the bytes at `$2000-$9FFF` and `$C000-$CF9B` matched DTB's fill, which had been wiped first (`$A000-$BFFF` is not readable by DMA with BASIC in). The data file was laid out by the JiffyDOS drive's SAVE, so these are not yet comparable with a stock-ROM drive's score.
+
+### 2026-12-10, the hook's fast SAVE on the physical 1541 (save session)
+
+Same machine, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, six runs, the disk formatted before each, LOAD's bytes compared after): SAVE 3,038 to 3,122 B/s (14.4 to 14.8 s; the ROM's was 927 B/s, 48.5 s), LOAD of the same file 5,167 to 5,289 B/s. `tools/hw/saverep.py` twice: four files of 149 blocks each, saved over the whole disk and loaded back, no byte wrong. From the debug stream (`tools/hw/savetime.py`): 56.5 ms a block, 111 to 115 ms where the track changes, OPEN about 1.55 s and CLOSE 1.76 s (the DOS's). The branch and the figures' history: `docs/design/fast2-save-plan.md`. One "66, illegal track or sector" on the first run, after a format; not seen since `dtbhw` checks the format.

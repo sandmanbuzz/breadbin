@@ -314,3 +314,30 @@ The file's layout changes for plain loaders too, at no cost: 24 KB saved by the 
 own LOAD (`HookSaveLoad`): JiffyDOS 7.9 s against 8.1, stock 64.7 to 65.3 s against 65.3. Review, accepted: a C64 that dies
 in mid-save (no bus reset) followed by a DOS error can leave `$69` 1 until the drive is reset; ROM SAVEs are then slow,
 not wrong.
+
+The job loop run at once in place of `v_dir` (the gap pass's lead 4): job 0 `$E0`, then `sei; jsr $f2b0; cli; jsr $d599`,
+the same entries in the 1541, 1541-II and JiffyDOS ROMs.
+
+The head stepped early (lead 6). When a GCR block follows, the next block is one track away and its zone is the same,
+`v_blk` does the DOS's two half steps itself (`$4A`, `$FA2E` twice, 3.8 ms apart) and sets `$22`; the head settles
+while that block comes over the bus (33 ms). Shrydar's timing; LOAD's `pst` steps the same drive at 3.4 ms. Left to the
+job loop, a track change cost 319 ms on the physical 1541; it now costs 111 to 115 ms, which is the wait for the
+sector. Not before a plain last block: nothing settles the head there (found in review).
+
+The writer by its own receiver (lead 5). Only the first 160 bytes go by M-W; `v_mu` then takes the rest by `v_rx`,
+checks an XOR byte and lets both lines go. A byte lost leaves the drive waiting with the lines the same, so the C64 keeps its
+own record (`sv_e0`) and any loss is the ROM's SAVE, as a wrong XOR is (`HookSaveUp`, all three drive ROMs; without the
+record it hangs).
+
+| DTB SAVE | B/s |
+|---|---|
+| VICE, PAL and NTSC, JiffyDOS ROMs | 3,100 (14.5 s) |
+| VICE, PAL and NTSC, stock ROMs | 2,997 (15.0 s) |
+| physical 1541, JiffyDOS KERNAL, NTSC-50 | 3,079, 3,079, 3,038 |
+| physical 1541, JiffyDOS KERNAL, PAL | 3,038, 3,079 |
+| physical 1541, stock KERNAL, NTSC-50 | 3,122 (14.4 s) |
+
+On the physical 1541 a block takes 56.5 ms, 3.54 blocks a revolution, in both System Modes. `tools/hw/saverep.py`, run
+twice: four files of 149 random blocks each, tracks 17 down to 1 and then 19 up, read back byte-exact. Limits: one drive, so 3.8 ms
+between half steps is not shown for other mechanisms. One early run ended in "66, illegal track or sector" after a
+format; it has not come back in any run since `dtbhw` checks the format first, and its cause is not proven.

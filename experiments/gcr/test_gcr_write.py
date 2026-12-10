@@ -3627,7 +3627,7 @@ class HookSaveUp(HookSave):
         data = bytes(rnd.getrandbits(8) for _ in range(0x700))
         try:
             img = self.peek(v, 0xd000, 0x1000)                 # the SAVE's code as stored, under the I/O page
-            pat = re.compile(rb"\x8c..\x48\x45(.)\x85\1\x68\x20..\x90\x02\xe6.", re.S)      # v_fb
+            pat = re.compile(rb"\x8c..\x48\x45(.)\x85\1\x68\x20..\x90\x02\x66.", re.S)      # v_fb
             at = [m.start() for m in pat.finditer(img)]
             self.assertEqual(len(at), 1, "v_fb in the stored code")
             fb = 0xd000 + at[0]

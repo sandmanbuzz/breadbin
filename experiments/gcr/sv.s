@@ -487,7 +487,7 @@ v_fb:     sty sv_ky
         pla
         jsr v_s1
         bcc v_f1
-        inc sv_e0               ; a byte lost: the drive waits for it, both lines let go as when all is well
+        ror sv_e0               ; (C set) a byte lost: the drive waits for it, both lines let go as when all is well
 v_f1:     ldy sv_ky
         rts
 ; v_rdy: the drive's ready (CLK low, DATA let go), our answer (DATA low), its busy (CLK let go), ours let go.
