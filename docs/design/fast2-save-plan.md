@@ -291,3 +291,22 @@ in buffer 4) under the stock 1541-II, the original 1541 and the JiffyDOS ROMs. `
 buffers after each SAVE and the names per directory sector; its F507 is the 9th entry. Accepted gap (owner, 2026-12-10): the SAVE
 path does not check that device 8 is a 1541 before its first M-E; a user with another drive there is taken to
 know what they are getting into.
+
+The blanked send, the full skew at the wrap, skew 6 (the gap pass's leads 2 and 3). Blanking during a SAVE is
+the owner's, 2026-12-10 (`hm9` now turns the screen and the sprites off for a SAVE as for a LOAD; `hout` puts them
+back). `v_sby` loses its raster guard and the next byte's loop end sits inside the last symbol: about 101 cycles a
+byte by the listing, from 117 at the median and 137 on average. The drive's ready is still polled for every byte, so
+neither clock is assumed. `v_nx` moves `$81` to the sector before the target and calls `$F11E` past its first
+instruction (which sets `$80`/`$81`) with `$69` 1: both ROM families then keep the whole skew at the wrap. DTB (VICE,
+true drive, each with its save and load verify):
+
+| Skew | JiffyDOS ROMs | stock ROMs (original 1541) |
+|---|---|---|
+| 8 | 2,512 B/s | 2,391 |
+| 7 | 2,725 | 2,526 |
+| 6 (the default now) | 3,058 (14.7 s) | 2,845 (15.8 s) |
+
+PAL; at skew 6 NTSC is the same to DTB's 0.1 s: the save is bound by the rotation. A block takes 6 of a 21-sector
+track's sectors, so 3.5 blocks a revolution. Margin, by a delay added before each block's bytes (`v_PAD`, a lab
+define): 2.1 ms a block still fits under both ROMs; 3.1 ms misses under the stock ROMs (2,676 B/s). A miss costs a
+revolution, not a bad block. Not run on a real drive. LOAD of a file saved at skew 6: 5,620 and 5,550 B/s.

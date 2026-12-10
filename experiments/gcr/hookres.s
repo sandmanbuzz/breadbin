@@ -100,18 +100,15 @@ hm6b:
         lda #11
         sta rst
         bne hpv
-hm9:    lda $d015               ; ours from here: the screen and the sprites off for the whole LOAD (no bad
+hm9:    lda $d015               ; ours from here: the screen and the sprites off for the LOAD or SAVE (no bad
         sta hd15                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
-        lda $d011               ; back. KERNAL loader only: not approved for breadbin's own kernel. A SAVE
-        and #$7f                ; leaves them on
+        lda $d011               ; back. KERNAL loader only: not approved for breadbin's own kernel
+        and #$7f
         sta hd11
-        bit hmd
-        bmi hm9s
         and #$6f
         sta $d011
         lda #0
         sta $d015
-hm9s:
         lda $b9                 ; the state that is put back on every way out
         sta hsa
         lda $02

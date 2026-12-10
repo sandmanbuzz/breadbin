@@ -4,7 +4,7 @@
 ; address by the DOS's own path, then our writer (v_wnx, below) into drive buffers 0 and 1 ($0300-$04FF) and its
 ; write job into the stack page ($0146) by M-W, started by M-E. The body comes in blocks (v_sd0..: a count, the
 ; bytes, their XOR): the drive's ready (CLK low), the C64's answer, then per byte four bit pairs on CLK and DATA
-; 12 C64 cycles apart from a start edge (v_sby, v_rx), under a raster guard with sprites off. A bad XOR: both
+; 12 C64 cycles apart from a start edge (v_sby, v_rx), the screen and the sprites off (hm9). A bad XOR: both
 ; lines let go, and the block again (v_RT tries, then 25). A full buffer goes through the DOS's own block change
 ; at our skew when the next block's count says more comes (v_blk: the next block allocated in the BAM, this one
 ; linked and written by job 0 with no verify revolution, one buffer: the DOS's double buffer would take the BAM's),
@@ -24,18 +24,19 @@
         jsr kc
 .endmacro
 ; The writer's variables: the command buffer past the M-E that started it (no command comes in the session)
-v_wn    = $0205                 ; v_wnx: the bytes to come
-v_ck    = $0206                 ; v_rx: the XOR
 v_t     = $0208                 ; v_r1: the byte
 v_p     = $52                   ; v_rx: the page's pointer (the GCR's scratch: not in use while receiving)
-v_bx    = $0209                 ; v_wnx: the channel's buffer, times 2
 v_sp    = $020b                 ; v_wat: SP at v_m2
+; and in zero page bytes neither the stock DOS ROMs nor JiffyDOS's use
+v_wn    = $1b                   ; v_wnx: the bytes to come
+v_ck    = $37                   ; v_rx: the XOR
+v_bx    = $3b                   ; v_wnx: the channel's buffer, times 2
 .ifndef v_RT
 v_RT    = 4                     ; a block's tries
 .endif
 .ifndef v_SK
-v_SK    = 10                    ; the next block this many sectors on ($F11E: one fewer past the wrap). DTB PAL
-                                ; (VICE, a96b518): 8 1,561 B/s, 9 and 10 2,007, 11 1,873: 10 a sector of margin
+v_SK    = 6                     ; the next block this many sectors on, past the wrap too (v_nx). DTB PAL (VICE,
+                                ; the 1541's and JiffyDOS's ROMs): 6 2,845 and 3,058 B/s, 7 2,526 and 2,725
 .endif
 ; Our zero page: the caller's $02 and $FB-$FE are set aside with the rest (hm9) and put back on every way out
 sv_e0   = $02                   ; rderr: the error's two digits
@@ -51,7 +52,7 @@ v_sb    = v_tb + 16             ; $DD00's bank bits and TXD (absolute: v_sby's t
 v_lo    = v_sb + 1              ; v_sby: the low nibble (absolute: its timed LDX)
 v_wc    = v_sb + 2              ; the block's bytes
 v_ct    = v_sb + 3              ; its count sent: v_wc, or 255 (v_enc's GCR)
-v_sx    = v_sb + 4              ; v_sby: v_sl's end
+v_sx    = v_se + 1              ; v_sby: v_sl's end
 v_to    = v_sb + 5              ; v_sby: the ready's wait
 v_rt    = v_sb + 6              ; the block's tries left
 v_wv    = v_sb + 7              ; v_wt: the value, the mask
@@ -297,14 +298,6 @@ v_sd10:   lda v_tab,x
         sta v_tb,x
         dex
         bpl v_sd10
-        lda $d011                 ; v_sby's guard: (line + 1 - YSCROLL) & 6 not 0
-        and #7
-        eor #7
-        clc
-        adc #2
-        sta v_sk+1
-        lda #0                    ; no sprite DMA in v_sby's stores (hout puts them back); the screen stays on
-        sta $d015
 .ifndef BENCH
         ldx #15                 ; v_enc's tables: a nibble's GCR << 3 shifted r times, TH r its high byte, TL r
 v_g1:   lda v_gcr,x             ; its low (written for r 0..3 too, into TH 4..7's slots before them)
@@ -385,6 +378,13 @@ v_sd8:  eor ($ac),y
 v_sdc:  jsr v_enc               ; GCR: groups 1..63 from the C64, in the drive's block change
         jsr v_sdr
         bcs v_sd9
+.ifdef v_PAD
+        ldx #v_PAD
+v_pad1: lda $dd00
+        lda $dd00
+        dex
+        bne v_pad1
+.endif
         lda #<(OUT + 65)        ; stream 69..319, b255, x into the buffer's $00-$FC
         ldx #>(OUT + 65)
         ldy #253
@@ -498,15 +498,14 @@ v_wt2:    clc
         rts
 ; v_sby: bytes to the drive (v_rx): v_sa Y bytes from X:A (v_sl from Y up to v_sx - 1, C clear), v_s1 A alone. The nibbles first (X
 ; the high one, v_lo the low), then the drive's ready (both let go; CLK low: out of step, C set, as no ready in
-; about 4 ms), then a raster line with no bad line in the next 63 cycles ((line - YSCROLL) & 7 in 1..6 at the
-; read), then the start (CLK low) 12 cycles after the read and the symbols (v_ta, v_tb of each nibble) 12 apart,
-; the last at 60, all let go 12 after it. C clear
+; about 4 ms), then the start (CLK low) and the symbols (v_ta, v_tb of each nibble) 12 cycles apart from it, the
+; last at 48, all let go 12 after it: 101 cycles a byte when the drive keeps up. The screen and the sprites are
+; off (hm9): no bad line, no sprite DMA. C clear
 v_sa:   sta v_sl + 1            ; Y bytes from X:A
         stx v_sl + 2
         sty v_sx
         ldy #0
-        clc
-        bcc v_sl
+        beq v_sl
 v_s1:   ldy v_sx
         dey
         clc
@@ -524,38 +523,31 @@ v_s2:   tax
         bit $dd00
         bvc v_sq                ; CLK low
         bpl v_sw
-v_sg:   lda $d012               ; C clear
-v_sk:   adc #0                  ; 1 - YSCROLL (v_sd10's)
-        and #6
-        beq v_sz
+v_sg:
 v_sxi:  lda #0                  ; the start (v_sd10's)
-        sta $dd00               ; 12: the start
+        sta $dd00               ; 0: the start
         lda v_ta,x
         nop
         nop
-        sta $dd00               ; 24
+        sta $dd00               ; 12
         lda v_tb,x
         ldx v_lo
-        sta $dd00               ; 36
+        sta $dd00               ; 24
         lda v_ta,x
+        nop
+        nop
+        sta $dd00               ; 36
+        lda v_tb,x
         nop
         nop
         sta $dd00               ; 48
-        lda v_tb,x
-        nop
-        nop
-        sta $dd00               ; 60
-        lda v_sb
-        nop
-        nop
-        sta $dd00               ; 72: let go
         iny
-        cpy v_sx
-        bne v_sl
+v_se:   cpy #0                  ; (v_sx, v_sa's)
+        lda v_sb
+        sta $dd00               ; 60: let go
+        bcc v_sl
         clc
         rts
-v_sz:   clc
-        bcc v_sg
 v_sw:   lda #0                  ; the ready: about 4 ms
         sta v_to
 v_sw1:  bit $dd00
@@ -565,7 +557,6 @@ v_sw1:  bit $dd00
         bne v_sw1
 v_sq:   sec
         rts
-.assert >v_sxi = >(v_sxi + 50), error, "sv: v_sby's timed part across a page"
 ; kss: LISTEN 8, SECOND 15, svst from X to the byte with bit 7 (kss2: no LISTEN)
 kss:    txa
         pha
@@ -624,9 +615,8 @@ v_jmp:    jmp v_job               ; job 0's execute ($E0) entry: the buffer's fi
 ; read's GCR overflow ($01BA up) would take the received stream bytes at $01BF. $7F (the drive): the OPEN's. The write is waited for, then the DOS's own
 ; buffer toggle ($CF1E), as $D1A3: CLOSE of an empty last buffer needs the previous one.
 ; A DOS error (72 from $F11E, a job's after its retries) leaves through $E645.
-v_blk:    jsr $df93
-        pha
-        clc
+v_blk:    lda v_bx
+        lsr                     ; (C clear)
         adc #3
         sta v_wb
         lda #0                  ; the C64 sent the stream but for the link's and the checksum's groups: G0
@@ -657,9 +647,7 @@ v_blk:    jsr $df93
         eor $81
         sta $53
         jsr v_g64
-        pla
-        asl
-        tax
+        ldx v_bx
         lda $06,x               ; this block's track and sector to job 0's header
         sta $06
         lda $07,x
@@ -684,7 +672,18 @@ v_b1:
         ldy v_wn                ; a GCR block next: $80/$81 its link, the next block at our skew ($69, v_m2's),
         iny                     ; used in the BAM
         bne v_b3
-        jmp $f11e
+; v_nx: the next block ($F11E) v_SK sectors on, past the wrap too. The stock ROM's takes one more sector off there,
+; JiffyDOS's does not: $81 goes to the sector before the target, $69 is 1 (v_m2). ($43: the sectors of the head's
+; track; another zone's only moves where the ROM wraps)
+v_nx:     jsr $de3e             ; ($F11E's start: $80/$81 this block's)
+        lda $81
+        clc
+        adc #v_SK - 1
+        cmp $43
+        bcc v_n2
+        sbc $43
+v_n2:     sta $81
+        jmp $f121
 v_b3:     rts
 ; v_wfix: the DOS's interleave and the bus back, buffers 0 and 1 free
 v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11E left ours)
@@ -702,8 +701,7 @@ v_wfix:   lda v_wil               ; the DOS's interleave again (an error in $F11
 v_wnx:    sei
         jsr $df93               ; the channel's active buffer
         asl
-        tax
-        stx v_bx
+        sta v_bx
         lda #$08                ; ready: CLK low
         sta $1800
 v_w0:     lda $1800               ; the C64's DATA let go
@@ -1019,7 +1017,7 @@ v_m1e:
         .org v_m1i + (v_m1e - v_m1)
 v_m2i:
         .org $0205
-v_m2:     lda #v_SK               ; our skew for the save (v_wfix puts the DOS's back)
+v_m2:     lda #1                  ; v_nx's skew for the save (v_wfix puts the DOS's back)
         sta $69
         lda #$40                ; the BAM to disk at CLOSE, not at each track change: $EFF1 skips it with bit 6
         sta $02f9               ; set, as in the DOS's scratch and validate (the M-E's end, $C194, zeroes it)
@@ -1028,7 +1026,7 @@ v_m2:     lda #v_SK               ; our skew for the save (v_wfix puts the DOS's
         sta $82
         lda #1
         sta $83
-v_m2j:    bit $f11e               ; JSR (the C64's, sg4) when the first block is GCR: its link before its bytes (v_blk)
+v_m2j:    bit v_nx                ; JSR (the C64's, sg4) when the first block is GCR: its link before its bytes (v_blk)
         tsx                     ; v_wat's way back to the DOS from any depth
         stx v_sp
         jmp v_wnx
