@@ -43,11 +43,14 @@ ent:    sei
         ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + 255) ; the SAVE's code (sv.s) right after: SVB
         jsr icp
         inc $01
-        ldx #SVXN               ; the SAVE's M-E tails above the resident part (sv.s)
-is5:    lda svxsrc - 1,x
-        sta SVX - 1,x
-        dex
+        ldx #0                  ; the SAVE's M-E tails above the resident part (sv.s): SVXN, 256 to 512
+is5:    lda svxsrc,x
+        sta SVX,x
+        lda svxsrc + SVXN - 256,x
+        sta SVX + SVXN - 256,x
+        inx
         bne is5
+.assert SVXN >= 256 && SVXN <= 512, error, "hook: is5's copy"
 .ifndef BENCH
         ldx #ENCN               ; v_enc (sv.s) at VENC, $FF00 up (blog's log there in a BENCH build)
 is6:    lda encsrc - 1,x
