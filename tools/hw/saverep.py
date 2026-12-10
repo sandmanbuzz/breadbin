@@ -26,6 +26,8 @@ import debugstream  # noqa: E402
 from savetime import MS  # noqa: E402
 
 BASE = 0x0801
+PEEK = 0xC000           # a SYS that copies NOTES out of the RAM under the KERNAL
+NOTES = ("rst", "ncmd", "nacc", "nrej", "nres")
 
 
 def data_for(seed, n):
@@ -40,6 +42,17 @@ def status(u):
         time.sleep(1)
     time.sleep(3)
     return [x.strip() for x in dtbhw.screen(u).lower().split("\n") if x.strip().startswith("st ")][-1:]
+
+
+def notes(u, labels):
+    """What the last LOAD left in the hook's resident part: its reason (0 fast) and counts."""
+    code = bytes([0x78, 0xA9, 0x35, 0x85, 0x01])
+    for i, n in enumerate(NOTES):
+        code += bytes([0xAD, labels[n] & 255, labels[n] >> 8, 0x8D, i, (PEEK >> 8) + 1])
+    u.writemem(PEEK, code + bytes([0xA9, 0x37, 0x85, 0x01, 0x58, 0x60]))
+    dtbhw.line(u, "sys%d" % PEEK, time.sleep)
+    time.sleep(1)
+    return dict(zip(NOTES, u.readmem(PEEK + 256, len(NOTES))))
 
 
 def timed(u, w, text, tmo):
@@ -82,7 +95,8 @@ def main(argv=None):
         try:
             loadkit.quiet_bus(u, log, time.sleep)
             time.sleep(3)
-            u.run_prg(dtbhw.hook_prg())
+            hook = dtbhw.hook_build()
+            u.run_prg(hook["prg"])
             time.sleep(5)
             if u.readmem(0x0330, 2) != dtbhw.HOOK:
                 raise loadkit.Refused("the hook is not installed")
@@ -109,6 +123,7 @@ def main(argv=None):
                 u.writemem(BASE, b"\0\0")
                 log("file %s: LOAD" % name)
                 r["load_ms"] = timed(u, w, 'load"%s",8' % name, 240)
+                r["load_notes"] = notes(u, hook["labels"])
                 got = u.readmem(BASE, n)
                 bad = [i for i in range(n) if got[i] != data[i]]
                 r["bad_bytes"], r["bad_blocks"] = len(bad), sorted({(i + 2) // 254 for i in bad})[:20]

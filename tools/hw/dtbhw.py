@@ -56,9 +56,13 @@ def dtb_prg():
         return d64_file(z.read("dtb11.d64"), b"DTB")
 
 
-def hook_prg():
+def hook_build():
     import ldtool
-    return ldtool.build(loadkit.test_file(), b"X", hook=True, ldname=b"H", k=10)["prg"]
+    return ldtool.build(loadkit.test_file(), b"X", hook=True, ldname=b"H", k=10)
+
+
+def hook_prg():
+    return hook_build()["prg"]
 
 
 def screen(u):
