@@ -673,6 +673,8 @@ cmd:
         sta nblk
         lda #$80                ; no sector: no rescue on a first record
         sta lsec
+        lda #$ff
+        sta lsa                 ; no accepted record yet
         jsr prd
         inc ncmd
 .ifdef BENCH
@@ -977,8 +979,8 @@ mc1b:   sta cmdb
 mc2:    lda smap,x
         cmp #$ff
         beq mc3
-        cpx psx                 ; the last predicted: want[0] below, which srv5 never rescues (a rescued
-        bne mc2a                ; track-last block is rejected: a command more)
+        cpx psx                 ; the last predicted: want[0] below (srv5 rescues it too; fa3 proves it by
+        bne mc2a                ; the link of the block before it)
         sty mps
 mc2a:   lda perm,x
         sta cmdb,y
@@ -1224,9 +1226,19 @@ fa3:    lda BUFP
         beq arj2                ; an end before N - 1
         ldx rsf
         beq fa8
-        cmp trk                 ; a rescued block: only inside a track, its link the sector predicted next
+        cmp trk                 ; a rescued block: inside a track, its link the sector predicted next
+        beq fa3i
+        ldx lsa                 ; or its link leaves the track: the last block before it, accepted, named it
+        cpx lsec                ; (it was the one before: sector - 3, srv5's rescue rule), on this track
         bne arj2
-        ldx BUFP + 1
+        lda lat
+        cmp trk
+        bne arj2
+        lda las
+        cmp s
+        bne arj2
+        beq fa8                 ; always: the identity is proven by the chain, not the timing alone
+fa3i:   ldx BUFP + 1
         cpx nsc
         bcs arj2
         ldy ii
@@ -1344,8 +1356,11 @@ fb6:    lda xs
         ldx s
         lda BUFP
         sta l0,x
+        sta lat
         lda BUFP + 1
         sta l1,x
+        sta las
+        stx lsa                 ; the last accepted record: its sector and link (fa3's proof of a track's last block)
         txa
         ldx ii
         sta own,x
@@ -1661,6 +1676,9 @@ wcnt:   .byte 0
 tries:  .byte 0
 smap:   .res 21
 lsec:   .byte 0
+lsa:    .byte 0
+lat:    .byte 0
+las:    .byte 0
 lhk:    .byte 0
 lnew:   .byte 0
 rsf:    .byte 0
