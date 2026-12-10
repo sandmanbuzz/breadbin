@@ -887,6 +887,16 @@ Same machine and drive as the entry above (JiffyDOS KERNAL and drive ROM, drive 
 
 After each LOAD the bytes at `$2000-$9FFF` and `$C000-$CF9B` matched DTB's fill, which had been wiped first (`$A000-$BFFF` is not readable by DMA with BASIC in). The data file was laid out by the JiffyDOS drive's SAVE, so these are not yet comparable with a stock-ROM drive's score.
 
+### 2026-12-09, stock DOS ROM in the physical 1541 (stock and JiffyDOS C64 KERNAL)
+
+The drive's JiffyDOS DOS ROM was swapped back to the stock one (`73 cbm dos v2.6 1541`).
+
+- DTB 1.1, stock KERNAL and stock drive (`tools/hw/dtbhw.py --kernal stock`): hook LOAD 9.0 s, 4,995 B/s (12x), NTSC and PAL, bytes correct; no hook 112.5 s, 400 B/s (DTB's 1x, so the harness agrees with DTB); ROM SAVE about 371 B/s.
+- DTB 1.1, JiffyDOS KERNAL and stock drive, freshly formatted disk: hook LOAD 9.1 s, 4,940 B/s; SAVE 340 B/s.
+- Load kit, JiffyDOS KERNAL and stock drive (`loadkit.py run --soak 20`, 28 steps): PASS, 0 failed steps. Fast LOAD 8.2-8.8 s (5,100-5,450 B/s) cold, warm and after a ROM LOAD (113 s, 397 B/s); the missing-file step falls back cleanly (reason 6, error 62).
+- One unexplained hang: the first run of that kit on this drive hung on step 1 (cold hook LOAD never finished in 1,395 s), and a later attempt failed to install (the ROM's own LOAD of H gave file not found). The disk had been written with the Keymaster nibbler and track 19 repaired with `mcdup.sh`; it had not been read back with the ROM LOAD before the run. After rewriting the same image the same way and checking both files with `stockload.py` (H, and X which takes about 112 s), the short run (8 of 8) and the full run (28 of 28) passed. The emulator run of the same ROM mix passed throughout. Treat it as a bad copy until it repeats; if it does, the thing to learn is why the hook did not fall back.
+- `stockload.py` now takes a first-read wait (for stock-speed loads of big files) and no longer compares `$A000-$BFFF`, which reads back as ROM.
+
 ### 2026-12-10, the hook's fast SAVE on the physical 1541 (save session)
 
-Same machine, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, six runs, the disk formatted before each, LOAD's bytes compared after): SAVE 3,038 to 3,122 B/s (14.4 to 14.8 s; the ROM's was 927 B/s, 48.5 s), LOAD of the same file 5,167 to 5,289 B/s. `tools/hw/saverep.py` twice: four files of 149 blocks each, saved over the whole disk and loaded back, no byte wrong. From the debug stream (`tools/hw/savetime.py`): 56.5 ms a block, 111 to 115 ms where the track changes, OPEN about 1.55 s and CLOSE 1.76 s (the DOS's). The branch and the figures' history: `docs/design/fast2-save-plan.md`. One "66, illegal track or sector" on the first run, after a format; not seen since `dtbhw` checks the format.
+Same machine and stock DOS ROM, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, six runs, the disk formatted before each, LOAD's bytes compared after): SAVE 3,038 to 3,122 B/s (14.4 to 14.8 s; the ROM's on this drive: 340 B/s with the JiffyDOS KERNAL), LOAD of the same file 5,167 to 5,289 B/s. `tools/hw/saverep.py` twice: four files of 149 blocks each, saved over the whole disk and loaded back, no byte wrong. From the debug stream (`tools/hw/savetime.py`): 56.5 ms a block, 111 to 115 ms where the track changes, OPEN about 1.55 s and CLOSE 1.76 s (the DOS's). The branch and the figures' history: `docs/design/fast2-save-plan.md`. One "66, illegal track or sector" on the first run, after a format; not seen since `dtbhw` checks the format.

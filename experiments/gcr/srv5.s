@@ -461,8 +461,8 @@ rsc:    lda #$20
         bcs rx                  ; s > 17
         lda N3 - $20,x          ; zp,x
         ldx nwant
-wl:     dex                     ; want[0] is never rescued: the host puts there the block it cannot take
-        beq rx                  ; without its header (the track's last predicted)
+wl:     dex                     ; want[0] too (the track's last predicted): the host proves it by the link of
+        bmi rx                  ; the block before it
         cmp want,x
         bne wl
         inx

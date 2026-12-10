@@ -287,7 +287,7 @@ v_sd10:   lda v_tab,x
         lda sv_e0
         bne sg7
         lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
-        jsr lsa
+        jsr lis
         jsr knm
         jsr rderr               ; TALK 15: no CLOSE, the file stays open
         beq sg4
@@ -297,7 +297,7 @@ sg7:    ldy #0                    ; 63, 26, 72: nothing open (or no upload); buf
         jsr v_kme
         jmp svp
 sg4:    lda #$61                ; the load address, by the DOS's own path
-        jsr lsa
+        jsr lis
         lda $c1
         sta $ac
         jsr kout
@@ -445,7 +445,7 @@ v_sd3:  lda #254
 v_sd4:    lda #$40                ; the end: our DATA, its CLK let go (back in its DOS), ours let go
         jsr v_dl
 v_sd5:    lda #$e1                ; CLOSE 1: the DOS writes the last block, the entry, the BAM
-        jsr lsa
+        jsr lis
         jsr kul
         lda #$61                ; as the ROM's SAVE leaves it
         sta $b9
@@ -609,9 +609,9 @@ svst:
 v_smw:    .byte "M-", 'W' | $80
 v_sme:    .byte "M-", 'E' | $80
 v_smr:    .byte "M-", 'R' | $80
-; lsn: LISTEN 8, SECOND 15; lsa: LISTEN 8, SECOND A; kout: CIOUT A (X, Y kept); kul: UNLSN
+; lsn: LISTEN 8, SECOND 15; lis: LISTEN 8, SECOND A; kout: CIOUT A (X, Y kept); kul: UNLSN
 lsn:    lda #$6f
-lsa:    pha
+lis:    pha
         lda #8
         kcl LISTEN
         pla

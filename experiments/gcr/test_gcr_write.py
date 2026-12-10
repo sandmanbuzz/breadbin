@@ -872,6 +872,9 @@ class Srv4(unittest.TestCase):
         if load is not None:
             lab.poke(0x4000, load, "c")
             lab.poke(hl["nld"], bytes([len(load) & 255, 0x00, 0x40]), "c")
+        if getattr(self, "BLANK", False):   # the hook's state for a LOAD: the screen and the sprites off
+            lab.poke(0xd011, b"\x0b", "c")
+            lab.poke(0xd015, b"\x00", "c")
         ok, res = self.h4(lab, c, "prd" if load is None else "pld", secs)
         n = lab.peek(hl["n"], hl["n"], "c")[0]
         recs, per = [], 0
@@ -1672,6 +1675,12 @@ class Srv5(Srv4):
 
 class Srv5Tgo(Srv5):
     H4X = ("TGO",)          # times the send: ready seen, send end (lab only)
+
+
+class Srv5TgoBlank(Srv5Tgo):
+    """Srv5Tgo with the screen blanked as the LOAD hook does it: the send without bad lines, and zone 3's
+    revolutions (fast2-gap-analysis T1)."""
+    BLANK = True
 
 
 class Srv5Late(Srv5):    # a late host (h4 SLOW): the drive finds blocks whose header passed in the send (zone 2)
