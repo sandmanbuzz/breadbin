@@ -673,8 +673,6 @@ cmd:
         sta nblk
         lda #$80                ; no sector: no rescue on a first record
         sta lsec
-        lda #$ff
-        sta lsa                 ; no accepted record yet
         jsr prd
         inc ncmd
 .ifdef BENCH
@@ -1213,9 +1211,7 @@ fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded
         cpx nn
         bcc fa3
         bne arj2                ; past N - 1
-        lda rsf
-        bne arj2                ; N - 1: header-proven,
-        lda s
+        lda s                   ; N - 1: header-proven, or rescued (srv5 rescues the last predicted): the anchor
         cmp an
         bne arj2
         lda k                   ; the walk's anchor
@@ -1228,16 +1224,10 @@ fa3:    lda BUFP
         beq fa8
         cmp trk                 ; a rescued block: inside a track, its link the sector predicted next
         beq fa3i
-        ldx lsa                 ; or its link leaves the track: the last block before it, accepted, named it
-        cpx lsec                ; (it was the one before: sector - 3, srv5's rescue rule), on this track
+        ldx s                   ; or its link leaves the track: only the track's last predicted sector, whose block
+        cpx psx                 ; before it (walk) must name it; the rest is walk's chain check
         bne arj2
-        lda lat
-        cmp trk
-        bne arj2
-        lda las
-        cmp s
-        bne arj2
-        beq fa8                 ; always: the identity is proven by the chain, not the timing alone
+        beq fa8
 fa3i:   ldx BUFP + 1
         cpx nsc
         bcs arj2
@@ -1356,11 +1346,8 @@ fb6:    lda xs
         ldx s
         lda BUFP
         sta l0,x
-        sta lat
         lda BUFP + 1
         sta l1,x
-        sta las
-        stx lsa                 ; the last accepted record: its sector and link (fa3's proof of a track's last block)
         txa
         ldx ii
         sta own,x
@@ -1676,9 +1663,6 @@ wcnt:   .byte 0
 tries:  .byte 0
 smap:   .res 21
 lsec:   .byte 0
-lsa:    .byte 0
-lat:    .byte 0
-las:    .byte 0
 lhk:    .byte 0
 lnew:   .byte 0
 rsf:    .byte 0
