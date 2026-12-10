@@ -3231,8 +3231,13 @@ class HookSave(HookRes):
         self.poke(v, L["dfil"], bytes([0, dev, 0, 0, start & 255, start >> 8]))
         self.poke(v, L["dedv"], bytes([dev]))
         self.poke(v, L["derr"], b"\x00\x00")
+        scr = self.peek(v, L["dscr"], 2)
+        self.poke(v, L["dscr"], b"\x1c\x05")                # $d011 (YSCROLL 4) and $d015 for the SAVE
         self.drun(v, L, 2, secs)
+        self.poke(v, L["dscr"], scr)
         self.poke(v, 0x0332, vec)
+        vic = self.peek(v, L["dvic"], 2)
+        self.assertEqual((vic[0] & 0x7f, vic[1]), (0x1c, 5), "the screen and the sprites after the SAVE")
         r = (self.peek(v, L["dsp"])[0] & 1, self.peek(v, L["da"])[0], self.peek(v, L["dst"])[0] & 0xbf,
              self.peek(v, L["derr"], 2))
         print("hooksave %r dev %d%s: C %d A %02x ST %02x error %r" % ((name, dev, " (ROM)" if stock else "") + r),
@@ -3547,6 +3552,35 @@ class HookSaveBig(HookSave):
         if os.environ.get("HOOK_KEEP"):                     # lab: the disk for a look (a directory the test may write)
             open(os.path.join(os.environ["HOOK_KEEP"], "big.d64"), "wb").write(img)
         self.assertEqual(d64lay.validate(img), [], "the BAM and the directory as V would leave them")
+
+
+class HookSaveLoad(HookSave):
+    """A file the fast SAVE wrote (its skew) and the same file by the ROM's SAVE, each by the ROM's LOAD: the times."""
+    test_pass = test_fast = None
+
+    def test_load(self):
+        v, r, prg = self.start("savel2")
+        L = r["labels"]
+        try:
+            data = bytes(random.Random(7).getrandbits(8) for _ in range(0x6000))
+            self.poke(v, 0x2000, data)
+            self.assertEqual(self.sv(v, L, b"FAST", end=0x8000)[::2], (0, 0))
+            self.assertEqual(self.sv(v, L, b"ROM", end=0x8000, stock=True)[::2], (0, 0))
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            for nm in (b"FAST", b"ROM", b"FAST", b"ROM"):
+                self.poke(v, 0x2000, bytes(256))
+                rec = self.step(v, L, name=nm, xy=0x2000, fill=False, edv=8, secs=600)
+                self.assertEqual((rec["c"], rec["err"]), (0, b"00"), "the ROM's LOAD of %r" % nm)
+                self.assertEqual(self.peek(v, 0x2000, 0x6000), data, "%r byte-exact" % nm)
+                print("hooksave LOAD of %r by the ROM: %.1f s" % (nm, rec["cycles"] / self.hz()), file=sys.stderr)
+        finally:
+            v.close()
+
+
+class HookSaveBigNtsc(HookSaveBig):
+    """HookSaveBig on an NTSC machine."""
+    EXTRA = ("-ntsc",)
+    RG15 = 1
 
 
 class HookSaveWP(HookSave):

@@ -307,6 +307,10 @@ true drive, each with its save and load verify):
 | 6 (the default now) | 3,058 (14.7 s) | 2,845 (15.8 s) |
 
 PAL; at skew 6 NTSC is the same to DTB's 0.1 s: the save is bound by the rotation. A block takes 6 of a 21-sector
-track's sectors, so 3.5 blocks a revolution. Margin, by a delay added before each block's bytes (`v_PAD`, a lab
-define): 2.1 ms a block still fits under both ROMs; 3.1 ms misses under the stock ROMs (2,676 B/s). A miss costs a
+track's sectors, so 3.5 blocks a revolution. Margin, by a delay added before each block's bytes (a lab
+build): 2.1 ms a block still fits under both ROMs; 3.1 ms misses under the stock ROMs (2,676 B/s). A miss costs a
 revolution, not a bad block. Not run on a real drive. LOAD of a file saved at skew 6: 5,620 and 5,550 B/s.
+The file's layout changes for plain loaders too, at no cost: 24 KB saved by the hook and by the ROM, each by the ROM's
+own LOAD (`HookSaveLoad`): JiffyDOS 7.9 s against 8.1, stock 64.7 to 65.3 s against 65.3. Review, accepted: a C64 that dies
+in mid-save (no bus reset) followed by a DOS error can leave `$69` 1 until the drive is reset; ROM SAVEs are then slow,
+not wrong.

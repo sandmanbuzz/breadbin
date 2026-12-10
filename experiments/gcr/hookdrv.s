@@ -115,7 +115,11 @@ dsvx:    lda dnl                 ; SAVE dnm from dxy to dsnd (SETLFS 1, ddev, ds
         lda dsp01                 ; dsp01: $01 for the SAVE (0 as RUN left it, $37)
         beq dsv3
         sta $01
-dsv3:   lda #zp
+dsv3:   lda dscr                ; the screen and the sprites as the test wants them
+        sta $d011
+        lda dspr
+        sta $d015
+        lda #zp
         ldx dsnd
         ldy dsnd + 1
         jsr $ffd8
@@ -123,6 +127,12 @@ dsv3:   lda #zp
         php
         pla
         sta dsp                 ; the SAVE's P
+        ldx $d011               ; what it left (the raster's bit 7 off in sv)
+        stx dvic
+        ldx $d015
+        stx dvic + 1
+        ldx #0
+        stx $d015
         and #$fe                ; dd5 reads the error channel when C is clear in dp
         sta dp
         lda #$37

@@ -27,7 +27,7 @@
 v_t     = $0208                 ; v_r1: the byte
 v_p     = $52                   ; v_rx: the page's pointer (the GCR's scratch: not in use while receiving)
 v_sp    = $020b                 ; v_wat: SP at v_m2
-; and in zero page bytes neither the stock DOS ROMs nor JiffyDOS's use
+; and in zero page bytes neither the 1541's DOS ROMs nor JiffyDOS's use
 v_wn    = $1b                   ; v_wnx: the bytes to come
 v_ck    = $37                   ; v_rx: the XOR
 v_bx    = $3b                   ; v_wnx: the channel's buffer, times 2
@@ -378,13 +378,6 @@ v_sd8:  eor ($ac),y
 v_sdc:  jsr v_enc               ; GCR: groups 1..63 from the C64, in the drive's block change
         jsr v_sdr
         bcs v_sd9
-.ifdef v_PAD
-        ldx #v_PAD
-v_pad1: lda $dd00
-        lda $dd00
-        dex
-        bne v_pad1
-.endif
         lda #<(OUT + 65)        ; stream 69..319, b255, x into the buffer's $00-$FC
         ldx #>(OUT + 65)
         ldy #253
