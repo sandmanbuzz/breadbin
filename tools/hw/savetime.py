@@ -54,6 +54,7 @@ def main(argv=None):
     if not os.environ.get("BREADBIN_ULTIMATE"):
         print(json.dumps({"error": "set BREADBIN_ULTIMATE"}))
         return 2
+    os.makedirs(a.out, exist_ok=True)
     if " ultimate=" not in " " + os.environ.get("BREADBIN_LOCK_HELD", ""):
         lock = os.path.join(loadkit.ROOT, "tools", "with-lock")
         os.execv(lock, [lock, "-r", "ultimate", "--", sys.executable, os.path.abspath(__file__)]

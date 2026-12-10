@@ -3613,6 +3613,62 @@ class HookSaveWP(HookSave):
             v.close()
 
 
+class HookSaveUp(HookSave):
+    """The writer's own upload (v_mu) gone wrong, v_fb patched in the RAM: a lost byte (the drive waits for it and
+    both lines stand as when all is well: the C64 alone knows), and a wrong XOR (as a byte that arrives wrong). Each SAVE
+    is the ROM's (one fallback), its answer the ROM's, the file byte-exact, the drive's buffers given back; then
+    a SAVE by the fast path again and the hook's LOAD."""
+    test_pass = test_fast = None
+
+    def test_up(self):
+        v, r, prg = self.start("up")
+        L = r["labels"]
+        rnd = random.Random(11)
+        data = bytes(rnd.getrandbits(8) for _ in range(0x700))
+        try:
+            img = self.peek(v, 0xd000, 0x1000)                 # the SAVE's code as stored, under the I/O page
+            pat = re.compile(rb"\x8c..\x48\x45(.)\x85\1\x68\x20..\x90\x02\xe6.", re.S)      # v_fb
+            at = [m.start() for m in pat.finditer(img)]
+            self.assertEqual(len(at), 1, "v_fb in the stored code")
+            fb = 0xd000 + at[0]
+            good = img[at[0]:at[0] + 17]
+            i = good.index(bytes([0x68, 0x20])) + 1            # pla / jsr v_s1
+            j = good.index(bytes([0x45])) + 2                  # eor v_cx / sta v_cx
+            self.assertEqual(good[j], 0x85, "sta v_cx: %s" % good.hex())
+            faults = ((b"L", i, b"\x38\xea\xea", "every byte lost"),
+                      (b"C", j, b"\xea\xea", "a wrong XOR"))
+            self.poke(v, 0x2000, data)
+            self.poke(v, 0x03e0, bytes([0xEE, 0xEF, 0x03, 0x4C, 0xED, 0xF5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+            self.poke(v, L["sorig"], bytes([0xE0, 0x03]))      # the ROM's ISAVE, counted in $03EF
+            ref = self.sv(v, L, b"R", end=0x2700, stock=True)
+            self.assertEqual(ref[::2] + (ref[3],), (0, 0, b"00"), "the ROM's SAVE")
+            for nm, off, patch, what in faults:
+                self.poke(v, 0x03ef, b"\x00")
+                self.poke(v, fb + off, patch)
+                got = self.sv(v, L, nm, end=0x2700)
+                self.poke(v, fb, good)
+                n, bu = self.peek(v, 0x03ef)[0], self.dmem(v, 0x024f)
+                print("hooksave up, %s: %s, fallbacks %d, bufuse $%02x" % (what, got, n, bu), file=sys.stderr)
+                self.assertEqual(n, 1, what + ": the ROM's SAVE answered")
+                self.assertEqual(got, ref, what + ": as the ROM's SAVE")
+                self.assertEqual(bu & 3, 0, what + ": the buffers given back")
+                got = self.sv(v, L, nm + b"2", end=0x2700)     # (A is its own)
+                self.assertEqual((got[0],) + got[2:], (0, 0, b"00"), what + ": a SAVE after")
+                self.assertEqual(self.peek(v, 0x03ef)[0], 1, what + ": that one by the fast path")
+                self.load(v, L, prg, what + ": the hook's LOAD after", edv=8)
+                self.poke(v, 0x2000, data)
+            hook = self.peek(v, 0x0330, 2)
+            self.poke(v, 0x0330, self.peek(v, L["orig"], 2))
+            for nm in (b"L", b"L2", b"C", b"C2"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, name=nm, xy=0x6000, fill=False, edv=8, secs=300)
+                self.assertEqual((rec["c"], rec["err"], rec["xy"]), (0, b"00", 0x6700), "the ROM's LOAD of %r" % nm)
+                self.assertEqual(self.peek(v, 0x6000, 0x700), data, "%r as saved, byte-exact" % nm)
+            self.poke(v, 0x0330, hook)
+        finally:
+            v.close()
+
+
 class HookSaveRef(HookSave):
     """Reference: the ROM's own SAVE for test_fast's sizes on the same disk: chains and V."""
     test_pass = test_fast = None

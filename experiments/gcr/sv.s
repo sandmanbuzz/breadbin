@@ -260,6 +260,7 @@ v_sd10:   lda v_tab,x
         jsr v_sus
         lda #0
         sta v_cx
+        sta sv_e0
         jsr v_rdy
         bcs sg7
         lda #<v_fb              ; v_src to v_fb
@@ -271,7 +272,7 @@ v_sd10:   lda v_tab,x
         lda #v_WN - V1P * 32 + v_SN - 255
         jsr v_srn
         lda v_cx
-        jsr v_fb                ; (a byte lost: the drive's wait for it, or its XOR)
+        jsr v_fb
         lda #<kout
         sta v_uk+1
         lda #>kout
@@ -283,6 +284,8 @@ v_sd10:   lda v_tab,x
         tax
         jsr v_wt
         bcs sg7
+        lda sv_e0
+        bne sg7
         lda #$f1                ; OPEN 1,8,1,"NAME": the ROM SAVE's
         jsr lsa
         jsr knm
@@ -483,7 +486,9 @@ v_fb:     sty sv_ky
         sta v_cx
         pla
         jsr v_s1
-        ldy sv_ky
+        bcc v_f1
+        inc sv_e0               ; a byte lost: the drive waits for it, both lines let go as when all is well
+v_f1:     ldy sv_ky
         rts
 ; v_rdy: the drive's ready (CLK low, DATA let go), our answer (DATA low), its busy (CLK let go), ours let go.
 ; C set: none in v_wt's time
@@ -792,7 +797,10 @@ v_b1:
         jsr $d6d0               ; the channel at the next block
         lda #2
         jsr $d4c8
-; the next block on the next track, its zone the same: the head there now, settled while that block comes (33 ms),
+        ldy v_wn                ; a GCR block next: $80/$81 its link, the next block at our skew ($69, v_m2's),
+        iny                     ; used in the BAM
+        bne v_b3
+; A GCR block next (33 ms to come), on the next track, its zone the same: the head there now, settled while it comes,
 ; not by the job loop (about 120 ms, a revolution lost). The DOS's half step ($FA2E, $4A's sign), twice
         lda $80
         jsr $f24b               ; its sectors
@@ -818,9 +826,7 @@ v_b5:   dex
         jsr $fa2e
         lda $80
         sta $22
-v_b4:   ldy v_wn                ; a GCR block next: $80/$81 its link, the next block at our skew ($69, v_m2's),
-        iny                     ; used in the BAM
-        bne v_b3
+v_b4:
 ; v_nx: the next block ($F11E) v_SK sectors on, past the wrap too. The stock ROM's takes one more sector off there,
 ; JiffyDOS's does not: $81 goes to the sector before the target, $69 is 1 (v_m2). ($43: the sectors of the head's
 ; track; another zone's only moves where the ROM wraps)
