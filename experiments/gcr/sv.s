@@ -147,11 +147,9 @@ v_tab:
 .endrepeat
 
 
-.ifndef BENCH
 ; v_gcr: the 1541's GCR of each nibble, shifted 3 (a symbol's 5 bits at the top of a byte)
 v_gcr:  .byte $0a << 3, $0b << 3, $12 << 3, $13 << 3, $0e << 3, $0f << 3, $16 << 3, $17 << 3
         .byte $09 << 3, $19 << 3, $1a << 3, $1b << 3, $0d << 3, $1d << 3, $1e << 3, $15 << 3
-.endif
 sv0:    ldy #15                 ; no wildcard (the DOS's to refuse)
 sg1:    lda pat,y
         cmp #'*'
@@ -189,9 +187,7 @@ sg1:    lda pat,y
         bcc sg3
         lda $c2
         cmp #$c0
-.ifndef BENCH
-        bcs sg3                 ; (BENCH: no fast SAVE, v_enc's room is blog's and v_blk takes GCR only)
-.endif
+        bcs sg3
 svp:    jmp hpass
 sg3:    lda #0
         sta $90
@@ -305,7 +301,6 @@ sg4:    lda #$61                ; the load address, by the DOS's own path
         sta $ad
         jsr kout
         jsr kul
-.ifndef BENCH
         lda $ae                 ; the first block GCR (more than its 252 bytes, as v_sd0 finds): v_m2's JSR
         sec                     ; $F11E, else BIT
         sbc $ac
@@ -318,13 +313,11 @@ sg6:    lda #$2c
         bcc sg5
         lda #$20
 sg5:    sta v_m2j - v_m2 + v_m2i + v_x
-.endif
         ldy #v_m2e - v_m2
         lda #<v_m2
         ldx #>v_m2
         jsr v_kme                 ; M-E v_m2: the drive is ours after this UNLISTEN
 
-.ifndef BENCH
         ldx #15                 ; v_enc's tables: a nibble's GCR << 3 shifted r times, TH r its high byte, TL r
 v_g1:   lda v_gcr,x             ; its low (written for r 0..3 too, into TH 4..7's slots before them)
         sta $fe
@@ -345,7 +338,6 @@ v_g2:   lda $fe
         bpl v_g2
         dex
         bpl v_g1
-.endif
         lda #252                ; the first block's room: link, load address
 v_sd0:  sta v_wc                ; the setup's code ends here: OUT over it from here on
         sta v_ct
@@ -363,10 +355,8 @@ v_sd0:  sta v_wc                ; the setup's code ends here: OUT over it from h
         stx v_ct
         bcc v_sd1
 v_sdg:
-.ifndef BENCH
-        lda #255                ; (BENCH: v_enc's room is blog's, plain)
+        lda #255
         sta v_ct
-.endif
 v_sd1:  inc v_nch
         lda #v_RT
         sta v_rt
@@ -378,11 +368,9 @@ v_sr:   jsr v_rdy
         lda v_ct
         jsr v_s1
         bcs v_sd9
-.ifndef BENCH
         ldx v_ct
         inx
         beq v_sdc
-.endif
         lda v_wc                ; plain: the XOR of the count and the bytes, in the drive's block change
         sta v_cx
         beq v_sd6
@@ -400,7 +388,6 @@ v_sd8:  eor ($ac),y
         ldx $ad
         ldy v_wc
         bne v_sd5x              ; (always)
-.ifndef BENCH
 v_sdc:  jsr v_enc               ; GCR: groups 1..63 from the C64, in the drive's block change
         jsr v_sdr
         bcs v_sd9
@@ -412,7 +399,6 @@ v_sdc:  jsr v_enc               ; GCR: groups 1..63 from the C64, in the drive's
         lda #<OUT               ; b2 and stream 5..68 into $01BF-$01FF
         ldx #>OUT
         ldy #65
-.endif
 v_sd5x: jsr v_sa
         bcs v_sd9
 v_sd6:  lda v_cx
@@ -627,17 +613,11 @@ kul     = unl
 v_nto:  .byte 0
 v_nch:  .byte 0
 v_st:   .byte 0                 ; ST at the end
-.ifdef BENCH
-v_sto   = v_stoi
-        .include "svsto.inc"
-.endif
-.ifndef BENCH
 .assert v_sd0 >= OUT + 318, error, "sv: OUT over the block loop (v_sd0)"
-.endif
 svend:                          ; the code hsv copies (SVP pages); the drive images stay under I/O (v_up reads them there)
 SVN     = svend - svo
 SVP     = (SVN + 255) / 256
-.assert UT1 + SVP * 256 <= $ff00, error, "sv: hsv's whole-page copy past $FEFF (BENCH's log at $FF00, the vectors at $FFFA; BUFP and REC idle in a SAVE)"
+.assert UT1 + SVP * 256 <= $ff00, error, "sv: hsv's whole-page copy past $FEFF (v_enc at $FF00; BUFP and REC idle in a SAVE)"
 
 ; The writer (drive 8, $0300; fast2-save-plan.md, "Writer A")
 v_wimg:
@@ -993,10 +973,8 @@ v_io    = SVB - svo            ; a run address in the block plus v_io: where it 
 ; M-E's address (v_kme). A command is at most 41 bytes ($0200-$0228). Stored at SVX (hookins.s), right after the
 ; resident part, below UT1: v_src reads them there
 svxsrc:
-.ifndef BENCH
 v_sto   = v_stoi + v_x
         .include "svsto.inc"
-.endif
 v_m0i:
         .org $0205
 ; v_m0: drive 1's BAM buffer ($AD: channel 6's, as $F10F finds it; drive 0's is $B4), idle (bit 7; $FF: none) and
@@ -1088,11 +1066,10 @@ svxend:
 SVXN    = svxend - svxsrc
 SVX     = rend                 ; right after the resident part (hookins copies it after that part's pages)
 v_x     = SVX - svxsrc         ; an image's address in the PRG plus v_x: where it is stored
-.ifndef BENCH
 VENC    = $ff00
 encsrc:
         .org VENC
-; v_enc (C64; resident at VENC, $FF00 up: blog's in a BENCH build, no v_enc there): the block's v_wc bytes from ($AC) (the first block's 252 after the load
+; v_enc (C64; resident at VENC, $FF00 up; a BENCH build, blog's there, has no SAVE): the block's v_wc bytes from ($AC) (the first block's 252 after the load
 ; address, staged in the two bytes before them and put back) to the GCR of groups 1..63 in OUT: OUT[0] b2,
 ; OUT[s - 4] the stream's byte s (5..319), OUT[316] b255, OUT[317] x, the XOR of b2..b255 (the drive's groups 0
 ; and 64, $F6D0's, take the link and the checksum). v_cx: $FF and OUT's XOR. ve_p ($A4, the KERNAL's IEC scratch) is ($AC)
@@ -1243,5 +1220,4 @@ encend:
         .org encsrc + (encend - VENC)
 ENCN    = encend - VENC
 .assert VENC + ENCN <= $fffa, error, "sv: v_enc into the vectors"
-.endif
 .assert SVX + SVXN <= UT1, error, "sv: SVX into UT1"

@@ -43,6 +43,7 @@ ent:    sei
         ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + 255) ; the SAVE's code (sv.s) right after: SVB
         jsr icp
         inc $01
+.ifndef BENCH
         ldx #0                  ; the SAVE's M-E tails above the resident part (sv.s): SVXN, 256 to 512
 is5:    lda svxsrc,x
         sta SVX,x
@@ -51,8 +52,7 @@ is5:    lda svxsrc,x
         inx
         bne is5
 .assert SVXN >= 256 && SVXN <= 512, error, "hook: is5's copy"
-.ifndef BENCH
-        ldx #ENCN               ; v_enc (sv.s) at VENC, $FF00 up (blog's log there in a BENCH build)
+        ldx #ENCN               ; v_enc (sv.s) at VENC, $FF00 up
 is6:    lda encsrc - 1,x
         sta VENC - 1,x
         dex
@@ -267,4 +267,14 @@ img:    .incbin "ld_img.bin"
 IMGN    = * - img
 fast:   .incbin "ld_fast.bin"   ; srv5's fast stage (fs5.s: hookres's hfst)
 FASTN   = * - fast
+.ifndef BENCH
 .include "sv.s"
+.else                           ; a BENCH build's log and timers have the SAVE's room: every SAVE is the ROM's
+svsrc:
+        .org UT1
+svo:    jmp hpass
+svall:
+SVP     = 1
+SVB     = IMGB + BOOTN + IMGN + FASTN
+        .org svsrc + (svall - svo)
+.endif

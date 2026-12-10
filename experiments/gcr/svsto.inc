@@ -1,4 +1,4 @@
-; svsto.inc: sv.s's v_sto (PIC: branches only), in SVX, or in the run image in a BENCH build (blog's room)
+; svsto.inc: sv.s's v_sto (PIC: branches only), in SVX
 ; v_sto: the drive gone from the session (a DOS error in its block change, 72, 25, ...: the DOS left for its
 ; idle loop, buffer 0 still ours). The message read ("nn,text,tt,ss": the error and the last two numbers), then
 ; v_wfix by M-E with them (the M-E's own parse set "00, OK"): buffer 0 back and the same error raised again
