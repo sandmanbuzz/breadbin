@@ -314,7 +314,7 @@ PBD = 4                         ; pstr: 53 or 54 cycles a bit (52 us at NTSC's c
 ; from 18/1 along the links reaches a block whose entries hold the first match (dacc scans each block as it
 ; comes). The file: the first command asks for its first block alone (the load address); then each command
 ; asks for the blocks the DOS's rule predicts on the track from the anchor (the chain's next block, known by a
-; link) at interleave kil (10, then learnt from the first pair on one track). Each block goes straight to its
+; link) at interleave kil (6, SAVE's, then learnt from the first pair on one track). Each block goes straight to its
 ; predicted index's place (facc); its link (d0, d1) is set aside in l0/l1, never stored. walk accepts along
 ; the chain only (a block counts when the one before it names it), from the anchor; what it does not reach is
 ; predicted and asked again. Per track (the arrays, by sector): pos the predicted index (from jb) or $FF;
@@ -560,10 +560,10 @@ wk3y:   lda kv
         cmp kil
         beq wk3s
         sta kil
-        cmp #6                  ; a new interleave of 6 is JiffyDOS's 1541: its wrap rule with it (a wrong
-        bne wk3s                ; guess is put right at the first wrap, dnx2)
-        lda #0
-        sta kw
+        eor #6                  ; a new interleave: 6 is SAVE's and JiffyDOS's 1541's, its wrap rule 0; another's
+        beq wk3z                ; the stock DOS's, 1 (a wrong guess is put right at the first wrap, dnx2)
+        lda #1
+wk3z:   sta kw
 wk3s:   inc kkn
 wk3w:   lda #3
         jsr tuc
@@ -783,9 +783,8 @@ rf0:    ldx #16
         sta ldk
         sta kkn
         sta lbad
-        lda #1
         sta kw
-        lda #10
+        lda #6
         sta kil
         lda ftk
         beq rdf

@@ -741,7 +741,7 @@ v_blk:    lda v_bx
         sty $34
         jsr $f6d0
         sty $50                 ; Y $C0: the GCR done (v_pre's test; a failed job decodes it back, $F969)
-        lda v_wb                ; G64 (b255 at $FB, the checksum: x at $FC with the link, 0, 0) into $FB-$FF (v_g64)
+        lda v_wb                ; G64 (b255 at $FB, the checksum: x at $FC with the link, 0, 0) into $FB-$FF
         sta $31
         ldy #$fb
         sty $34
@@ -752,7 +752,10 @@ v_blk:    lda v_bx
         eor $80
         eor $81
         sta $53
-        jsr v_g64
+        lda #0                  ; (JiffyDOS's 1541-II ROM has other code at the stock's $F7D9 tail that does this;
+        sta $54                 ; $F6D0 and $F78F are the same entries in both)
+        sta $55
+        jsr $f6d0
         ldx v_bx
         lda $06,x               ; this block's track and sector to job 0's header
         sta $06
@@ -785,8 +788,7 @@ v_b1:
         cmp $43
         bne v_b4
         lda $80
-        sec
-        sbc $22
+        sbc $22                 ; (carry set, as equal)
         tax
         inx
         cpx #3                  ; -1, 0, 1
@@ -806,15 +808,17 @@ v_b5:   dex
         sta $22
 v_b4:
 ; v_nx: the next block ($F11E) v_SK sectors on, past the wrap too. The stock ROM's takes one more sector off there,
-; JiffyDOS's does not: $81 goes to the sector before the target, $69 is 1 (v_m2). ($43: the sectors of the head's
-; track; another zone's only moves where the ROM wraps)
+; JiffyDOS's does not: $81 goes to the sector before the target, $69 is 1 (v_m2). ($43, the sectors of the
+; head's track, will not do: a new zone's first block is linked before the head is there)
 v_nx:     jsr $de3e             ; ($F11E's start: $80/$81 this block's)
+        lda $80
+        jsr $f24b               ; its track's sectors (carry clear: the ROM's loop ends on it)
+        eor #$ff
+        adc #v_SK               ; v_SK - 1 less them, 5 - 21 to 5 - 17: carry clear
+        adc $81
+        bcs v_n2                ; past the wrap
         lda $81
-        clc
         adc #v_SK - 1
-        cmp $43
-        bcc v_n2
-        sbc $43
 v_n2:     sta $81
         jmp $f121
 v_b3:     rts
@@ -936,6 +940,8 @@ v_j5:     bvc v_j5
         iny
         bne v_j4
         jmp v_j6                ; over v_wb
+v_j9:   sty $1c03               ; Y 0: port A in (here for the room)
+        rts
 .assert * <= $0197, error, "sv: the job's first part past $0197"
         .res $0197 - *
 v_wb:     .byte 0                 ; the data buffer's page (v_job's); the OPEN's $02 lands here
@@ -949,14 +955,7 @@ v_j8:     bvc v_j8
         lda $1c0c
         ora #$e0
         sta $1c0c               ; read
-        sty $1c03               ; Y 0: port A in
-        rts
-; v_g64: the checksum's group (b255 in $52, the checksum in $53, 0, 0) by $F6D0, as the stock ROM's $F7D9 tail
-; (JiffyDOS's 1541-II ROM has other code there; $F6D0 and $F78F are the same entries in both)
-v_g64:    lda #0
-        sta $54
-        sta $55
-        jmp $f6d0
+        bne v_j9                ; always
 v_send:
 v_SN      = v_send - $0146
         .org v_simg + v_SN
