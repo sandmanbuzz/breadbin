@@ -375,19 +375,7 @@ nt0:    lda #0
         rts
 
 ; dnx: the DOS's next sector after A at interleave kv over the used set tu (d64lay.dos_next); carry set: none
-dnx:    sta dsv
-        ldx #0
-        ldy #0
-dx0:    lda tu,x
-        beq dx1
-        iny
-dx1:    inx
-        cpx nsc
-        bne dx0
-        cpy nsc
-        bcs dx9                 ; full
-        lda dsv
-        clc
+dnx:    clc
         adc kv
         cmp nsc
         bcc dx4
@@ -399,16 +387,20 @@ dx3:    cmp nsc                 ; an interleave learnt on a longer track
         sbc nsc
         jmp dx3
 dx4:    tax
+        ldy nsc
 dx5:    lda tu,x
         beq dx6
         inx
         cpx nsc
-        bne dx5
+        bcc dx7
         ldx #0
-        beq dx5
+dx7:    dey
+        bne dx5
+        sec                     ; full
+        rts
 dx6:    txa
         clc
-dx9:    rts
+        rts
 
 ; tuc: tu = us AND A (bit 0: the accepted; 3: the accepted and another file's)
 tuc:    sta dsv
@@ -500,7 +492,9 @@ pl9:    lda #1
 plx:    rts
 
 ; walk (chainload.walk): A 0 more, 1 a new track, 2 done (eb blocks, el the last one's d1); carry set: broken
-walk:   lda jj
+walk:   lda #3                  ; tu = us here and at each turn (a block costs a few hundred cycles: the drive waits)
+        jsr tuc
+wkl:    lda jj
         sec
         sbc jb
         cmp nsc
@@ -517,6 +511,7 @@ walk:   lda jj
         lda us,x
         ora #1
         sta us,x
+        sta tu,x
         inc jj
         beq wkf
         inc nacc
@@ -582,7 +577,7 @@ wk3n:   inc kv
         lda kv
         cmp nsc
         bcc wk3
-        bcs wk6
+        bcs wk3w
 wk3y:   lda kv
         cmp kil
         beq wk3s
@@ -592,12 +587,13 @@ wk3y:   lda kv
         lda #0
         sta kw
 wk3s:   inc kkn
-        bne wk6
+wk3w:   lda #3
+        jsr tuc
+        bmi wk6                 ; always
 wk4:    lda us,x                ; what the DOS skipped from an to lks is another file's
         and #$fd
-        sta us,x
-        lda #3
-        jsr tuc
+        sta us,x                ; (0: not accepted)
+        sta tu,x
         lda kil
         sta kv
         jsr dnx2
@@ -614,6 +610,7 @@ wk5:    cmp lks
         bcs wk5a
         lda #2
         sta us,x
+        sta tu,x
 wk5a:   inx
         cpx nsc
         bcc wk5b
@@ -623,7 +620,7 @@ wk5b:   txa
         bne wk5
 wk6:    lda lks
         sta an
-        jmp walk
+        jmp wkl
 
 ; dnx2: dnx from an under the wrap rule kw, else under the other one, which is then kept. Z set: lks it is
 dnx2:   jsr d2a
