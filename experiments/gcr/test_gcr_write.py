@@ -3695,6 +3695,61 @@ class HookSaveWP(HookSave):
             v.close()
 
 
+class HookSaveSkew(HookSave):
+    """A file over a zone change, its first block alone on a track: only 30/6 and tracks 31 to 35 free. SAVE goes 6
+    sectors on in each track's own count (31/12's link, made with the head still on 30, once wrapped at 30's 18),
+    and the hook's LOAD asks once a track (the first block alone gives it no interleave)."""
+    test_pass = test_fast = None
+
+    def image(self, tag, prg, **kw):
+        r, img = super().image(tag, prg, **kw)
+        sys.path.insert(0, LAB)
+        import d64lay
+        with open(img, "rb") as f:
+            d = bytearray(f.read())
+        bam = d64lay.offset(18, 0)
+        for t in range(1, 31):
+            if t != 18:
+                d[bam + 4 * t:bam + 4 * t + 4] = b"\x01\x40\0\0" if t == 30 else b"\0\0\0\0"
+        with open(img, "wb") as f:
+            f.write(d)
+        return r, img
+
+    def test_skew(self):
+        n = 254 * 45 - 2                    # 30/6, tracks 31 and 32, 10 blocks of 33
+        data = bytes(random.Random(5).getrandbits(8) for _ in range(n))
+        v, r, prg = self.start("skew")
+        L = r["labels"]
+        try:
+            self.poke(v, 0x2000, data)
+            got = self.sv(v, L, b"S", end=0x2000 + n)
+            self.assertEqual((got[0], got[2], got[3]), (0, 0, b"00"), "the SAVE")
+            rec = self.step(v, L, name=b"S", xy=0x6000, fill=False, edv=8, secs=300)
+            self.assertEqual((rec["c"], rec["err"], rec["xy"]), (0, b"00", 0x6000 + n), "the hook's LOAD")
+            self.assertEqual(self.peek(v, 0x6000, n), data, "byte-exact")
+            rst, ncmd, nrej = (self.peek(v, L[k])[0] for k in ("rst", "ncmd", "nrej"))
+            v._cmd("detach 8")
+            time.sleep(1)
+        finally:
+            v.close()
+        sys.path.insert(0, LAB)
+        import d64lay
+        with open(r["img"], "rb") as f:
+            ch = d64lay.chain_of(f.read(), b"S")[0]
+        print("hooksave skew: rst %d, ncmd %d, nrej %d, %s" % (rst, ncmd, nrej, ch), file=sys.stderr)
+        want = [(30, 6)]
+        for t, s, k in ((31, 12, 17), (32, None, 17), (33, None, 10)):
+            s = (want[-1][1] + 6) % 17 if s is None else s
+            used = set()
+            for _ in range(k):
+                want.append((t, s))
+                used.add(s)
+                s = d64lay.dos_next(s, 6, 17, used, 0)
+        self.assertEqual(ch, want, "6 sectors on, each track's own wrap")
+        self.assertEqual((rst, nrej), (0, 0), "the hook's LOAD, nothing rejected")
+        self.assertLessEqual(ncmd, 6, "18/1 and the rest of 18, block 0, one a track")
+
+
 class HookSaveUp(HookSave):
     """The writer's own upload (v_mu) gone wrong, v_fb patched in the RAM: a lost byte (the drive waits for it and
     both lines stand as when all is well: the C64 alone knows), and a wrong XOR (as a byte that arrives wrong). Each SAVE
