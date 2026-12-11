@@ -900,7 +900,7 @@ Lane A's algorithm ported into lane B's loader: `experiments/gcr/ld.s` now finds
 **What changed against lane B.**
 - *The directory.* The resident part reads 18/1 alone, then every directory sector not yet read, by srv5's set read (`mode` $80; up to 6 commands). The hook decodes each block in place, checks its XOR, keeps its link, and compares the 8 entries with the name (`pat`, 16 bytes, `$A0` padded; `?` one character, `*` the rest). Scratched entries are skipped. The first match wins; anything but a closed PRG (`type & $BF = $82`) goes to the DOS (rst 6), as does a name not found or a broken directory chain (a link off track 18, a sector past 18, more than 20 blocks).
 - *The file.* `chainload.ChainLoad` as described under "Chain read": block 0 alone first (its load address; it is checked whole before it is believed), then a predicted set a track, placed by index, accepted by the walk only where the previous block's link names it, re-asked otherwise. The link bytes d0, d1 go to `l0`/`l1`, never to memory: at their place they would be the previous block's last two bytes. The chain's length must be the directory's count (see "Review fixes" below).
-- *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
+- *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. (Since 2026-12-11 6 and 10, with their wrap rules, are tried before the smallest: the burst section.) Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
 - *The fallback* grows: 6 the directory (not found, not a closed PRG, broken), 7 the load address below `$0400` or the directory's count past the resident part, 8 a broken chain (a loop, a link off the disk, more blocks on a track than sectors). 4 is now 6 commands without the walk moving. The KERNAL's `LOAD` runs from a trampoline at `$033C` (the cassette buffer), so a file too big for the fast path may overwrite the resident part; `$0801`/`$0802` are zeroed first and RUN follows only if a program landed at `$0801` (else READY).
 
 **Measured** (VICE in the container, stock ROMs, warp, screen on; emulated seconds from CIA 2's cycle count; every byte compared after the fast load and again after the KERNAL's `LOAD`; c050e3c):
@@ -1424,6 +1424,39 @@ Every LOAD is compared byte for byte with the pattern, and the memory around it 
 **The log** (`build/loadkit/run-<time>.log`): the screen, and per step the clock time it began, seconds, B/s, reason, error channel, rejected and rescued blocks. Exit 0 pass, 1 a failed step, 2 refused, harness failure, or no complete result (hang or short wait; `--wait` overrides the default of 90 s + 45 s a step). After the read the harness restores the configuration, which usually reboots the machine: the logged screen, and what you saw and heard before, are the evidence. If the read itself failed (network), the restore probably failed too (the log says `config NOT restored`) and the machine still shows the result: before anything else run `python3 tools/hw/loadkit.py read`, then put the settings in the log's `before:` line back by hand.
 
 **What it answers** of the "only hardware" questions: the DOS coming back after QUIT (`R05`, `E`), the head left where `$22` says (WARM and AFTROM: `R10` or `R04` if not), the spin-up without `I0` (rejects), the probe on a real bus (`R11`), and the JiffyDOS KERNAL and drive ROM. **It does not answer:** SAVE after a LOAD, other devices on the bus, a disk swap, RUN/STOP, or the NTSC clock (the System Mode is used as found and logged; NTSC-50 runs the PAL clock). Listen to the head: a knock is a finding even when the step passes.
+
+## The burst: LOAD at 8 kB/s (2026-12-11)
+
+Built in the lab tree (28b193b to d7d67d2). LOAD's read phase only; SAVE, the directory and the reads that want raw GCR still use the old send.
+
+**Why the floor was where it was.** A block's data takes 8.5 ms to pass the head, and the next wanted header comes whole sectors later, so a track costs a whole number of revolutions. The old send took 18.5 ms a block (72 drive cycles a byte: ATN handshake for every bit pair) and so 3 revolutions in every zone, 6,158 B/s in DTB. Nothing that leaves the send above 9.9 ms moves that in zone 3 (tracks 1-17); anything below does, by a third. Shaving the setup could not reach 7 kB/s alone: about 1.3 s of a 7.3 s LOAD, most of it the drive's motor, seek and upload.
+
+**What it does.** The handshake goes and the two clocks are trusted for half a block at a time.
+- *The drive* (srv5's `sgo`, `g0`, `sl4`) sends a block as two passes of 128 bytes and the last four bytes. Each pass starts with a four-edge ATN synchronisation, then a bit pair every 8 cycles: 32 cycles a byte, its GCR still raw. 8.9 ms a block with the syncs and the turnaround.
+- *The host* (h4.s, `BST`) reads a byte and pushes it: the buffer is the stack page, saved around the LOAD. Screen, sprites and IRQs are off (the owner allows a blanked loader). The block is decoded from `$0100` afterwards, while the drive reads the next.
+- *Drift* is what limits a pass: 128 bytes is 4 ms, in which a crystal 100 ppm off the other's moves 0.4 µs. The sampling point against the pair's window: 0.52 µs late at worst and 3.99 early on PAL, 0.69 and 3.53 on NTSC (the read gaps are patched, as before).
+- *A bad byte is a rejected block,* never a wrong one: header checksum, block checksum and chain link are checked as before. 24 rejects end in the ROM's LOAD. An NMI in a block spoils it on purpose (`nmf`).
+
+**The interleave.** LOAD predicts a track's chain from the DOS's rules; a wrong guess costs a command, and at two revolutions a track a command is a third of it. Two faults showed in whole-disk loads (the fourth file 5,176 B/s, the others 7,050 to 7,650):
+- A file whose first block is alone on its track left LOAD guessing 10 for the next. It now starts at 6 (SAVE's, JiffyDOS's 1541's), and a track's first pair is tried as the last K, 6, 10, then the smallest.
+- SAVE's skew into a new zone wrapped by the sector count of the track the head was on, not the one the block goes to: 31/12 linked to 0, not 1. `v_nx` asks the DOS (`$f24b`). `HookSaveSkew` is the test: 38 commands before, 5 after.
+
+**Measured** on the physical 1541 (stock DOS ROM, JiffyDOS KERNAL, NTSC-50):
+
+| | before | now |
+|---|---|---|
+| DTB 1.1, LOAD | 5,167 to 6,158 B/s | 8,028 to 8,174 B/s (seven runs, 0 bad bytes) |
+| DTB 1.1, SAVE | 3,079 B/s | 3,079 B/s |
+| four 149-block files over the whole disk, first two commits' build | | 7,650 / 7,364 / 7,050 / 5,176 B/s |
+| the same, with the interleave fixes | | 7,534 / 7,370 / 7,098 / 6,564 B/s, 10 or 11 commands a file, 0 bad bytes |
+
+The resident part went from 6,110 to 5,772 bytes.
+
+The fourth file lies on tracks 25 to 35, where a revolution holds 17 or 18 blocks, not 21; it has the same 1.3 s of setup over 38 kB. A DTB-sized file there would not make 7 kB/s by much, if at all.
+
+**What is left.** The setup, about 1.3 s: 18/0 and 18/1 in one pass (210 ms), block 0 read alone (150 ms), the upload (550 ms). In the send nothing: zone 3 in one revolution would need interleave 1 and a block sent in the 1.0 ms between two sectors.
+
+**Not measured:** the NTSC clock, the stock KERNAL and a JiffyDOS drive ROM on hardware with this build (all pass in VICE); other makes of 1541.
 
 ## A screen-on build: design notes (2026-12-11, not built)
 

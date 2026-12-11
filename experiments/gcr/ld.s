@@ -538,13 +538,21 @@ wk2:    ldx lks                 ; the same track: no loop, on the track
         bcs wkf
         lda kkn
         bne wk4
-        lda #1                  ; the track's first pair: the last interleave if it fits, else the smallest
-        jsr tuc
+        lda #1                  ; the track's first pair: the last interleave if it fits; else SAVE's and JiffyDOS's
+        jsr tuc                 ; 1541's (6, its wrap rule 0), the stock DOS's (10, 1); else the smallest
         lda kil
         sta kv
         jsr dnx2
+        beq wk3s
+        lda #6
+        ldx #0
+        jsr dnxk
         beq wk3y
-        lda #1
+        lda #10
+        ldx #1
+        jsr dnxk
+        beq wk3y
+        lda #1                  ; (kw 1: dnx2 puts it back)
         sta kv
 wk3:    lda an
         jsr dnx
@@ -557,13 +565,7 @@ wk3n:   inc kv
         bcc wk3
         bcs wk3w
 wk3y:   lda kv
-        cmp kil
-        beq wk3s
         sta kil
-        eor #6                  ; a new interleave: 6 is SAVE's and JiffyDOS's 1541's, its wrap rule 0; another's
-        beq wk3z                ; the stock DOS's, 1 (a wrong guess is put right at the first wrap, dnx2)
-        lda #1
-wk3z:   sta kw
 wk3s:   inc kkn
 wk3w:   lda #3
         jsr tuc
@@ -601,6 +603,9 @@ wk6:    lda lks
         jmp wkl
 
 ; dnx2: dnx from an under the wrap rule kw, else under the other one, which is then kept. Z set: lks it is
+; (dnxk: at interleave A, kw X)
+dnxk:   sta kv
+        stx kw
 dnx2:   jsr d2a
         beq d2x
         jsr d2f
