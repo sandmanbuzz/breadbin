@@ -1032,7 +1032,8 @@ mc6:    eor cmdb,x
         sta cmdb + CMDN - 1
         rts
 
-; acc (h4's BHOOK): the record just stored; the block raw at BLK. A plain record: the header checksum
+; acc (h4's BHOOK): the record just stored; the block raw at BLK. With BST every record is a plain one, acc
+; is jumped to with SP inside the block, so nothing from here to bret may JSR. A plain record: the header checksum
 ; (s ^ trk ^ the disk ID) must hold. A rescued one (sector | $40, srv5's late block) counts only as the
 ; drive makes it: the previous record sector - 3 with the same header checksum (Srv4.parse); the directory
 ; takes no rescued block. Then the directory's (dacc) or the file's (facc).
@@ -1239,7 +1240,7 @@ fa0:
 fa1:    sty off
         ldy #0
         sty xs
-fa2:    ldx BLK,y              ; the link (and block 0's load address): decoded in place
+fa2:    ldx BLK,y               ; the link (and block 0's load address): decoded in place
         lda U2,x
         sta BLK,y
         eor xs
@@ -1275,7 +1276,7 @@ fa3i:   ldx BLK + 1
         beq fa8
 .endif
 arj2:   jmp arj
-fal:    lda BLK                ; N - 1: not the end, or a rescued one (the walk could not tell a wrong
+fal:    lda BLK                 ; N - 1: not the end, or a rescued one (the walk could not tell a wrong
         .ifndef BST
         ora rsf                 ; file's end from ours): not it
         .endif
@@ -1373,7 +1374,7 @@ fb1b:   sty ad1 + 1
         ldy off
         lda BLK
         beq fb3
-fb2:    ldx BLK,y              ; 24 cycles a byte
+fb2:    ldx BLK,y               ; 24 cycles a byte
         lda U2,x
 ad1:    sta $ffff,y
         eor xs
@@ -1381,7 +1382,7 @@ ad1:    sta $ffff,y
         iny
         bne fb2
         beq fb6
-fb3:    ldx BLK + 1            ; the last block: up to d1
+fb3:    ldx BLK + 1             ; the last block: up to d1
         inx
         stx dsv
         beq fb4                 ; d1 255: all of it
@@ -1398,7 +1399,7 @@ ad2:    sta $ffff,y
         bne fb4
         tya
         beq fb6
-fb5:    ldx BLK,y              ; the rest only counts in the XOR
+fb5:    ldx BLK,y               ; the rest only counts in the XOR
         lda U2,x
         eor xs
         sta xs

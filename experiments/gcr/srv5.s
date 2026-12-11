@@ -239,7 +239,7 @@ pg2e:
 
         .org $0300              ; the send and the command: one page, no branch crosses one
 pg3:
-; the send: Krill's loop shape (drivecode1541.s sendloop; Loader by Krill, BSD-3), one byte b a turn on
+; the send (without RES; RES's is the burst at dr3): Krill's loop shape (drivecode1541.s sendloop; Loader by Krill, BSD-3), one byte b a turn on
 ; the host's four flips: v1 released: b1 DATA, b3 CLK (SAX, X $EF: ATNA clear); v2 asserted: b0, b2 with
 ; ATNA; v3 released: b4 CLK, b5 on ATNA (it pulls DATA); v4 asserted: b6 CLK, b7 on ATNA (clear pulls
 ; DATA). Preparation 6, 7, 4, 6 cycles. Pass 1: the sector, d254 .. d0 (Y 0 .. $FF); pass 2: d255, ck, hk
