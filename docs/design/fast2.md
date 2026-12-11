@@ -1456,7 +1456,9 @@ The fourth file lies on tracks 25 to 35, where a revolution holds 17 or 18 block
 
 **What is left.** The setup, about 1.3 s: 18/0 and 18/1 in one pass (210 ms), block 0 read alone (150 ms), the upload (550 ms). In the send nothing: zone 3 in one revolution would need interleave 1 and a block sent in the 1.0 ms between two sectors.
 
-**Not measured:** the NTSC clock, the stock KERNAL and a JiffyDOS drive ROM on hardware with this build (all pass in VICE); other makes of 1541.
+At b2a20f5: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50), SAVE 3,038 to 3,079, 0 bad bytes.
+
+**Not measured:** the NTSC clock and a JiffyDOS drive ROM on hardware with this build (both pass in VICE); other makes of 1541.
 
 ## A screen-on build: design notes (2026-12-11, not built)
 

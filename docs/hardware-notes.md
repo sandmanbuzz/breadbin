@@ -903,7 +903,7 @@ The drive's JiffyDOS DOS ROM was swapped back to the stock one (`73 cbm dos v2.6
 
 ### 2026-12-11, the burst LOAD on the physical 1541 (fast2 session)
 
-Stock DOS ROM, JiffyDOS KERNAL, NTSC-50, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, seven runs): LOAD 8,028 to 8,174 B/s (5.5 to 5.6 s), SAVE 3,079 B/s, 0 bad bytes; the build before it 6,158 B/s. `tools/hw/saverep.py --seed 2` (d7d67d2's loader): four files of 149 blocks saved over the whole disk and loaded back in 5,023, 5,135, 5,332 and 5,766 ms (7,534 to 6,564 B/s, outer tracks to inner), no byte wrong. One earlier run stopped after two files on a REST timeout, not the loader. The design: "The burst" in `docs/design/fast2.md`.
+Stock DOS ROM, JiffyDOS KERNAL, NTSC-50, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, seven runs): LOAD 8,028 to 8,174 B/s (5.5 to 5.6 s), SAVE 3,079 B/s, 0 bad bytes; the build before it 6,158 B/s. `tools/hw/saverep.py --seed 2` (d7d67d2's loader): four files of 149 blocks saved over the whole disk and loaded back in 5,023, 5,135, 5,332 and 5,766 ms (7,534 to 6,564 B/s, outer tracks to inner), no byte wrong. At b2a20f5, DTB once each: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50). One earlier run stopped after two files on a REST timeout, not the loader. The design: "The burst" in `docs/design/fast2.md`.
 
 ### 2026-12-10, the hook's fast SAVE on the physical 1541 (save session)
 
