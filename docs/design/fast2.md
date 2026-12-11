@@ -1220,7 +1220,7 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
   - Direct mode `LOAD"X",8,1` prints SEARCHING FOR X and LOADING, and sets BASIC's end pointer.
 - *Never past the end:* lane C's rule applies unchanged. The directory's count must equal the chain's length, and only the last block goes at N − 1. A file that would end above `$CFFF` goes to the ROM (rst 7), which writes I/O there as the stock `LOAD` does.
 - *RUN/STOP* is read between commands (`hstop`, reading the keyboard row directly since IRQs are off). It QUITs and answers BREAK (C set, A 0), as the ROM does. Not tested.
-- *RESTORE during a LOAD* hits the RTI and is ignored.
+- *RESTORE during a LOAD* hits the RTI. With the burst (below) an NMI can cost it a bit pair, so `hrti` marks the block being read (`nmf`) and the host asks for it again (`HookResMore.test_nmi`).
 - *RUN/STOP+RESTORE between LOADs* runs the KERNAL's `RESTOR`, which puts `$0330` back to `$F4A5`. The hook stays off until `LOAD"H",8,1:RUN` again. Not tested.
 - *A program that overwrites the resident part:* the stub checks only the 2 bytes at `$E000`. If a program clears `$E000`, the hook passes calls through. If it changes bytes higher up and leaves `$E000` alone, the next LOAD crashes. The same holds for `$D000`-`$D7FF`.
 - *IRQs are off* from the stub to the return, about 13 s:
@@ -1424,3 +1424,28 @@ Every LOAD is compared byte for byte with the pattern, and the memory around it 
 **The log** (`build/loadkit/run-<time>.log`): the screen, and per step the clock time it began, seconds, B/s, reason, error channel, rejected and rescued blocks. Exit 0 pass, 1 a failed step, 2 refused, harness failure, or no complete result (hang or short wait; `--wait` overrides the default of 90 s + 45 s a step). After the read the harness restores the configuration, which usually reboots the machine: the logged screen, and what you saw and heard before, are the evidence. If the read itself failed (network), the restore probably failed too (the log says `config NOT restored`) and the machine still shows the result: before anything else run `python3 tools/hw/loadkit.py read`, then put the settings in the log's `before:` line back by hand.
 
 **What it answers** of the "only hardware" questions: the DOS coming back after QUIT (`R05`, `E`), the head left where `$22` says (WARM and AFTROM: `R10` or `R04` if not), the spin-up without `I0` (rejects), the probe on a real bus (`R11`), and the JiffyDOS KERNAL and drive ROM. **It does not answer:** SAVE after a LOAD, other devices on the bus, a disk swap, RUN/STOP, or the NTSC clock (the System Mode is used as found and logged; NTSC-50 runs the PAL clock). Listen to the head: a knock is a finding even when the step passes.
+
+## A screen-on build: design notes (2026-12-11, not built)
+
+The owner plans a best-effort screen-on alternate for the package, below the blanked floor. Nothing here has run; the rates marked *est.* are arithmetic. The speed comes in whole revolutions, so what matters is which step the send fits: the next wanted header must come round after it. The room is (step × the sector time) − 8.5 ms of data − 0.6 ms of header and gaps, turnaround included:
+
+| zone (sector time) | 2 revolutions | 3 revolutions |
+|---|---|---|
+| 3, tracks 1-17 (9.5 ms) | 9.9 ms | 19.4 ms |
+| 2, 18-24 (10.5) | 12.0 | 22.5 |
+| 1, 25-30 (11.1) | 13.1 | 24.2 |
+| 0, 31-35 (11.8) | 14.4 | 26.2 |
+
+**A: the old loop, 7c07662's.** The host paces each bit pair by an ATN flip, so a bad line or a sprite only makes it late, never wrong. Take that tree and leave `hm9`'s `$d011`/`$d015` writes out (and `hout`'s). Its 18.5 ms send grows past 19.4 with bad lines, so zone 3 goes to 4 revolutions: the file phase was 7.55 s screen on against 6.55 blanked (ca6dbb0, VICE), so about 5,400 B/s in DTB on the drive *est.* (6,158 blanked). It does not shrink far: 15 of a pair's 19 cycles are the drive's poll and answer, and Krill's loop sits at the same 72 to 75 a byte. On the current tree it is srv5's `RES` send and `SND_KR` back under a define, with `BST` off.
+
+**B: the burst between bad lines. Recommended.** The burst needs about 33 cycles a byte that nothing steals; between two bad lines there are 441 (PAL: 8 lines of 63, less the 63 of the bad one).
+- *Eight bytes a window, 32 windows and the last four bytes.* Sync (about 45) + 8 × 33 = 310 of the 441. The drive's code barely changes: `sgo`'s pass becomes 8 bytes (`ldy #2`) and the passes 32. It waits at `g0` for the host's edge as long as it must.
+- *The host* waits, before each pass's T0, for `$d012 & 7` to be the line after the bad one. It takes YSCROLL from `$d011` once at the start (IRQs are off, nothing moves it after). The same rule in the border, for simplicity: 504 cycles a window, about 16.6 ms a block whatever the raster is doing.
+- *So:* 16.6 < 19.4: zone 3 at 3 revolutions, where the blanked old build was. About 6,000 B/s in DTB *est.*
+- *Then, if wanted:* ten bytes a window (about 375 of 441), and back to back in the border. About 11.6 ms on average, 13 at worst: 2 revolutions in zone 0, perhaps 1, not zone 3 (9.9 is out of reach with bad lines).
+- *Sprites off still.* One sprite in a window moves the reads. Or: `$d015` not 0, use A.
+- *The rest stands:* the buffer in the stack page, `nmf`, `MAXJ`, the NTSC patch points (65 × 8 = 520 cycles a window, more room). A window judged wrong is a rejected block, not wrong bytes.
+
+**C, not worth building:** FLD or a shortened screen (the display moves or goes, so the point is lost); a burst with a retry on a bad line (25 a frame, so nearly every block is hit).
+
+**Either way:** raster splits and music stop, since LOAD runs with IRQs off; SAVE needs its raster guard back (before 5b17dd3: 2,512 against 3,058 B/s in VICE, JiffyDOS ROMs). Make it an assembly define with two `H` files: the tables and the send differ, and there is no reason to carry both resident.
