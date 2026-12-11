@@ -610,7 +610,6 @@ kout:   stx sv_kx
         ldy sv_ky
         rts
 kul     = unl
-v_nto:  .byte 0
 v_st:   .byte 0                 ; ST at the end
 .assert v_sd0 >= OUT + 318, error, "sv: OUT over the block loop (v_sd0)"
 svend:                          ; the code hsv copies (SVP pages); the drive images stay under I/O (v_up reads them there)

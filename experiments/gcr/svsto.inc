@@ -4,7 +4,6 @@
 ; v_wfix by M-E with them (the M-E's own parse set "00, OK"): buffer 0 back and the same error raised again
 ; ($E645 with A and $80/$81, as the DOS's own), then CLOSE as the ROM's SAVE does
 v_stoi:
-        inc v_nto
         lda v_sb
         sta $dd00
 v_se0:  bit $dd00               ; a drive in its reset holds DATA: an ATN now is one it never sees, and the ROM's
@@ -51,7 +50,7 @@ v_se3:    jsr unt
 v_se6:    lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
         bit $dc01
         bmi v_se7
-        lda #$c0                ; RUN/STOP (v_sdg): v_sd5's BREAK
+        lda #$40                ; RUN/STOP (v_sdg): v_sd5's BREAK
 v_se7:    sta v_st
         cpx #$73                ; the drive was reset: no v_m3 in it any more
         beq v_se9

@@ -101,6 +101,8 @@ hm6b:
         sta rst
         bne hpv
 hm9:    lda $d015               ; ours from here: the screen and the sprites off for the LOAD or SAVE (no bad
+        ldx #$7f                ; (the keyboard's RUN/STOP row, whatever the caller left there: hstop, sv's v_sdg)
+        stx $dc00
         sta hd15                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
         lda $d011               ; back. KERNAL loader only: not approved for breadbin's own kernel
         and #$7f
@@ -467,7 +469,7 @@ kst:    .byte 0, 0
 
 ; hstop (cmd's): RUN/STOP between commands, read from the keyboard (IRQs are off): QUIT, the state back,
 ; the DOS back, and BREAK as the ROM's ILOAD answers it (C set, A 0; the keyboard buffer emptied)
-hstop:  lda $dc01               ; ($DC00 $7F between scans, as the ROM's own STOP test has it)
+hstop:  lda $dc01
         bpl hst1
         rts
 hst1:    ldx hsp

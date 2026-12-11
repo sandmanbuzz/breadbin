@@ -3297,8 +3297,8 @@ class HookSave(HookRes):
             self.poke(v, L["sorig"], bytes([0xE0, 0x03]))      # the ROM's ISAVE, counted in $03EF
             for n in sizes:          # F507 is the 9th entry (H, X before): a new directory sector
                 got = self.sv(v, L, b"F%d" % n, end=0x2000 + n)
-                print("hooksave F%d: fallbacks %d, %s, timeouts %d, bufuse $%02x, $AD $%02x, BAM $%02x %s" % (
-                      n, self.peek(v, 0x03ef)[0], got, self.peek(v, L["v_nto"])[0],
+                print("hooksave F%d: fallbacks %d, %s, bufuse $%02x, $AD $%02x, BAM $%02x %s" % (
+                      n, self.peek(v, 0x03ef)[0], got,
                       self.dmem(v, 0x024f), self.dmem(v, 0xad), self.dmem(v, 0xb4),
                       "dirty" if self.dmem(v, 0x0251) else "clean"), file=sys.stderr)
                 self.assertEqual((got[0], got[2], got[3]), (0, 0, b"00"), "%d bytes" % n)
@@ -3385,8 +3385,7 @@ class HookSaveFull(HookSave):
             self.poke(v, 0x2000, bytes(random.Random(3).getrandbits(8) for _ in range(0x8000)))
             t = time.time()
             got = self.sv(v, L, b"F", end=0xa000, stock=stock)
-            print("hooksave full (%s): %s, %.1f s, timeouts %d" % ("ROM" if stock else "fast", got, time.time() - t,
-                  0 if stock else self.peek(v, L["v_nto"])[0]), file=sys.stderr)
+            print("hooksave full (%s): %s, %.1f s" % ("ROM" if stock else "fast", got, time.time() - t), file=sys.stderr)
             bu = self.dmem(v, 0x024f)
             ich = self.dmem(v, 0x00ad)          # drive 1's BAM buffer (a 1541 fails its read: $0F)
             v._cmd("detach 8")
@@ -3458,8 +3457,7 @@ class HookSaveCut(HookSave):
             self.poke(v, 0x2000, bytes(random.Random(3).getrandbits(8) for _ in range(0x8000)))
             self.cut = cut
             got = self.sv(v, L, b"F", end=0xa000)
-            print("hooksave cut: timeouts %d, up to page $%02x" % (self.peek(v, L["v_nto"])[0], self.peek(v, 0xad)[0]),
-                  file=sys.stderr)
+            print("hooksave cut: up to page $%02x" % self.peek(v, 0xad)[0], file=sys.stderr)
             self.cut = None
             return got, self.peek(v, 0xad)[0], v, L, prg
         except BaseException:
@@ -3470,7 +3468,7 @@ class HookSaveCut(HookSave):
         # RUN/STOP as the CIA's port B bit 7 driven low
         got, n, v, L, prg = self.one(["bank io", "> dc01 7f", "> dc03 80", "bank ram"])
         try:
-            self.assertEqual(got[:2], (1, 0), "BREAK")
+            self.assertEqual(got[:3], (1, 0, 0), "BREAK")
             self.assertLess(n, 0xa0)
             for c in ("bank io", "> dc03 00", "> dc01 ff", "bank ram"):
                 v._cmd(c)
