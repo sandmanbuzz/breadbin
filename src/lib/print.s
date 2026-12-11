@@ -5,7 +5,10 @@
 .export fprint, print, eprint
 
 .segment "CODE"
-; fprint: A/X = string, Y = fd
+; fprint: A/X = string, Y = fd. print and eprint fall in; $2c (bit abs) eats the ldy #2.
+print:  ldy #1
+        .byte $2c
+eprint: ldy #2
 fprint:
         sty lt0
         sta r0
@@ -16,7 +19,3 @@ fprint:
         sta r1+1
         lda lt0
         jmp SYS_WRITE
-print:  ldy #1
-        jmp fprint
-eprint: ldy #2
-        jmp fprint

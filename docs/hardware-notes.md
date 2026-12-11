@@ -900,3 +900,7 @@ The drive's JiffyDOS DOS ROM was swapped back to the stock one (`73 cbm dos v2.6
 ### 2026-12-10, the hook's fast SAVE on the physical 1541 (save session)
 
 Same machine and stock DOS ROM, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, six runs, the disk formatted before each, LOAD's bytes compared after): SAVE 3,038 to 3,122 B/s (14.4 to 14.8 s; the ROM's on this drive: 340 B/s with the JiffyDOS KERNAL), LOAD of the same file 5,167 to 5,289 B/s. `tools/hw/saverep.py` twice: four files of 149 blocks each, saved over the whole disk and loaded back, no byte wrong. From the debug stream (`tools/hw/savetime.py`): 56.5 ms a block, 111 to 115 ms where the track changes, OPEN about 1.55 s and CLOSE 1.76 s (the DOS's). The branch and the figures' history: `docs/design/fast2-save-plan.md`. One "66, illegal track or sector" on the first run, after a format; not seen since `dtbhw` checks the format.
+
+### 2026-12-08, the Keymaster nibbler wrote an unreadable track 19 (hardware session)
+
+A loader test image copied with the nibbler (`tools/hw/write-physical.sh`) gave DOS `23, read error` on track 19, on two different disks. Rewriting that one track with `tools/hw/mcdup.sh` (`--base` an image whose track 19 differs) verified all 19 sectors, and the load from it then passed. Cause not investigated. Parked by the owner (backlog in `docs/wip.md`).

@@ -15,6 +15,8 @@ the kernel: use the VICE tests for what the kernel does. py65 is a test dependen
 import os
 import re
 
+import nmos  # noqa: F401  the undocumented opcodes src/lib uses
+
 try:
     from py65.devices.mpu6502 import MPU
 except ImportError:      # the tests skip
