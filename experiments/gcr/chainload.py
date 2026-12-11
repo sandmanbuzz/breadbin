@@ -65,6 +65,7 @@ class ChainLoad:
         self.mem = mem if mem is not None else bytearray(65536)
         self.LOAD = None
         self.J, self.end, self.endlen, self.cmds, self.log = 0, None, 0, 0, []
+        self.stash = None
         self.track(t0, s0)
 
     def track(self, t, s):
@@ -84,9 +85,9 @@ class ChainLoad:
             return [self.A]
         used = self.ACC | self.FOR
         i, s, want = self.J - self.JB, self.A, []
-        # the last block (N - 1) only as the walk's anchor: its identity proven by the link to it, so no
-        # other file's last block is ever stored there up to its own d1 (past this file's end)
-        m = 1 if self.J == self.N - 1 else min(self.NS - bin(used).count("1"), self.N - 1 - self.J)
+        # the last block (N - 1) with the rest: what comes for it goes to a stash (take), and to its place
+        # only once the walk has come to it, so no other file's last block is stored past this file's end
+        m = min(self.NS - bin(used).count("1"), self.N - self.J)
         while m and s is not None:
             self.POS[s] = i
             if self.OWN[i] != s:
@@ -104,17 +105,20 @@ class ChainLoad:
         if i == FF:
             return "unpredicted"
         j, last = self.JB + i, d[0] == 0
-        if j > self.N - 1 or (j == self.N - 1 and (j, s) != (self.J, self.A)) or (last and j < self.N - 1):
-            return "overrun"            # N - 1 only as the anchor, nothing past it, no end before it
+        if j > self.N - 1 or last != (j == self.N - 1):
+            return "overrun"            # nothing past N - 1, no end before it
         if rescued:                     # no id of its own: only inside a track, its link the prediction's next
-            if j == self.N - 1 or d[0] != self.T or d[1] >= self.NS or self.POS[d[1]] != i + 1:
+            if last or d[0] != self.T or d[1] >= self.NS or self.POS[d[1]] != i + 1:
                 return "rescue-link"
         if j == 0:
             self.LOAD = d[2] | d[3] << 8
             body, at = d[4:d[1] + 1] if last else d[4:], self.LOAD
         else:
             body, at = d[2:d[1] + 1] if last else d[2:], self.LOAD - 2 + 254 * j
-        self.mem[at:at + len(body)] = body
+        if last and j:                  # unproven: kept aside until the walk is done
+            self.stash = i, at, body
+        else:
+            self.mem[at:at + len(body)] = body
         self.OWN[i] = s
         self.LNK[s] = (d[0], d[1])
         return "placed"
@@ -130,6 +134,9 @@ class ChainLoad:
                 if self.J != self.N:
                     raise Fail("the chain ends at %d blocks, the directory says %d" % (self.J, self.N))
                 self.end, self.endlen = self.J, ls - 1
+                if self.stash:          # its place: the chain came to it
+                    _, at, body = self.stash
+                    self.mem[at:at + len(body)] = body
                 return "done"
             if self.J == self.N:
                 raise Fail("the chain is longer than the directory's %d blocks" % self.N)
@@ -170,6 +177,8 @@ class ChainLoad:
             want = self.plan()
             if not want:
                 raise Fail("nothing to ask on track %d at block %d" % (self.T, self.J))
+            if self.stash:              # not proven: dropped (the 6502 keeps it in a page it needs to send)
+                self.OWN[self.stash[0]], self.stash = FF, None
             self.ncmd += 1
             self.cmds += 1
             if self.ncmd > MAXCMD:

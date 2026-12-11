@@ -327,38 +327,6 @@ hc1:    lda (ip),y
         sta ip + 1
         rts
 
-; mkut: h4's UT1..UT4 (test_gcr_write.Srv5.up_tables): flip f of byte b is base_f, | $10 when bit c_f of b
-; is 0 (CLK), | $20 when bit d_f is 0 (DATA); base $07 asserts ATN (flips 1, 3), $0F releases it.
-mkut:   ldy #3
-mu0:    lda uhi,y
-        sta mu3 + 2
-        ldx #0
-mu1:    lda ubs,y
-        sta bn
-        txa
-        and umc,y
-        bne mu2
-        lda bn
-        ora #$10
-        sta bn
-mu2:    txa
-        and umd,y
-        bne mu4
-        lda bn
-        ora #$20
-        sta bn
-mu4:    lda bn
-mu3:    sta $ff00,x
-        inx
-        bne mu1
-        dey
-        bpl mu0
-        rts
-uhi:    .byte >UT1, >UT2, >UT3, >UT4
-ubs:    .byte $07, $0f, $07, $0f
-umc:    .byte $40, $80, $04, $08
-umd:    .byte $10, $20, $01, $02
-
         .include "bus.inc"      ; hbus
 
 ; kboot: by the KERNAL's serial calls (no OPEN: no file table entry, no CLALL): M-R $22, 1 (the DOS's track
@@ -530,6 +498,7 @@ rok:    ldx #4
         sec
         sbc #1
         jsr jbase
+        jsr stcp
         lda w0
         sec
         adc el

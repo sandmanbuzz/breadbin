@@ -99,9 +99,9 @@ class ChainUnit(unittest.TestCase):
                 self.assertEqual(bytes(L.mem[a:e]), data[nm][2:], "k %d %s" % (k, nm))
                 self.assertEqual(L.K, k if k < gcr.sectors(ch[0][0]) else L.K)
                 tracks = len({t for t, _ in ch})
-                if nm != "MIX":     # alone on its tracks: one command a track, the learning one (block 0)
-                    # and the last. k 6 under the stock DOS costs one more: 6 is taken for JiffyDOS's
-                    self.assertEqual(L.cmds, tracks + 2 + (k == 6), "k %d %s: %s" % (k, nm, L.log))
+                if nm != "MIX":     # alone on its tracks: one command a track and the learning one
+                    # (block 0). k 6 under the stock DOS costs one more: 6 is taken for JiffyDOS's
+                    self.assertEqual(L.cmds, tracks + 1 + (k == 6), "k %d %s: %s" % (k, nm, L.log))
 
     def test_shared_track_learns_the_other_file(self):
         """MIX on SMALL's last track at k 10: the DOS skipped SMALL's sectors; the walk marks them (FOR)
@@ -201,6 +201,39 @@ class ChainUnit(unittest.TestCase):
                     #                                       blocks predicted inside it, never its last
                     self.assertEqual(bytes(mem[top:]), b"\xee" * (65536 - top), "k %d %s n %d: past" % (k, nm, n))
                     self.assertEqual(bytes(mem[:a]), b"\xee" * a, "k %d %s n %d: before the start" % (k, nm, n))
+
+    def test_stash_holds_anothers_last_block(self):
+        """Block N - 1's predicted sector holds another file's last block, a full one (ours, shorter, was
+        moved and N - 2 relinked): the load exact, not a byte past the file's end. The mutation (N - 1 to
+        its place at once, no stash) does write past it."""
+        class Direct(cl.ChainLoad):
+            def take(self, s, d, rescued=False):
+                r = super().take(s, d, rescued)
+                if r == "placed" and self.stash:
+                    _, at, body = self.stash
+                    self.mem[at:at + len(body)] = body
+                return r
+        for blocks in (24, 30, 45):
+            d = d64lay.Disk()
+            data = d64lay.rand_prg(blocks, 1)[:-200]
+            d.add(b"X", data, 10)
+            ch, _ = d64lay.chain_of(d.img, b"X")
+            (t, s), (pt, ps) = ch[-1], ch[-2]
+            self.assertEqual(t, pt)
+            to = next(x for x in range(gcr.sectors(t)) if (t, x) not in ch)
+            img = bytearray(d.img)
+            o, n = d64lay.offset(t, s), d64lay.offset(t, to)
+            img[n:n + 256] = img[o:o + 256]
+            img[o:o + 256] = bytes([0, 255]) + bytes([0x55]) * 254
+            img[d64lay.offset(pt, ps) + 1] = to
+            a = data[0] | data[1] << 8
+            e = a + len(data) - 2
+            for cls in (cl.ChainLoad, Direct):
+                mem = bytearray(b"\xee" * 65536)
+                L = cls(ch[0][0], ch[0][1], len(ch), mem=mem)
+                self.assertEqual(L.load(cl.FakeDrive(img).get), (a, e))
+                self.assertEqual(bytes(mem[a:e]), data[2:])
+                self.assertEqual(any(x != 0xEE for x in mem[e:]), cls is Direct)
 
     def test_mislabel_never_loads_a_wrong_byte(self):
         """Every sector of each file's tracks delivered once, rescued, with a neighbour's bytes (the window off by one

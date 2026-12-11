@@ -46,6 +46,8 @@ STATUS = $90
 xs     = $02                    ; acc's running XOR
 src    = $fb                    ; h4's ip
 zp     = $fd                    ; a pointer
+w0     = zp                     ; jbase's page base (the directory's pointer is done by then)
+w1     = zp + 1
 
 ; ---- the transient part ----
 .ifdef HOOK
@@ -176,38 +178,6 @@ rgo:    .byte rg1 - rgb, rg2 - rgb, rg3 - rgb, rg4 - rgb
 rgl:    .byte <(PORT - ASR), <(PORT - REL), <(PORT - ASR), <(PORT - REL)
 .assert >(PORT - ASR) = >(PORT - REL), error, "ld: the RG 15 operands' high bytes"
 
-; mkut: h4's UT1..UT4 (test_gcr_write.Srv5.up_tables): flip f of byte b is base_f, | $10 when bit c_f of b
-; is 0 (CLK), | $20 when bit d_f is 0 (DATA); base $07 asserts ATN (flips 1, 3), $0F releases it.
-mkut:   ldy #3
-mu0:    lda uhi,y
-        sta mu3 + 2
-        ldx #0
-mu1:    lda ubs,y
-        sta ut
-        txa
-        and umc,y
-        bne mu2
-        lda ut
-        ora #$10
-        sta ut
-mu2:    txa
-        and umd,y
-        bne mu4
-        lda ut
-        ora #$20
-        sta ut
-mu4:    lda ut
-mu3:    sta $ff00,x
-        inx
-        bne mu1
-        dey
-        bpl mu0
-        rts
-uhi:    .byte >UT1, >UT2, >UT3, >UT4
-ubs:    .byte $07, $0f, $07, $0f
-umc:    .byte $40, $80, $04, $08
-umd:    .byte $10, $20, $01, $02
-
 LISTEN = $ffb1
 UNLSN  = $ffae
 .macro kcall t
@@ -310,7 +280,6 @@ mrc:    .byte "M-R", $12, $00, 6
 mec:    .byte "M-E", $00, $05
 bo:     .byte 0
 bn:     .byte 0
-ut:     .byte 0
 boot:   .incbin "ld_boot.bin"
 BOOTN   = * - boot
 .assert BOOTN < 256, error, "ld: boot.s"
@@ -446,20 +415,19 @@ pl3:    lda tu,x
 pl4:    inx
         cpx nsc
         bne pl3
-        sty mcnt
-        lda nsc                 ; min(the free sectors, N - 1 - J); at N - 1 the anchor alone: the last
-        sec                     ; block is asked only once the walk proves it (no other file's last
-        sbc mcnt                ; block is ever stored there up to its own d1)
+        sty mcnt                ; min(the free sectors, N - J): block N - 1 goes to the stash (facc) until the
+        lda nsc                 ; walk proves it
+        sec
+        sbc mcnt
         sta mcnt
-        clc
         lda nn
-        sbc jj                  ; N - 1 - J
-        beq pl6a
+        sec
+        sbc jj                  ; N - J, 1 at least
         cmp mcnt
+        beq pl6s
         bcc pl6s
         ror pstf                ; carry set: the file goes on past this track (mkcmd's pre-step)
         bmi pl7                 ; always
-pl6a:   lda #1
 pl6s:   sta mcnt
 pl7:    lda jj
         sec
@@ -641,6 +609,58 @@ d2a:    lda an
         cmp lks
         rts
 
+; ust: before anything goes out by UT1: a block N - 1 stashed there, not proven, is dropped and UT1 built again
+ust:    ldx stf
+        beq usx
+        lda #$ff
+        sta own - 1,x
+        lda #0
+        sta stf
+        tay                     ; UT1 alone (about 9 ms)
+        .byte $2c               ; bit abs: over the ldy
+; mkut: h4's UT1..UT4 (test_gcr_write.Srv5.up_tables): flip f of byte b is base_f, | $10 when bit c_f of b
+; is 0 (CLK), | $20 when bit d_f is 0 (DATA); base $07 asserts ATN (flips 1, 3), $0F releases it.
+mkut:   ldy #3
+mu0:    lda uhi,y
+        sta mu3 + 2
+        ldx #0
+mu1:    lda ubs,y
+        sta dsv
+        txa
+        and umc,y
+        bne mu2
+        lda dsv
+        ora #$10
+        sta dsv
+mu2:    txa
+        and umd,y
+        bne mu4
+        lda dsv
+        ora #$20
+        sta dsv
+mu4:    lda dsv
+mu3:    sta $ff00,x
+        inx
+        bne mu1
+        dey
+        bpl mu0
+usx:    rts
+uhi:    .byte >UT1, >UT2, >UT3, >UT4
+ubs:    .byte $07, $0f, $07, $0f
+umc:    .byte $40, $80, $04, $08
+umd:    .byte $10, $20, $01, $02
+
+; stcp: the walk is done; jbase has been for block N - 1: its bytes from the stash to their place. Z, A, Y
+stcp:   lda stf
+        beq usx                 ; a file of one block
+        ldy el
+st1:    cpy #2
+        bcc usx
+        lda UT1,y
+        sta (w0),y
+        dey
+        bne st1                 ; always
+
 ; jbase: A the block index j; w0/w1 its page base LOAD - 4 + 254 j (byte y of the block goes to base + y)
 jbase:  sta w1
         asl
@@ -664,6 +684,7 @@ cmd:
 .ifdef HOOK
         jsr hstop               ; RUN/STOP between commands: QUIT and BREAK
 .endif
+        jsr ust
         jsr mkcmd
         lsr pstf                ; one command's flag
         lda wcnt
@@ -685,6 +706,7 @@ rmain:  lda #0
         sta jj
         sta tries
         sta pstf
+        sta stf
 .ifdef HOOK
         sta idk
 .endif
@@ -868,6 +890,7 @@ rok:    ldx #4
         sec
         sbc #1
         jsr jbase
+        jsr stcp
         lda w0
         sec
         adc el
@@ -914,7 +937,7 @@ dk0:    ldx dcs
         lda tu,x
         sta nn
         lda #1
-        clc
+dkm:    clc                     ; (A 0)
         rts
 dk1:    lda l0,x
         cmp #18
@@ -927,9 +950,6 @@ dk1:    lda l0,x
         dec dcnt
         bne dk0
 dkf:    sec
-        rts
-dkm:    lda #0
-        clc
         rts
 
 ; mkcmd: a READ for trk (srv4's frame, test_gcr_write.Srv4.cmd): op $1F with the density, trk (the drive's
@@ -1019,9 +1039,8 @@ ac0:    sta lnew
         cmp #$40
         bcc ac1
         cmp #$40 + 21
-        bcc ac0a
-        jmp arj
-ac0a:   and #$3f
+        bcs arj
+        and #$3f
         sta s
         sec
         sbc #3
@@ -1047,8 +1066,10 @@ ac2:
         eor idx
         cmp hkw
         bne arj
+.ifndef HOOK
         bit mode
         bmi dacc
+.endif
         jmp facc
 arj:    inc nrej
 aex:    lda lnew
@@ -1203,19 +1224,12 @@ fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded
         iny
         cpy off
         bne fa2
-        ldx k                   ; the overrun guard: k < N - 1 with a link, or N - 1 as the anchor
+        ldx k                   ; the overrun guard: k < N - 1 with a link, or N - 1, the end
         inx
         cpx nn
-        bcc fa3
-        bne arj2                ; past N - 1
-        lda s                   ; N - 1: header-proven, or rescued (srv5 rescues the last predicted): the anchor
-        cmp an
-        bne arj2
-        lda k                   ; the walk's anchor
-        cmp jj
-        beq fa8
-arj2:   jmp arj
-fa3:    lda BUFP
+        beq fal
+        bcs arj2                ; past N - 1
+        lda BUFP
         beq arj2                ; an end before N - 1
         ldx rsf
         beq fa8
@@ -1232,7 +1246,21 @@ fa3i:   ldx BUFP + 1
         iny
         tya
         cmp pos,x
+        beq fa8
+arj2:   jmp arj
+fal:    lda BUFP                ; N - 1: not the end, or a rescued one (the walk could not tell a wrong
+        ora rsf                 ; file's end from ours): not it
         bne arj2
+        lda k
+        beq fa8                 ; block 0 (an end too): asked alone, by the directory
+        ldx ii                  ; else into UT1's page, whatever file it is of (an unproven one's d1 may be past
+        lda #$ff                ; ours): stcp copies it once the walk has come to it; ust drops it
+        sta own,x
+        inx
+        stx stf
+        ldy #0
+        lda #>UT1
+        jmp fb1b
 fa8:    lda k
         bne fb0
         ldy #4                  ; block 0: the whole XOR first, then the load address
@@ -1297,10 +1325,9 @@ fb1:    ldx ii
         sta own,x
         lda k
         jsr jbase
-        lda w0
-        sta ad1 + 1
-        sta ad2 + 1
-        lda w1
+        ldy w0                  ; (A w1)
+fb1b:   sty ad1 + 1
+        sty ad2 + 1
         sta ad1 + 2
         sta ad2 + 2
         ldy off
@@ -1357,7 +1384,8 @@ fb7:    jmp aex
 ; quit: the HOOK's QUIT is a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without
 ; its self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane
 ; G). LD's is srv5's op 0 (qframe), the stock reset: quit5's 146 bytes would cost LD a page of file room.
-quit:   ldx #CMDN - 1
+quit:   jsr ust
+        ldx #CMDN - 1
 qu1:    lda qframe,x
         sta cmdb,x
         dex
@@ -1666,8 +1694,6 @@ rsf:    .byte 0
 s:      .byte 0
 k:      .byte 0
 off:    .byte 0
-w0:     .byte 0
-w1:     .byte 0
 mode:   .byte 0                 ; $80 the directory, 0 the file
 ftk:    .byte 0                 ; the directory's match: first T/S
 fsc:    .byte 0
@@ -1693,6 +1719,7 @@ ncm:    .byte 0                 ; commands on trk since the walk last moved
 kv:     .byte 0
 dsv:    .byte 0
 mcnt:   .byte 0
+stf:    .byte 0                 ; block N - 1 in the stash: its index on the track + 1
 pstf:   .byte 0                 ; bit 7: the next command asks for the pre-step
 pix:    .byte 0
 psx:    .byte 0
