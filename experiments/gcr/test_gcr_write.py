@@ -3132,7 +3132,7 @@ class HookRes(Hook):
         self.poke(v, L["rst"], b"\xee")
         rec = self.step(v, L, edv=edv)
         rec["hrs"] = self.peek(v, L["hrs"])[0]
-        self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d)" % rec["rst"])
+        self.assertEqual(rec["rst"], 0, what + ": the fast path (reason %d; %s)" % (rec["rst"], rec))
         self.check_dtb(v, prg, rec, what, err=((b"00",) if edv else (b"\x00\x00",)))
         tq = (rec["t"][4] - rec["t"][3]) / self.hz()
         print("hookres %s: resident %d, %.3f s, tk %.3f s, the end (probe or QUIT) %.3f s" % (
@@ -3907,6 +3907,21 @@ class HookResMore(HookRes):
                 v._cmd('attach "%s" 8' % img)
                 v._cmd("x")
                 self.rload(v, L, p, what, t0)
+        finally:
+            v.close()
+
+    def test_nmi(self):
+        """NMIs (RESTORE's effect) every 65,536 cycles through the burst and the decode: the blocks they hit
+        are asked for again, the file is byte-exact."""
+        v, r, prg = self.start("nmi", nmi=True)
+        L = r["labels"]
+        try:
+            n = 0
+            for i in range(4):
+                rec = self.load(v, L, prg, "nmi %d" % i)
+                self.assertEqual(rec["rst"], 0)
+                n += rec["nrej"]
+            self.assertGreater(n, 8, "the NMIs hit blocks")
         finally:
             v.close()
 

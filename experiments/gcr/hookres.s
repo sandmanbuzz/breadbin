@@ -648,7 +648,17 @@ hdef:   ldx #8
 hpr0:   .byte 0
 hrs:    .byte 0                 ; 1: this LOAD found srv5 resident (no upload)
 .endif
-hrti:   rti
+hrti:
+.ifdef BST                      ; RESTORE in a LOAD: h4's burst cannot wait for it, and it pushes into the block
+        inc nmf                 ; (the block is taken as bad: ld.s xck)
+.endif
+.ifdef NMIT
+        bit $dd0d
+.endif
+        rti
+.ifdef BST
+nmf:    .byte 0
+.endif
 hvx:    .word hrti, $fce2, hrti ; NMI, (reset: the ROM's), IRQ
 hv:     .byte $40
 hsp:    .byte 0

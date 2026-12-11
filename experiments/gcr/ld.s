@@ -35,6 +35,11 @@ REC   = $ce80                   ; h4's records, 5 a block, 21 at most a command
 DEST  = $cf                     ; the block's page (acc puts pg back after each block)
 BUFP  = DEST * 256
 .endif
+.ifdef NMIT
+MAXJ  = 255                     ; the test's NMIs spoil many
+.else
+MAXJ  = 24                      ; blocks rejected in a LOAD before the fallback
+.endif
 MAXT  = 6                       ; commands without progress (a track, the directory) before the fallback
 
 SETLFS = $ffba
@@ -667,6 +672,15 @@ st1:    cpy #2
         bne st1                 ; always
 
 ; jbase: A the block index j; w0/w1 its page base LOAD - 4 + 254 j (byte y of the block goes to base + y)
+.macro xck fail                 ; A the XOR of a block: not its checksum, or an NMI since h4's blk
+.ifdef BST
+        eor ckw
+        ora nmf
+.else
+        cmp ckw
+.endif
+        bne fail
+.endmacro
 .macro jbm
         sta w1
         asl
@@ -794,6 +808,9 @@ rf1:    lda lbad
 rf2:    jsr plan
         lda wcnt
         beq r8
+        lda nrej                ; too many bad blocks: no trust in one byte of checksum each
+        cmp #MAXJ
+        bcs r4
         inc ncm
         lda ncm
         cmp #MAXT + 1
@@ -832,8 +849,7 @@ hd1:    ldx BLK,y
         sta xs
         iny
         bne hd1
-        cmp ckw
-        bne hdr
+        xck hdr
         lda BLK
         cmp #18
         bne hd8
@@ -1120,8 +1136,7 @@ da0:    ldx BLK,y
         sta xs
         iny
         bne da0
-        cmp ckw
-        bne arj
+        xck arj
         ldx s
         lda BLK
         sta l0,x
@@ -1302,8 +1317,7 @@ fa9:    ldx BLK,y
         eor U2,x
         iny
         bne fa9
-        cmp ckw
-        bne arj2
+        xck arj2
 .ifdef HOOK
         lda hsa                 ; SA 0: the caller's address ($C3/$C4) replaces the file's, as the ROM's ILOAD
         bne lf1
@@ -1406,7 +1420,12 @@ fb5:    ldx BLK,y               ; the rest only counts in the XOR
         iny
         bne fb5
 fb6:    lda xs
+.ifdef BST
+        eor ckw
+        ora nmf
+.else
         cmp ckw
+.endif
         beq fb6a
         jmp arj
 fb6a:   ldx s

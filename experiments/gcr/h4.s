@@ -409,6 +409,15 @@ pw:     lda $0100,x
         sta BUFP,x
         inx
         bne pw
+.ifdef NMIT                     ; the test's: an NMI every 65,536 cycles (the driver's clock, CIA 2's timer A)
+        bit $dd0d               ; in every other command: a retry that beat with it would never end
+        lda ncmd
+        lsr
+        lda #$01
+        ror
+        ora #$01
+        sta $dd0d
+.endif
 .else
         ldy #40                 ; 200 before the ready poll: busy comes about 74 after the last flip
 pw:     dey
@@ -783,11 +792,12 @@ RG = 14
 .endmacro
 blk:    ldx #$ff
         txs
+        inx
+        stx nmf                 ; an NMI from here on spoils the block
         lda #2
         sta ps
         lda #12
         sta wn
-        ldx #0
         ldy #0
 wr:     bit PORT                ; ready: CLK released (about 7 s at most)
         bvs tg
@@ -914,13 +924,18 @@ cra4:   lda #0
         sta $dc0e
         lda #0
         sta $dc0f
+.ifdef NMIT
+        lda #$7f
+        sta $dd0d
+        lda #0
+.endif
+        ldx bsp                 ; first: an NMI in the copy is to push below the caller's stack
+        txs
         tax
 bt1:    lda BUFP,x
         sta $0100,x
         inx
         bne bt1
-        ldx bsp
-        txs
         tya
         jmp ers
 .endif
