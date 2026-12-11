@@ -14,6 +14,8 @@
 #                         read-only and passed to VICE as the KERNAL and the 1541 ROMs
 #      BREADBIN_VICE_ARGS extra VICE options for the whole run (passed through)
 #      BREADBIN_FAST_BENCH   passed through: tests/test_fast.py likewise, with the module and without
+#      BREADBIN_FAST_POINTS  passed through: the labels tests/fast2_vice.py Fast2Prof traces (BENCH=2)
+#      BREADBIN_F2_STRESS    passed through: tests/fast2_vice.py Fast2D81 adds N rounds of write then read
 #      DTB_LOADER, DTB_ARGS  passed through to `make dtb` (docs/dtb.md)
 #      BREADBIN_JIFFY_BENCH  passed through: tests/test_jiffy.py runs at real speed and prints the copy time
 #      BREADBIN_VICE_PROFILE     passed through: =1 makes the harness print `vice-profile {json}` at exit (.blocks/vice-prof)
@@ -92,7 +94,12 @@ if [ -n "$jiffy" ]; then
     for f in JiffyDOS-C64.bin JiffyDOS_1541-II.bin; do
         [ -f "$jiffy/$f" ] || { echo "run.sh: $jiffy/$f not found" >&2; exit 2; }
     done
-    viceargs="-kernal /jiffy/JiffyDOS-C64.bin -dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs"
+    case "${BREADBIN_CI_JIFFY_PARTS:-both}" in
+        both)   viceargs="-kernal /jiffy/JiffyDOS-C64.bin -dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs" ;;
+        kernel) viceargs="-kernal /jiffy/JiffyDOS-C64.bin $viceargs" ;;
+        drive)  viceargs="-dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs" ;;
+        *) echo "run.sh: BREADBIN_CI_JIFFY_PARTS must be both, kernel or drive" >&2; exit 2 ;;
+    esac
 fi
 # A run that starts VICE takes its own slot (tools/with-lock: up to 12 at once,
 # BREADBIN_VICE_SLOTS; a work unit takes at most six); BREADBIN_CI_EXCLUSIVE=1 takes them all, for runs whose wall-clock
@@ -117,8 +124,16 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_VICE_PRINT_ARGS:-}" ] && set -- -e "BREADBIN_VICE_PRINT_ARGS=$BREADBIN_VICE_PRINT_ARGS" "$@"
 [ -n "${BREADBIN_JIFFY_BENCH:-}" ] && set -- -e "BREADBIN_JIFFY_BENCH=$BREADBIN_JIFFY_BENCH" "$@"
 [ -n "${BREADBIN_FAST_BENCH:-}" ] && set -- -e "BREADBIN_FAST_BENCH=$BREADBIN_FAST_BENCH" "$@"
+[ -n "${BREADBIN_FAST_POINTS:-}" ] && set -- -e "BREADBIN_FAST_POINTS=$BREADBIN_FAST_POINTS" "$@"
+[ -n "${BREADBIN_F2_STRESS:-}" ] && set -- -e "BREADBIN_F2_STRESS=$BREADBIN_F2_STRESS" "$@"
+[ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
 [ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
+# lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through
+for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v-}\" \"\$@\""; done
+[ -n "${LAB:-}" ] && set -- -e "LAB=$LAB" "$@"
 [ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
+# BREADBIN_CI_OUT=<dir>: a host directory the container may write, at /out (e.g. DTB_ARGS="--keep /out")
+[ -n "${BREADBIN_CI_OUT:-}" ] && set -- -v "$(cd "$BREADBIN_CI_OUT" && pwd):/out" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.
 rev=${BUILDREV:-$(make -s -C "$repo" --no-print-directory print-buildrev 2>/dev/null || echo unknown)}

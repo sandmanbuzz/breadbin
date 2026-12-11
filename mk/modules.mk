@@ -8,6 +8,9 @@ KMOD    := $(patsubst src/mod/%.s,%,$(wildcard src/mod/*.s))
 ifeq ($(JIFFY),0)
 KMOD    := $(filter-out fast,$(KMOD))
 endif
+ifeq ($(LAB),0)
+KMOD    := $(filter-out fast2,$(KMOD))
+endif
 KMODCX  := $(patsubst %,$(BUILD)/root/lib/km/%,$(KMOD))
 
 $(BUILD)/khash.inc:

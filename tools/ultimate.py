@@ -81,6 +81,7 @@ class Ultimate:
         self.host, self.port, self.timeout = host, port, timeout
         self.password = password
         self.attach = attach
+        self.post_ok = True     # writemem's POST form works (see writemem)
 
     @classmethod
     def from_env(cls, **kw):
@@ -170,12 +171,17 @@ class Ultimate:
             return
         if address < 0 or address + len(data) > 0x10000:
             raise ValueError("range must lie inside $0000-$FFFF")
-        if len(data) <= MAX_PUT_WRITE:
+        if len(data) > MAX_PUT_WRITE and self.post_ok:
+            try:
+                return self.call("POST", "/v1/machine:writemem", {"address": f"{address:04X}"},
+                                 data, "application/octet-stream")
+            except UltimateError as e:
+                if "attachment" not in str(e):
+                    raise
+                self.post_ok = False    # a firmware that lost every request body (seen 2026-12-01): PUTs from now on
+        for i in range(0, len(data), MAX_PUT_WRITE):
             self.call("PUT", "/v1/machine:writemem",
-                      {"address": f"{address:04X}", "data": data.hex()})
-        else:
-            self.call("POST", "/v1/machine:writemem", {"address": f"{address:04X}"},
-                      data, "application/octet-stream")
+                      {"address": f"{address + i:04X}", "data": data[i:i + MAX_PUT_WRITE].hex()})
 
     def menu_screen(self):
         """The firmware menu: (1000 character codes, 1000 colour bytes)."""

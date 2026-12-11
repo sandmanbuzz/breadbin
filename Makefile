@@ -3,6 +3,11 @@ BUILD   := build
 KSRC    := $(wildcard src/kernel/*.s)
 KOBJ    := $(patsubst src/kernel/%.s,$(BUILD)/k/%.o,$(KSRC))
 PROGS   := $(patsubst src/bin/%.s,%,$(wildcard src/bin/*.s))
+# make LAB=1 puts the fast2 bench on the disk: /lib/km/fast2, /bin/sum, /bin/zeros (tests/fast2_*.py; 20 blocks)
+LAB     ?= 0
+ifeq ($(LAB),0)
+PROGS   := $(filter-out sum zeros,$(PROGS))
+endif
 CX      := $(patsubst %,$(BUILD)/root/bin/%,$(PROGS))
 LIBSRC  := $(wildcard src/lib/*.s)
 LIBOBJ  := $(BUILD)/lib/breadbin.lib

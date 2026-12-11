@@ -788,15 +788,11 @@ fs_read:
 @rd:    lda ci_dev
         jsr bread
         bcs @r
-        ldx f_off
+        lda f_off           ; bp at the offset (the buffers are page-aligned; the next bread sets it again)
+        sta bp
         ldy #0
-@cp:    sty tmp1
-        txa
-        tay
-        lda (bp),y
-        ldy tmp1
+@cp:    lda (bp),y
         sta (fb),y
-        inx
         iny
         cpy io_n
         bne @cp
@@ -874,15 +870,11 @@ fs_write:
         jsr bread
         bcs @err
         stx io_w
-        ldx f_off
+        lda f_off           ; bp at the offset (the next bread sets it again)
+        sta bp
         ldy #0
-@cp:    sty tmp1
-        lda (fb),y
-        stx tmp0
-        ldy tmp0
+@cp:    lda (fb),y
         sta (bp),y
-        ldy tmp1
-        inx
         iny
         cpy io_n
         bne @cp

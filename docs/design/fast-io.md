@@ -25,13 +25,13 @@ Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out;
 
 Ranking at the paper stage: E (principal, already decided) and D (cheap, fixes the hardware bench), then C (the only adoptable code that helps stock drives), and B last and optional.
 
-As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped clean-room, 17.1), and a drive-side uploaded loader for the stock 1541 in C's role (`fast.km`, 17.2). `fastboot1541` itself was not adopted (3.1).
+As built: D (the REU cache, shipped), B (the JiffyDOS byte protocol, shipped clean-room, 17.1), and a drive-side uploaded loader for the stock 1541 in C's role (`fast.km`, 17.2). `fastboot1541` itself was not adopted in the kernel (3.1); its wire is used, with credit, by the lab's first-stage loader (`experiments/gcr/ldb.s`, fast2.md "First stage (loader lane D)").
 
 ## 3. What is worth adopting
 
-### 3.1 `fastboot1541` (C): studied, not adopted
+### 3.1 `fastboot1541` (C): not in the kernel; its wire in the lab's first stage
 
-Not adopted. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
+Not adopted in the kernel. The lab's first-stage loader (`experiments/gcr/ldb.s`, 2026-12-06) takes its 2-bit wire verbatim (the nybble table, the VIC-bank EOR, the raster guard and both timed sequences; one cycle more on NTSC), credited to Michael Steil in the file's header. Source: `github.com/mist64/fastboot1541`, `start.s`; licence evidence: the README's "Do anything you want with it, but giving credit and emailing me about its use is very much appreciated". The email is the owner's to send. `fast.km` (17.2) fills the same role with code written from the 1541's public documentation; the drive-side job loop idea is shared, with credit. What follows is the reading record.
 
 `start.s` is 199 lines; the whole scheme is one sector holding both the drive code and the host receive loop. Notes from reading it:
 
@@ -113,7 +113,7 @@ Per `docs/testing.md` policy: targeted in the story, milestone for the full set.
 
 ## 8. Open questions
 
-1. Is `$D586` (the read-sector routine `fastboot1541` calls) the same in the JiffyDOS drive ROM? (WP2.)
+1. Is `$D586` (the read-sector routine `fastboot1541` calls) the same in the JiffyDOS drive ROM? (WP2.) Yes for the JiffyDOS 1541-II ROM, with `$E9AE` (checked on the ROM image, 2026-12-06); the lab's first stage also checks `$D586` at run time by M-R and falls back to the KERNAL otherwise (fast2.md, "First stage").
 2. Can we make the drive routine position-independent enough for both ROMs, or does it need two variants selected by the probe?
 3. Fast **write**: any job queue side effects (BAM, directory buffer, error-LED, GCR conversion time)? Writing sector-level bypasses DOS validation; `format`/`dd`-style uses only, with the filesystem layer owning the BAM.
 4. Do we accept the ~25 ms interrupt gap per block? (It breaks the keyboard scan during a read; the alternative is a raster IRQ that suspends the transfer.)
@@ -188,7 +188,8 @@ Raw notes are in the session scratchpad (`research/*.md`), not in the repo. **Ne
 | Krill's Loader | No verified source URL or licence text. Snippets: distributed as source ("no strings attached"), C64 Wiki marks it open source; versions 146 (2013) to 194 (2022); 1541 and relatives supported; save not confirmed. | unverified; blocked |
 | Fast-save prior art | No readable public fast-save source found. `fastboot1541` reads only (track 18, sectors 0 to 3, via ROM `$D586`). Leads needing blocked hosts: 15 Second Copy (pagetable.com/?p=656), Chaco eload `drive_1541_write.s` (svn.icomp.de), 1541 Fast Format (Mike J. Henry). | unverified; blocked |
 | DolphinDOS | Needs the **parallel cable** (user port to the drive's VIA) and a drive ROM swap on a physical 1541; the Ultimate can emulate it with "parallel drive connection" enabled. Not a Classic-tier option. `donnchawp/DolphinDOS2` is Unlicense on its face, but ships ROM-derived `kernal.asm`/`1541.asm` and ROM images, so the provenance of the code is unclear: **do not adopt**. The open-roms protocol doc was written from VICE logs and says it may be incomplete. | partly verified |
-| Epyx FastLoad, WarpSpeed | Drive-code disassemblies exist (an archeobits mirror of zimmers.net); no licence found; treat as copyrighted. | unverified |
+| Epyx FastLoad | Drive-code disassemblies exist (an archeobits mirror of zimmers.net); no licence found; treat as copyrighted. | unverified |
+| WarpSpeed | Source (64tass) held by the owner outside the repo; no licence document. **Owner's grant, 2026-12-09, in the owner's words:** "I'll sign it off as being adoptable only in derivative form, or as inspo. I don't want to ship it wholesale but it's acceptable to borrow bits where they make more sense than what we'd do." This supersedes the 2026-12-06 "shape only" note. Used by fast SAVE (`fast2-save-plan.md`) for the open-write-channel takeover pattern only; any file that borrows from it credits WarpSpeed and quotes this grant in its header. | owner-approved, derivative only |
 | Bitfire (`bboxy/bitfire`) | **BSD-3-Clause**, (c) 2021 Tobias Bindhammer (raw LICENSE read). Compatible with our MIT if the notice is kept. Own disk format only (no t/s links; chain computed from the start sector, fixed interleave 4); resident C64 side `$7B` to `$1FE` bytes by configuration; a dotscha fork adds a save routine and names a "2-bit ATN method" that forbids a second drive on the bus. Fork `iszell/bitfire` has no LICENSE file. | licence verified; rest partly |
 | Sparkle (`spartaomg/SparkleCPP`) | **BSD-3-Clause**, (c) 2019-2026 Sparta/OMG (raw LICENSE read); `Sparkle2` licence not seen. File-level loading; "limited file saving capability" per both READMEs; own format. | licence verified; rest unverified |
 | Spindle (lft) | `linusakesson.net` blocked; only snippets: "D64-compatible storage format", formal terms in a `COPYING` file not read. | unverified; blocked |
@@ -278,7 +279,7 @@ Physical ceiling at 300 rpm with 223 payload bytes per sector (Transwarp docs): 
 
 Corrections to earlier sections:
 - **Transwarp is GPLv3** (`transwarp.s`): excluded by policy, and it also needs pre-encoded files, a blanked screen, sprites and IRQs off, cannot save, and hangs with a second drive on the bus.
-- **Krill's v194 is permissive** (copyright 2022 Gunnar Ruthenberg, attribution requested), supports DMA, sprites and badlines, standard DOS format, and tolerates other drives on the bus.
+- **Krill's v194 is permissive** (copyright 2022 Gunnar Ruthenberg, attribution requested), supports DMA, sprites and badlines, standard DOS format, and tolerates other drives on the bus: by uploading a silencer to each, which resets that drive after the session (open channels lost); see fast2.md, "Krill's shape".
 - Spindle 3.1 and Sparkle 2.2/3.4 specs: Sparkle resident `$2A0`, three zero-page bytes, 124-cycle drive GCR loop, 269 to 314 rpm tolerance; Spindle 18 cycles per bit pair; neither measured.
 
 ### Shortlist (what survives the cuts)
@@ -504,6 +505,146 @@ Run: `tests.test_fast` (634 blocks carried, 0 fallen back, copies exact after `c
 **Accepted risk (owner, 2026-11-24).** A swap with no umount and no eject gives the OS no event, so no kernel code can react. The risk is the one any UNIX system has when media is removed under a mounted filesystem: stale data or I/O errors. `eject` is the supported path for the boot disk on single-drive REU systems, and it closes the channels, so the fix covers it. The fix is not extended to serve-time checks: validating a held sector on every hit would cost up to one disk revolution per hit (about 200 ms at 300 rpm), which cancels the gain from mode-2 hits. Same-ID disks (most CBM disks share an ID byte) are not distinguished by the existing `$0209` check at capture.
 
 **Open, not blocking.** A hardware run of a live hot mount on the Ultimate (2026-11-24, another session, with fast.km) did not hang, but its i/o errors were not separated from typing errors, so no conclusion is drawn from it. `docs/hardware-notes.md` records this.
+
+### 18.17 Lanes: which path wins, by host and drive (VICE matrix, 2026-11-25; hardware open)
+
+**Method.** `tests/test_fast_matrix.py`, run by `tools/ci/run.sh test-only` in a container under VICE with warp, emulated seconds from the cycle counter. Three operations on the same disk: `wc /bin/as`, `cp /bin/basic /home/mx`, `wc /home/mx`. "Host" is the kernel build: a `JIFFY=1` kernel probes each drive and speaks JiffyDOS bytes to a drive that answers; a `JIFFY=0` kernel has no JiffyDOS byte code. "Drive" is the ROM in drive 8: stock 1541 or JiffyDOS 1541-II (`BREADBIN_CI_JIFFY_PARTS` selects kernel, drive, or both). `fast` engaged in every `fast` cell (state 1, 0 fallbacks, 277 blocks carried).
+
+| Host | Drive | Mode | Runs | wc /bin/as | cp /bin/basic | wc /home/mx |
+|---|---|---|---|---|---|---|
+| `JIFFY=0` | stock | plain | 3 | 66.1 | 256.6 | 57.9 |
+| `JIFFY=1` | stock | plain | 1 | 66.1 | 260.1 | 58.0 |
+| `JIFFY=1` | stock | fast | 1 | 46.7 | 170.8 | 41.1 |
+| `JIFFY=1` (JD kernel) | stock | fast | 3 | 43.1 | 169.0 | 39.6 |
+| `JIFFY=0` | JiffyDOS | plain | 3 | 60.6 | 220.9 | 52.0 |
+| `JIFFY=1` | JiffyDOS | fast | 3 | 39.1 | 134.4 | 36.0 |
+| `JIFFY=1` | JiffyDOS | plain | 1 | 41.6 | 133.0 | 38.2 |
+| `JIFFY=1` | JiffyDOS | fast | 1 | 39.5 | 137.3 | 37.3 |
+
+Figures are emulated seconds, rounded to 0.1. The runs within a cell agree to about 1 s on the reads and a few seconds on the copy, so single-run differences under about 5% are not resolved. The drive-side claims below rest on the three-run rows; the single-run rows are only checks.
+
+**What the bus carries under `fast`.** Two legs, with different protocols. The command (`M-E`, 15 bytes) goes out through `io_txd`, which uses the JiffyDOS byte send when the probe answered, and the standard send otherwise. The data leg (256 bytes and a checksum) is received by `iec_in_byte` in the JiffyDOS receive (`jif_rx`), because `fast` sets `io_jif` to the JiffyDOS setting for that window; the drive blob sends with its own bit timing, matched to that receive. So with a stock drive, `fast` runs the JiffyDOS byte protocol on the data leg, from our own drive code. It does not install JiffyDOS code or replace any drive ROM routine. Whether the probe answered changes only the command leg.
+
+**What the table shows (VICE).**
+- **Stock drive: `fast` is 1.4 to 1.5 times faster** than plain on all three operations (46.7 vs 66.1 on the first read; 170.8 vs 260.1 on the copy). This is the only lane where `fast` is a large gain.
+- **JiffyDOS drive: the drive ROM is faster with or without `fast`.** Plain: 8% on the reads and 14% on the copy (`JIFFY=0` host, both rows of three). With `fast`: 16% on the reads and 21% on the copy (stock host). The JiffyDOS host by itself, with a stock drive, changes the copy by essentially nothing (169 vs 171).
+- **JiffyDOS drive with `fast` is within noise of JiffyDOS drive plain** (39.5 vs 41.6 on the first read, 137.3 vs 133.0 on the copy, one run each). `fast` neither helps nor hurts there, in this emulator.
+- The command-leg explanation (JiffyDOS bytes for the 15-byte `M-E` command, as the source of the drive-side gain) is **not supported**: the `JIFFY=0` host with a JiffyDOS drive shows the drive-side gain with no JiffyDOS host bytes at all.
+- The copy is read plus write. Whether the drive ROM's gain on the copy comes from the write job (the drive's own encoder) is **plausible but not measured**. The write-only split has not been run.
+
+**Hardware (Ultimate, fw 1.2.1, another session, 2026-11-25).** Stock drive A with `fast`: 113 to 115 ms per block, steady over 22 cycles. The JiffyDOS-ROM run on the same hardware could not be classified into blocks from the trace, and its "3 times slower" figure was withdrawn; the fast module's counters have not been read. **So no hardware number for the JiffyDOS drive is established.** The VICE JiffyDOS result is not confirmed on hardware, and no lane that depends on it is claimed on hardware.
+
+**Statement status.** The tentative conclusions, each with the evidence behind it:
+- *A JiffyDOS drive is better in all cases.* Supported in VICE for `fast` and for plain with a `JIFFY=0` host. Not established on hardware. Physical 1541 not measured in the matrix. **Open.**
+- *With a JiffyDOS host, nothing beats a JiffyDOS drive; JiffyDOS-to-JiffyDOS is optimal.* Within noise, in VICE: JiffyDOS/JiffyDOS `fast` (137 copy) against stock-host/JiffyDOS-drive `fast` (134 copy). "Nothing beats" holds in this matrix, but "optimal" is not separated from the stock host. Physical and emulated drives not separated. **Partly supported.**
+- *With `JIFFY=0` an image should always use `fast`.* **Not available in the current code, and the reason is technical.** `fast`'s data leg receives through `iec_in_byte`, which takes the JiffyDOS receive (`jif_rx`) whenever `io_jif` says the session is JiffyDOS. `fast` sets that flag for its window (`src/mod/fast.s`, `ft_start`), so the host receive it depends on is the JiffyDOS one, on a stock drive. The kernel defines `jif_rx`, `jif_tx`, `io_txd` and `io_jif` only under `JIFDOS` (`src/kernel/iec.s`). A trial build with the `fast` exclusion removed fails to assemble: `Symbol 'io_txd' is undefined` (`fast.s:781`) and `Symbol 'io_jif' is undefined` (`fast.s:237`). The exclusion in `mk/modules.mk` is therefore not only convention. Two ways to lift it, each a design choice: keep the JiffyDOS receive in `JIFFY=0` kernels (kernel bytes, measure with `make size`), or give the module its own copy of the receive (module space, duplicated code). **Open: needs a decision.**
+- *A `JIFFY=1` host follows the fast path only with a JiffyDOS drive or `fast`.* Wording needs correcting: the probe decides the byte protocol for the command and the status (`io_jif`, `src/kernel/iec.s`); the `fast` data leg uses its own protocol whatever the probe said (`src/mod/fast.s:289`). Not a claim the matrix tests. **Restated.**
+- *`fast` is better in all cases where JiffyDOS-to-JiffyDOS cannot be established.* Supported in VICE with a stock drive (1.4 to 1.5 times). On hardware not measured against plain: the stock-drive hardware figure is only the 113 to 115 ms block time. **Supported in VICE; hardware open.**
+- *Stock sucks.* The slowest cell in each column of the table is stock-drive plain, on both host builds. On hardware, `fast` brings a stock drive to 113 to 115 ms per block; no plain hardware figure is recorded here.
+
+**Dragons, not yet run.**
+- The write-only split (copy minus the read of the same bytes), to show whether the drive ROM's copy gain is the write job.
+- The counters on hardware (`ft_ng`, `ft_nf`, drive state), read between runs with the bus idle.
+- A hardware plain-versus-`fast` pair on the stock drive.
+- The non-data operations (directory lookup, open) still go through the standard DOS jobs, so the JiffyDOS drive's read gain may partly come from those. Untested; the `fast` counters do not cover it.
+
+### 18.18 Krill's loader v194 read as a source (spike, 2026-11-25)
+
+Read: `src/drives/drivecode1541.s`, `src/install.s`, `src/save.s`, `src/resident.s`, `docs/Protocol.txt`, the README, `tools/cc1541`. Nothing was built or run for this section (the unmodified run is section 16); every claim is from the source, a reading and not a measurement.
+
+**Licence.** BSD-3-Clause with an attribution clause (README: copyright 2022 Gunnar Ruthenberg; binary redistributions need "Loader by Krill" in the production or its accompanying documentation; no endorsement). The decrunchers under `src/decompress` and `tools/` keep their own licences and are not wanted. `tools/cc1541` is MIT (JackAsser, Krill, Claus, Esser). CLAUDE.md's policy allows both: keep the notice in the file header and here.
+
+**What it is.** A file-level loader, not a block server. The host sends a name; the drive follows the sector chain itself, reads blocks in the order they pass under the head, and sends each with its index in the file. The drive takes over all of its RAM (`$0003` to `$07FF`, zero page included); leaving it means a reset (`jmp ($FFFC)`).
+
+| Piece | What it does (reading) | What we could take |
+|---|---|---|
+| On-the-fly GCR decode (`readloop*`, `decode1..7`) | One pass over the 325 raw bytes, table lookups per group of raw bytes, no raw buffer, `$1C01` read at counted cycles after one `bvc` sync per sector, bit-rate zones by branch trampolines (4 loop entries). The decoded block stays in the stack page. | **The technique.** The code is welded to its layout (tables at `$0700`, variables at `$00..$7A`, opcodes patched as flags), so lifting it is a rewrite. The GCR tables are facts; ours would be generated. `cc1541`'s `encode_4_bytes_gcr` and `decode_5_bytes_gcr` are a ready host-side oracle for tests. |
+| Rotational-order reads (`blockloop`, `speculate`, `INDEXTABLE`, `SECTORLINKTABLE41`) | Takes whichever wanted block arrives next and learns the interleave from links, so a track costs about 3 revolutions (tracks 18+) or 4 (tracks 1 to 17). | The idea, simpler: c64fs gives the host the whole block list from the inode, so the host can pass a **set** of sectors on a track and the drive returns them as they come. No link guessing. |
+| Link (`Protocol.txt`, `sendloop`) | Two bits per step on CLK and DATA, **ATN as the host's clock**: each step is an edge from the host and the drive waits for it. 69 drive cycles and about 72 host cycles a byte (about 14 KB/s on the wire). A "block ready" level the host polls; the drive waits about a second for the host. | **The handshaking idea**, which is what makes it safe under IRQ, DMA and badlines: nothing is timed against the other side. Our JiffyDOS-shaped link is timed against the drive, which is exactly what a DMA halt breaks (`io-attack-log.md`). Our measured 57 ms per 256 bytes (18.5) is about 220 cycles a byte; this link would be about 18 ms. |
+| ATN-clocking cost (`install.s`, "silencing routines") | Every other drive on the bus gets a routine uploaded that holds the ATN acknowledge so the bus works, and stays frozen until reset. | **Do not take.** Breadbin shares the bus (drive 9, a printer, the Ultimate) and the OS keeps running; freezing the other devices is out. A handshaked link without ATN needs a different third line, or one bit per step; see point 4 below. |
+| Write (`save.s`) | **No encoder of its own.** It copies the stock ROM write routine (`$F510` to `$F5E9`, patched: no write-protect or sync timeout check) into RAM and calls it per block, after walking the file's chain once for every (track, sector); existing files only, 64 blocks at most, no verify. | The shape (known sector list, no BAM, no directory, no job queue per block), not the encoder. It depends on stock ROM addresses, which is the fragility we are trying to leave. **Nothing in this tree is a drive-side GCR encoder** (`cc1541` encodes on the host), so the encoder question of 18.17 is still ours. |
+| Stepping (`trackseekx`, "Shrydar stepping") | Starts the next track's step before the head has settled, tuned speeds. | A later trim. Our measured seek-then-raw (18.12) lost, so the cost is real; unmeasured here. **Backlog (owner, 2026-12-03), non-blocking:** Shrydar measured stepping far past "wait 60 ms and hope", and canonical Krill lists the result as a baseline feature. Probably a small win, but Breadbin seeks far more than a laid-out trackmo (inodes, bitmap and data on different tracks; the write path's ping-pong), and so will the standalone `LOAD`/`SAVE` utility: measure seek cost per track distance before adopting. |
+| Install and probe (`install.s`) | Model detection (1541, -II, 1541U; an unknown ROM signature is treated as a -II, so JiffyDOS needs no special case), upload by `M-W`/`M-E`. | Compare with our probe; nothing to adopt. |
+
+**The gap, from numbers already in this file.** Krill's own test disk ran at 6.0 to 6.4 kB/s under VICE on both the stock and the JiffyDOS drive ROM (section 16). Our `fast` is about 350 ms a block at best (18.11): 0.73 kB/s. The costs Krill does not have: a command per block (24 ms), the revolution lost between blocks (about 120 ms), the 325-byte raw transfer (72 ms) and the host decode (26 ms). The host chain outside the drive (about 100 ms) is ours either way; only a request for many blocks amortises it. The two figures are not the same workload (Krill: contiguous interleaved file, no filesystem on the host), so the ratio is direction, not a prediction.
+
+**Fit with c64fs, and the conflicts.**
+1. *Block list known at the host.* The file layer has the extents, so a request can carry "these sectors on this track" and get them back in head order. That replaces both the DOS job and our two-sector pass guess (18.10, 18.11).
+2. *One 256-byte buffer.* On-the-fly decode removes the 650 bytes of raw buffers that blocked a write path in 18.9 to 18.11.
+3. *Takeover versus coexistence.* Krill resets the drive on exit. Our `fast` leaves the DOS alive for fallback, directory work and the CBM module. A c64fs block server does not need the DOS, but `mount cbm` on the same drive does: either reset on that transition (about a second, unmeasured) or keep the DOS state by saving zero page and `$0100` the way `save.s` does (`RESTORELOOP`).
+4. *The link and the bus.* ATN clocking freezes other drives. The choices: (a) the handshaked two-bit link with ATN, only while no other drive needs the bus; (b) a CLK/DATA-only link timed like ours but tightened (about 70 cycles a byte is the demonstrated floor for a handshaked pair; ours is about 220); (c) one bit per host edge, slower but handshaked. Open; (b) is the cheapest to try because it reuses the module's receive seam.
+5. *Timing risk.* The decode loop reads `$1C01` at counted cycles with no per-byte `bvc`; the README lists wobble and 300 rpm sensitivity, and the 1541-II has no port-A latch. Krill ships it and it survives JiffyDOS drive ROMs in VICE; the physical 1541 and the Ultimate are untested by us.
+
+**Verdict.** There is a there there, on the read side: the drive-loader class is roughly an order of magnitude ahead of `fast` in drive time and on the wire, and most of that is architecture (one request, many blocks, decode on the fly, rotational order, a handshaked link), not tuning. The write side gets nothing from this tree except the shape; the stock ROM `$F510` write is the fragility to avoid.
+
+**Proposed order (nothing started).**
+1. "Read set": one `M-E` with a list of sectors on a track; the drive decodes on the fly into one buffer and streams each with its sector number; the host places blocks by sector. Measure per-block time against 18.11 under VICE, stock and JiffyDOS drive ROM. This shows whether 3x to 5x is real before any protocol change.
+2. Tighten the link on its own (the 220-cycle receive), then decide on ATN (point 4).
+3. Writes: our own GCR encoder, with `cc1541`'s as the oracle; unchanged until 1 and 2 are measured.
+
+Not run: any Krill code; the decode loop's cycle counts (read off the source's comments); a physical 1541; the Ultimate; a c64fs-shaped workload.
+
+### 18.19 Our own GCR encoder: written on the fly, open-loop, every zone to track 41 (VICE, 2026-11-26)
+
+Lab code in `experiments/gcr/`; oracle `tools/gcr.py` (host, 4 bytes to 5, header and data frames, zone table to track 42). Tests: `tools/test_gcr_drive.py` (py65: encoders, the writer against a model drive, the table generator) and `experiments/gcr/test_gcr_write.py` (VICE's 1541 driven from the monitor with `device 8:`).
+
+**Encoder speed, one 260-byte frame, drive cycles (py65, all byte-exact against the oracle).**
+
+| Version | Cycles | Bytes | Note |
+|---|---|---|---|
+| `enc.s` | 24,405 | 613 | baseline, shifts |
+| `enc2.s` | 10,986 | 768 | two tables (c>>2, c&255), ORs |
+| `enc3.s` | 4,959 | 2,560 | seven position tables, unrolled: a floor, does not fit a 2 KB drive |
+| `wr2.s` | 0 extra | 248 + 1,536 tables | encodes **while writing**: the encode hides inside the byte times |
+
+**`wr2.s`: the writer (one page, `$0700`).** The 1541's bit clock and CPU share the 16 MHz crystal, so a written byte is exactly 26, 28, 30 or 32 cycles (tracks 1-17, 18-24, 25-30, 31-42). After the last sync byte-ready the writer is open-loop: every group of four data bytes takes exactly five byte times, and each `sta $1C01` lands a fixed distance after its byte-ready. Model drive: stores 10 to 20 cycles after byte-ready in every zone at every start phase (6 cycles of slack at 26).
+- Data: the frame ring in the stack page (`$0100` = `$07`, then d0..d254), read with `pla`; SP is the pointer and the loop counter (`tsx; cpx #$ff`, which also keeps carry clear). The last group (d255, checksum, 0, 0) comes in as 5 precomputed GCR bytes: the host has the cycles.
+- Tables (c is the ten-bit code of a byte): TA = c>>2 in zero page (`lda zp,x`, 4 cycles), U4 = c>>4, P = (c&3)<<6 | c>>8, Q = (c&15)<<4 | c>>6, L6 = (c&63)<<2, TH = c&255 at `$0200`-`$0600`. P and Q are two of the seven position tables each holding a disjoint pair; the halves are split with `eor/and/eor` (((a ^ t) & m) ^ t).
+- Zones: before each store a `bcc` (carry is always clear) jumps into a three-NOP slide; its offset byte is patched per zone (3, 5, 7, 9 cycles). Segment cycles at 26: 30, 27, 27, 23, 23 = 130.
+- State exploited: PCR is ours (`$EE`), so write and read mode are constant stores; the header compare counts down over a reversed copy (no `cpx`). Entry: header (10 GCR bytes, reversed), k (5 + 2 gap bytes) and the slide offsets poked; exits at `jmp *` with `done` set, read mode, port A input. Interrupts off, no stack use, zero page and `$0100`-`$06FF` are its own: the DOS is gone until reset.
+- Measured (VICE, stock ROMs, one 42-track image): tracks 1, 17, 18, 24, 25, 30, 31, 35, 36, 40, 41, each found by `seek.s` (stepping plus density bits) and a header hunt, each written sector byte-exact in the image, no other sector changed.
+
+**`gen.s`: the tables built on the drive (the switch cost).** Every table entry is f(high nibble's code) | g(low nibble's code). The generator runs from the stack page before the ring arrives, derives the five g tables from the 16-byte nibble table into page 7 (scratch until the writer arrives), and patches the f parts and each row's base into its inner loop's operands. 20,424 cycles (about 20 ms, about one track step), 177 bytes uploaded instead of 1,536.
+
+**Decode versus encode on one drive.** Both code pages fit; both table sets do not. The switch is a table rebuild (about 20 ms), so the place to switch is where the head moves anyway: collect writes, sort by track, encode once per run, switch back (a write-coalescing flush in the REU cache is the natural home; kernel work, not started). Verify does not fit the writer's page (8 bytes free); verify by reading back with the reader, which compares the same GCR the DOS verify does.
+
+Not run: JiffyDOS ROMs; the Ultimate; the physical 1541 (and whether its head reaches 41); a link (data is poked from the monitor); the 1581. The reader is 18.20.
+
+### 18.20 Our own GCR decoder: two lookups a byte, decoded while reading (VICE, 2026-11-26)
+
+**`rd.s`: the reader (one page, `$0200`, 179 bytes; tables 1,167 bytes at `$0300`-`$078E`).** It hunts the header by its ten raw GCR bytes, waits for the data sync, then decodes every group of five GCR bytes into four data bytes as they arrive, pushing them into the stack page (SP is the pointer and the loop counter, as in the writer). Nothing is buffered raw and nothing is decoded afterwards.
+
+**The trick: every output byte is two table lookups indexed by raw GCR bytes.** With o0..o4 the raw bytes of a group:
+
+    byte0 = T0[o0] + T1[o1]           byte1 = T2[o1] ^ T3[o2]
+    byte2 = T4[o2 & $0F] ^ T5[o3]     byte3 = T6[o3 & $03] + T7[o4]
+
+The obstacle is the quintets split across two raw bytes: q1 (3|2 bits over o0|o1), q3 (1|4), q4 (4|1) and q6 (2|3). A lookup on each part combined by one ALU op has to give the decoded nibble. For the plain nibble values only q4 splits (by XOR); q1, q3 and q6 have no split (searched: masked merge, XOR, ADD, OR, AND), and for q1 XOR provably cannot work under any encoding of the output (a coset argument on the decode table). The way out is to decode not to the nibble but to a fixed **permutation** of it: the output is `rd_perm(b) = SIG[b>>4]<<4 | TAU[b&15]`, the same permutation pair at every byte position, so the transfer undoes it with the nibble tables it already has. Search finds 71 low-nibble permutations (TAU) that make q1 ADD-separable and q3 XOR-separable together, and 2 high-nibble ones (SIG) for q4 (XOR) and q6 (ADD); `gen_tabs.RD_TAU`/`RD_SIG` are one of each. No ADD carries between the nibbles.
+
+**Cycles and memory.** The tables are sparse (96 to 121 entries) and are packed overlapping where entries agree (`gen_tabs.rd_layout`, the best of all 8! greedy orders). The mask choice trades memory for cycles:
+
+| Raw-indexed tables | Masked | Packed bytes | Worst group (cycles) |
+|---|---|---|---|
+| all eight | none | 1,602 | does not fit with code and output |
+| all but T6 | T6 (`&3`) | 1,387 | not built |
+| all but T4, T6 (chosen) | T4 (`&$0F`), T6 (`&3`) | 1,167 | 97 to 101 |
+| T0 T1 T2 T5 T7 (first cut) | T3 T4 T6 | 947 | 115 to 118: failed at 3% fast |
+
+A group at zone 26 is 130 cycles, 126 at 3% fast. Each mask is `lda #mask; sbx #0` (SBX, `$CB`: X = (A & X) - imm), 4 cycles against 6 for `txa; and; tay`. Segments between byte-readies are 13, 17-19, 24, 23-24, 20-21 cycles with the page crossings of the actual layout (T0 and T3 always cross). With the BVC's detection delay a long segment can end a few cycles late; segments 4 and 0 win it back within the group.
+
+**Flags, the dangerous part.**
+- SBX sets the carry, so the carry is kept 1 throughout (SEC before the loop). The tables of each ADD pair carry a bias (T_f + b, T_g - b - 1, `gen_tabs.RD_BIAS`) so that each ADC takes carry 1 and gives carry 1 for every valid input: for byte3 the only bias is 95; byte0 uses 2. `rd_tables()` asserts both promises.
+- V is the byte-ready flag (SO pin) and the ALU's overflow. byte0's ADC with its bias never overflows on valid GCR, so it clears V and stands in for the CLV after its BVC; byte3's can overflow, so a CLV follows it. Either ADC would wipe a byte-ready landing between its own byte's BVC and itself; each sits 8 cycles after its read, a whole byte before the next.
+- Invalid GCR (a bad bit) is not detected. A wrong index can overflow byte0's ADC (V set: the next BVC falls through and the stream slips a byte) or leave the carry 0; the block still ends and `done` is set. The caller compares the data's XOR with `ck` and takes a mismatch as a read error (weaker than the DOS's, which also flags invalid GCR as error 24).
+- `rd.s` sets CLD and port A latching (ACR bit 0) itself. It has no timeouts: a missing header, wrong density or a dead area after the sync waits forever. Fine for the lab; the kernel's reader needs a sync or revolution count.
+
+**Measured.**
+- py65 model drive (`tools/test_gcr_drive.py` `Reader`): a stream of syncs, a decoy header and block, then the target, with byte-ready every cycles-per-byte times speed. Tracks 1 to 41, every zone, disk speed 0.97 to 1.03, every third phase: byte-exact, and no byte-ready ever falls inside a V-writing instruction of the loop. A scratch sweep passes from 0.85 to 1.20 in every zone (zone 26 fails at 0.80).
+- VICE (`experiments/gcr/test_gcr_write.py` `Write2`, 633 s): on each of tracks 17, 1, 18, 24, 25, 30, 31, 35, 36, 40, 41, rd.s reads the target sector as VICE made it from the image (DOS-format GCR), then again after wr2 has rewritten it; before each read gen_rd.s builds the tables on the drive. All 22 reads byte-exact after `rd_unperm`, block id and XOR checksum right. One phase at nominal speed per read: the speed and phase claims rest on the model.
+
+**`gen_rd.s`: the tables built on the drive (the switch cost).** Every entry is H[n] + V at base + X + Y[n], n over the 16 nibble codes: Y is a shift of the code (built in zero page), H one of five 16-byte tables, and each (X, V) pair one pass of a 16-step inner loop that writes only valid entries (the tables overlap in each other's holes). `gen_tabs.rd_gen` derives the pairs from the finished tables and checks every write and the coverage. 19,957 cycles (about 20 ms, as for the writer's, plus the upload), 333 bytes uploaded (122 code in the stack page, 131 jobs in zero page, 80 nibble tables at `$0790`) instead of 1,167. Lab entry only: the debugger pokes and starts it; under a live DOS the stack page and zero page are the DOS's, so a kernel path needs a bootstrap that takes the drive first (`fast2.md`).
+
+Not run: a sector written by a real drive's DOS (VICE's GCR from the image stands in); a transfer to the C64 that undoes the permutation; JiffyDOS ROMs; the Ultimate; the physical 1541; the 1581.
 
 ## Novaterm 80-column font (src/mod/con80.font)
 

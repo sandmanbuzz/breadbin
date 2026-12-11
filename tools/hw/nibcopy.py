@@ -36,7 +36,10 @@ time.sleep(8)
 # 1. the physical drive (the only one on the bus now) becomes device 9
 step('open15,8,15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15\n', 4)
 step('load"$",9\n', 8)
-print("physical drive answers as 9:", "device not present" not in screen(), flush=True)
+ok = "device not present" not in screen()
+print("physical drive answers as 9:", ok, flush=True)
+if not ok:
+    sys.exit("nibcopy: FAILED: the drive was not renumbered; nothing written")
 # 2. the emulated drive A becomes device 8 with the image
 put("/v1/configs/Drive%20A%20Settings/Drive%20Bus%20ID?value=8")
 u.mount("a", open(image, "rb").read() if os.path.exists(image) else image, type="d64", mode="readonly", name=os.path.basename(image))
@@ -44,7 +47,10 @@ put("/v1/drives/a:on")
 time.sleep(4)
 step("print chr$(147)\n", 2)
 step('load"$",9\n', 7)
-print("physical still 9 after A on and mount:", "device not present" not in screen(), flush=True)
+ok = "device not present" not in screen()
+print("physical still 9 after A on and mount:", ok, flush=True)
+if not ok:
+    sys.exit("nibcopy: FAILED: the physical drive is gone from 9; nothing written")
 # 3. the nibbler, default copy 8 -> 9
 # Not u.run_prg / u.load_prg: both reset the machine, and the reset line takes the renumbered drive back to 8.
 # Put the BASIC program in memory by DMA and RUN it from the keyboard buffer.
@@ -84,3 +90,5 @@ step('load"$",8\n', 10)
 step("list\n", 3)
 print("physical drive back at 8, its directory:\n" + screen(), flush=True)
 put("/v1/drives/a:on")
+if not done:
+    sys.exit("nibcopy: FAILED: no 'copy complete' on screen; the disk is not to be trusted")

@@ -1,0 +1,343 @@
+; srv81: srv5's wire on a 1581 (fast2.md, plan item 1581). The host is h4 -D W2 -D KRS as for srv5, unchanged:
+; the session states, the command by the ATN up-link (26 bytes: op, trk, -, nwant, want[21], check), the
+; records (s, d254 .. d0, d255, ck, hk; then busy on the host's next release). What differs is the drive:
+;   - Reads by the ROM's job (READ $80, buffer 8 at $0B00, STROBE_CONTROLLER $FF54: php, cli, brk, wait, plp),
+;     the controller's track cache under it: one revolution a track, then every sector from RAM. Sectors
+;     are logical (256 bytes, 0-39), tracks 1-80; want holds them raw (no rd_perm: the drive has no GCR).
+;     One job per side per command (its status, the side into the cache); the side's other sectors are
+;     sent from the cache page the ROM's hit would copy (a hit has no status of its own), and the send
+;     folds each byte into ck while it waits on the host: about 5 ms a block of job and checksum saved.
+;   - The 1581's ATN acknowledge is an enable (CIA port B bit 4, pulls DATA while ATN is asserted), not the
+;     1541's XOR: srv5's ATNA writes become plain line states, bit 4 is always 0, and so is bit 5 (the fast
+;     serial direction: 1 would drive DATA from the CIA's shift register).
+;   - The send's port values come from LO/HI (tabs81 in test_gcr_write.py, loaded with the code): rd_perm(x)'s pulled
+;     lines per flip, as srv5's code puts them (release: DATA b1, CLK b3; assert: b0, b2; release: b5, b4;
+;     assert: not b7, b6), so h4's U decodes them unchanged. The first flip's pair in bits 1/3, the
+;     second's in bits 0/2 (asl, and #$0F); bits 0 and 2 are inputs.
+;   - The CIA's FLAG interrupt (ATN) is disabled at start: the jobs run under the ROM's IRQ, which would
+;     otherwise take an ATN edge. QUIT resets the drive, which restores it.
+;   - 2 MHz: the up-link samples 14 us after the drive sees a flip (srv5's 12 + UD at 1 MHz), and every poll
+;     loop with a timeout is padded to srv5's period, so the session timeouts are the same in real time.
+.setcpu "6502"
+.include "wait.inc"
+.ifndef UW
+UW = 22                         ; 2 + UW + 4 cycles from the flip seen to the sample: 14 us
+.endif
+PB    = $4001
+ICR   = $400d
+JOBST = $0a                     ; buffer 8's job code and status
+JOBT  = $1b                     ; buffer 8's track, sector
+JOBS  = $1c
+DSTATE = $26                    ; the DOS's drive (motor) state
+DIRTY = $87                     ; b7: the track cache holds writes the disk lacks
+CTRK  = $1f                     ; the cached track, 0-based
+CACHE = $8c                     ; the track cache's page: a side's sector s at CACHE + s mod 20 ($CF64)
+STROBE = $ff54
+LO    = $0900                   ; the send tables (tabs81)
+HI    = $0a00
+BLK   = $0b00
+SEED  = $a5
+FFSEC = 103                     ; rd_unperm($FF): srv5's $FF record's sector as the host decodes it
+CMDN  = 26
+WANT_MAX = 21
+
+        .org $0300
+start:  sei
+        cld
+        tsx                     ; the DOS's stack, kept: its buffer table is at $01F1-$01F9, the page's top
+        stx sp0
+        lda #$10
+        sta ICR                 ; FLAG (ATN) interrupt off
+        lda #0
+        sta PB                  ; lines released, ATNA and fast serial off
+        sta ck
+        lda DIRTY               ; the track cache dirty (b7): written back by the controller before it
+        bpl s1                  ; leaves the track, but not by a reset (QUIT, the C64's): TRKWRT it now
+        ldx CTRK
+        inx
+        stx JOBT
+        lda #$a2
+        jsr job
+s1:     jmp out
+
+; the send: one record. Ready (CLK released), the wake (an assert), then per byte four flips.
+send:   sta sl + 2              ; A: the block's page; ck folds in its bytes
+        sta lb + 2
+        dec sl + 2              ; sl reads page - 1 + 255 + x
+        lda #0
+        sta PB
+g0:     bit PB
+        bpl g0
+        lda secp
+        jsr sb
+        ldx #255
+sl:     ldy BLK - 1,x           ; d254 .. d0
+        tya
+        eor ck
+        sta ck                  ; in the host's time: the drive waits on it below anyway
+        lda LO,y
+q1:     bit PB
+        bmi q1
+        sta PB
+        asl
+        and #$0f
+q2:     bit PB
+        bpl q2
+        sta PB
+        lda HI,y
+q3:     bit PB
+        bmi q3
+        sta PB
+        asl
+        and #$0f
+q4:     bit PB
+        bpl q4
+        sta PB
+        dex
+        bne sl
+lb:     lda BLK + 255
+        tay
+        eor ck
+        sta ck
+        tya
+        jsr sb
+        lda ck
+        jsr sb
+        lda hk
+        jsr sb
+q5:     bit PB
+        bmi q5                  ; the host's next release: busy
+        lda #$08
+        sta PB
+        rts
+sb:     tay
+        lda LO,y
+r1:     bit PB
+        bmi r1
+        sta PB
+        asl
+        and #$0f
+r2:     bit PB
+        bpl r2
+        sta PB
+        lda HI,y
+r3:     bit PB
+        bmi r3
+        sta PB
+        asl
+        and #$0f
+r4:     bit PB
+        bpl r4
+        sta PB
+        rts
+
+; rcv (W2): CMDN bytes to cmdb, 4 flips a byte, (DATA, CLK) pairs, n1 from the first two, n2 the last two
+rcv:    ldy #<-CMDN
+f1:     bit PB
+        bpl f1                  ; asserted
+        wait UW
+        lda PB
+        and #$05
+        sta t
+f2:     bit PB
+        bmi f2
+        wait UW
+        lda PB
+        and #$05
+        asl
+        ora t
+        tax                     ; n1
+f3:     bit PB
+        bpl f3
+        wait UW
+        lda PB
+        and #$05
+        sta t
+f4:     bit PB
+        bmi f4
+        wait UW
+        lda PB
+        and #$05
+        asl
+        ora t
+        ora hi,x
+        sta cmdb + CMDN - 256,y
+        iny
+        bne f1
+        rts
+
+; a command: ATN asserted (the preamble); its release, 26 bytes, busy, the check
+cmd:
+c0:     bit PB
+        bmi c0
+        jsr rcv
+        lda #$08
+        sta PB                  ; busy, before the host polls
+        ldx #CMDN - 1
+        lda #SEED
+cx:     eor cmdb,x
+        dex
+        bpl cx
+        tay
+        bne bad
+        lda op
+        bne c3
+        jmp ($fffc)             ; QUIT: the drive's reset
+c3:     lsr
+        bcc bad                 ; LOAD/write: not yet
+        ldy nwant               ; READ: nwant 1-21, trk 1-80
+        dey
+        cpy #WANT_MAX
+        bcs bad
+        ldy trk
+        dey
+        cpy #80
+        bcs bad
+        ldx #0
+        stx ix
+        dex
+        stx side                ; no side cached: each command's first sector of a side is a job
+rl:     ldx ix
+        lda want,x
+        sta secp
+        cmp #40
+        bcs nos                 ; the ROM's READ takes any sector: 40 up would come back OK
+        ldx #0
+        cmp #20
+        bcc r0
+        sbc #20
+        inx                     ; X: the side (sectors 20-39: 1), A: the sector on it
+r0:     cpx side
+        bne rj
+        clc
+        adc CACHE               ; the side's in the cache: its page there, as the ROM's hit copies it
+        bne rs                  ; always
+rj:     stx side
+        lda secp
+        sta JOBS
+        lda trk
+        sta JOBT
+        lda #$80                ; READ: a hit copies from the cache, a miss reads the side into it
+        jsr job
+        bne terr
+        lda #>BLK
+rs:     ldx #0
+        stx ck                  ; the send folds the block into it
+        stx hk                  ; a hit's status is the job's: OK
+        jsr send
+        inc ix
+        dec nwant
+        bne rl
+        jmp idle
+bad:    lda #0                  ; a bad command: ck 0, hk 0
+        sta hk
+        beq cz                  ; always
+nos:    lda #$02                ; hk: the 1581's header-not-found
+terr:   sta hk                  ; the job's status
+        lda trk                 ; a sector the track lacks: the $FF record, ck the track
+cz:     ldx #0                  ; ck, BLK's XOR undone: the send folds it back in
+cs:     eor BLK,x
+        inx
+        bne cs
+        sta ck
+        lda #FFSEC
+        sta secp
+        lda #>BLK
+        jsr send
+        jmp idle
+moff:   lda #$8a                ; motor off; the DOS's drive state too (MOTOFFI leaves it: the next READ
+        jsr job                 ; would skip the spin-up and wait on the 1770 forever). Returns A = 0
+        lda #0
+        sta DSTATE
+        rts
+job:    ldx #8                  ; A: the job code, for buffer 8; returns its status, Z on OK
+        jsr STROBE
+        lda JOBST
+        rts
+
+; the session (srv5's states; loops padded to its periods)
+iex:    ldx #9                  ; CLK and DATA held: 9 x 256 polls of 15 us, about 35 ms
+ie1:    lda PB
+        and #$85
+        cmp #$05
+        bne ix1
+        wait 15
+        dey
+        bne ie1
+        dex
+        bne ie1
+        jmp out
+ix1:    jmp idle
+out:    jsr moff
+        sta PB
+o0:     ldx #64
+o1:     lda PB
+        and #$85
+        beq oq                  ; quiet
+        cmp #$04                ; CLK alone, after a quiet bus?
+        bne o0
+        txa
+        bne o0
+os:     ldy #16                 ; idle comes here too: a session start in a session is the host's
+oc:     lda PB
+        and #$85
+        cmp #$04
+        bne out
+        dey
+        bne oc
+        lda #$02
+        sta PB                  ; DATA held: seen (Y is 0)
+ow:     lda PB
+        and #$04
+        beq idle                ; the host let CLK go
+        wait 13
+        dey
+        bne ow
+        beq out                 ; not within 3.3 ms: DATA released, motor off
+oq:     wait 50
+        txa
+        beq o1
+        dex
+        bpl o1                  ; always
+idle:   ldx sp0
+        txs
+        lda #0
+        sta PB                  ; lines released
+        tax
+        tay
+i1:     lda PB
+        bpl i3
+        jmp cmd
+i3:     and #$05
+        cmp #$04                ; CLK alone: a session start
+        beq os
+        cmp #$05
+        bne i2
+        jmp iex
+i2:     wait 22
+        dex
+        bne i1
+        dey
+        bne i1
+        jsr moff                ; about 1.5 s quiet: the session ends (motor off), into out with its
+        tax                     ; quiet count done: a session start that races the timeout is still taken
+        jmp o1
+
+hi:     .repeat 16, n
+        .byte n << 4
+        .endrepeat
+t:      .byte 0
+sp0:    .byte 0
+ix:     .byte 0
+secp:   .byte 0
+ck:     .byte 0
+hk:     .byte 0
+side:   .byte 0             ; the side the last job read into the cache this command ($FF: none)
+cmdb:
+op    = cmdb
+trk   = cmdb + 1
+nwant = cmdb + 3
+want  = cmdb + 4
+        .res CMDN
+end:
+.assert end <= LO, error, "srv81: code runs into LO"

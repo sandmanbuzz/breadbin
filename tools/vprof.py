@@ -78,14 +78,14 @@ def phases(events, names, anchor):
             "window_ms_per_anchor": round(window / PAL_HZ * 1000 / n, 1), "phases": rows}
 
 
-def profile(image, command, points, anchor=None, setup=(), timeout=900, root=ROOT, peek=None):
+def profile(image, command, points, anchor=None, setup=(), timeout=900, root=ROOT, peek=None, extra=()):
     """Boot the image under VICE at real speed, run the setup commands untraced, set a tracepoint on
     each point, run `command`, and report. Needs a display (xvfb-run) and the ROMs. peek(v, base_of),
     if given, is called just before and just after the traced command; the report has its two results
-    as "peek" (to check the trace against counters the machine keeps itself)."""
+    as "peek" (to check the trace against counters the machine keeps itself). extra: more VICE arguments."""
     import re as _re
     from vicetest import Vice
-    v = Vice(image, warp=False)
+    v = Vice(image, warp=False, extra=extra)
     try:
         v.wait_shell()
         for s in setup:

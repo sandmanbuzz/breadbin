@@ -14,8 +14,12 @@
 ; (github.com/mist64/cbmbus_doc), because the kernel's routines speak it; the drive side
 ; here is written from that description and from public documentation of the 1541 (its
 ; VIA port at $1800, the job queue at $00-$04 with the headers at $06 and up, the
-; M-R/M-W/M-E commands). No JiffyDOS ROM code, no drive ROM code and no other loader was
-; read or copied. See docs/design/fast-io.md.
+; M-R/M-W/M-E commands). No JiffyDOS ROM code and no drive ROM code was read or copied.
+; Oxyron's The Final Replay (TFR) v0.8 image was studied by disassembly for its read-block
+; timing and its design (docs/design/fast-io.md 18.1 to 18.11); no TFR code was copied.
+; Acknowledgement and greets to Oxyron. The image has no licence; it is classed under the
+; demoscene standard for such code (credit in the source, greetings), as CLAUDE.md's licence
+; policy records. See docs/design/fast-io.md.
 ;
 ; How it hooks in (no resident bytes): init points three call sites in src/kernel/blk.s
 ; at this module: bread_io (jsr iec_read), bwrite_io (jsr iec_write) and iclose_io (the
