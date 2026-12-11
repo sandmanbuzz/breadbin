@@ -3297,8 +3297,8 @@ class HookSave(HookRes):
             self.poke(v, L["sorig"], bytes([0xE0, 0x03]))      # the ROM's ISAVE, counted in $03EF
             for n in sizes:          # F507 is the 9th entry (H, X before): a new directory sector
                 got = self.sv(v, L, b"F%d" % n, end=0x2000 + n)
-                print("hooksave F%d: fallbacks %d, %s, timeouts %d, chunks %d, bufuse $%02x, $AD $%02x, BAM $%02x %s" % (
-                      n, self.peek(v, 0x03ef)[0], got, self.peek(v, L["v_nto"])[0], self.peek(v, L["v_nch"])[0],
+                print("hooksave F%d: fallbacks %d, %s, timeouts %d, bufuse $%02x, $AD $%02x, BAM $%02x %s" % (
+                      n, self.peek(v, 0x03ef)[0], got, self.peek(v, L["v_nto"])[0],
                       self.dmem(v, 0x024f), self.dmem(v, 0xad), self.dmem(v, 0xb4),
                       "dirty" if self.dmem(v, 0x0251) else "clean"), file=sys.stderr)
                 self.assertEqual((got[0], got[2], got[3]), (0, 0, b"00"), "%d bytes" % n)
@@ -3419,6 +3419,81 @@ class HookSaveFull(HookSave):
                             "the drive's buffers as after the ROM's SAVE but drive 1's idle BAM buffer: "
                             "fast $%02x/$%02x, ROM $%02x/$%02x" % (fb, fi, rb, ri))
         self.assertEqual(fast[2], rom[2], "the directory, the blocks free and V as after the ROM's SAVE")
+
+
+class HookSaveCut(HookSave):
+    """A SAVE cut short after ten blocks: RUN/STOP held, the drive reset, the drive gone from the bus. Each comes
+    back to the caller (no hang) with what it says below."""
+    test_pass = test_fast = None
+    cut = None
+    gone = False                # no drive: the driver's own error-channel read (the ROM's CHKIN) hangs; dst is enough
+
+    def drun(self, v, L, mode, secs=60):
+        if mode != 2 or not self.cut:
+            return super().drun(v, L, mode, secs)
+        self.poke(v, 0xad, b"\x00")
+        self.poke(v, L["dmode"], bytes([mode]))
+        self.poke(v, L["ddone"], b"\x00")
+        self.poke(v, L["dst"], b"\x55")
+        self.poke(v, L["dgo"], b"\x01")
+        self.wait(v, lambda: self.peek(v, 0xad)[0] >= 0x2a, secs, "ten blocks")
+        for c in self.cut:
+            print("hooksave cut: %s: %r" % (c, v._cmd(c)), file=sys.stderr)
+        try:
+            self.wait(v, lambda: self.peek(v, L["ddone"])[0] == 1 or
+                      (self.gone and self.peek(v, L["dst"])[0] != 0x55), secs, "back from the SAVE")
+        except AssertionError:
+            for _ in range(8):
+                print("hooksave cut: %s" % v._cmd("r").split()[-11:], file=sys.stderr)
+                v._cmd("x")
+                time.sleep(0.05)
+            print("hooksave cut: stack %s" % v._cmd("m 01c0 01ff"), file=sys.stderr)
+            raise
+        self.poke(v, L["dmode"], b"\x00")
+
+    def one(self, cut):
+        v, r, prg = self.start("cut")
+        L = r["labels"]
+        try:
+            self.poke(v, 0x2000, bytes(random.Random(3).getrandbits(8) for _ in range(0x8000)))
+            self.cut = cut
+            got = self.sv(v, L, b"F", end=0xa000)
+            print("hooksave cut: timeouts %d, up to page $%02x" % (self.peek(v, L["v_nto"])[0], self.peek(v, 0xad)[0]),
+                  file=sys.stderr)
+            self.cut = None
+            return got, self.peek(v, 0xad)[0], v, L, prg
+        except BaseException:
+            v.close()
+            raise
+
+    def test_stop(self):
+        # RUN/STOP as the CIA's port B bit 7 driven low
+        got, n, v, L, prg = self.one(["bank io", "> dc01 7f", "> dc03 80", "bank ram"])
+        try:
+            self.assertEqual(got[:2], (1, 0), "BREAK")
+            self.assertLess(n, 0xa0)
+            for c in ("bank io", "> dc03 00", "> dc01 ff", "bank ram"):
+                v._cmd(c)
+            self.assertEqual(self.dmem(v, 0x024f) & 3, 0, "buffers 0 and 1 given back")
+            self.assertEqual(self.sv(v, L, b"G", end=0x3000)[::2], (0, 0), "a SAVE after")
+            self.load(v, L, prg, "a LOAD after", edv=8)
+        finally:
+            v.close()
+
+    def test_reset(self):
+        got, n, v, L, prg = self.one(["reset 8"])
+        try:
+            self.assertEqual((got[0], got[2]), (0, 0x83), "the ROM's SAVE after an error")
+            self.assertEqual(self.sv(v, L, b"G", end=0x3000)[::2], (0, 0), "a SAVE after")
+            self.load(v, L, prg, "a LOAD after", edv=8)
+        finally:
+            v.close()
+
+    def test_gone(self):
+        self.gone = True
+        got, n, v, L, prg = self.one(['resourceset "Drive8Type" "0"'])
+        v.close()
+        self.assertEqual((got[0], got[2]), (0, 0x83), "the ROM's SAVE after an error")
 
 
 class HookSaveCycle(HookSave):

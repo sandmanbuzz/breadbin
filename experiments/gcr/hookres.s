@@ -438,11 +438,15 @@ kc1:    ldy bo + 1
         rts
 kc8:    sec
         rts
-ktalk:  lda #8
+ktalk:  lda #0                  ; EOI from what came before
+        sta $90
+        lda #8
         kcall TALK
+        bit $90                 ; no drive 8 (gone in a SAVE): the ROM's TKSA waits for its CLK for ever
+        bmi ktk1
         lda #$6f
         kcall TKSA
-        rts
+ktk1:   rts
 acp:    inc kst
         kcall ACPTR
         rts
@@ -463,9 +467,7 @@ kst:    .byte 0, 0
 
 ; hstop (cmd's): RUN/STOP between commands, read from the keyboard (IRQs are off): QUIT, the state back,
 ; the DOS back, and BREAK as the ROM's ILOAD answers it (C set, A 0; the keyboard buffer emptied)
-hstop:  lda #$7f
-        sta $dc00
-        lda $dc01
+hstop:  lda $dc01               ; ($DC00 $7F between scans, as the ROM's own STOP test has it)
         bpl hst1
         rts
 hst1:    ldx hsp

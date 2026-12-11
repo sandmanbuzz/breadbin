@@ -129,7 +129,8 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
 [ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
 # lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through
-for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v}\" \"\$@\""; done
+for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v-}\" \"\$@\""; done
+[ -n "${LAB:-}" ] && set -- -e "LAB=$LAB" "$@"
 [ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
 # BREADBIN_CI_OUT=<dir>: a host directory the container may write, at /out (e.g. DTB_ARGS="--keep /out")
 [ -n "${BREADBIN_CI_OUT:-}" ] && set -- -v "$(cd "$BREADBIN_CI_OUT" && pwd):/out" "$@"

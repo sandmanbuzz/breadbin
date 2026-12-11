@@ -123,9 +123,7 @@ kn1:    kcl gnm
         bne kn1
         jmp unl
 ; rderr: the error channel; Z set: "00"
-rderr:  lda #0                  ; EOI from what came before
-        sta $90
-        jsr ktalk
+rderr:  jsr ktalk
         jsr acp
         sta sv_e0
         jsr acp
@@ -354,17 +352,18 @@ v_sd0:  sta v_wc                ; the setup's code ends here: OUT over it from h
         stx v_wc
         stx v_ct
         bcc v_sd1
-v_sdg:
+v_sdg:  lda #$7f                ; RUN/STOP, before a block that is not the last: v_sto's way out
+        cmp $dc01
+        bcs v_sr1
         lda #255
         sta v_ct
-v_sd1:  inc v_nch
-        lda #v_RT
+v_sd1:  lda #v_RT
         sta v_rt
 ; a block: the drive's ready, the count (0: the end; 255: GCR), the bytes, the XOR of all; then its verdict:
 ; DATA let go with CLK low (its next ready: taken, written when full), or both let go (bad: our DATA, its CLK
 ; low, ours let go, the block again, v_RT times at most)
 v_sr:   jsr v_rdy
-        bcs v_sd9
+v_sr1:  bcs v_sd9
         lda v_ct
         jsr v_s1
         bcs v_sd9
@@ -437,7 +436,8 @@ v_sd5:    lda #$e1                ; CLOSE 1: the DOS writes the last block, the 
         sta $b9
         lda v_st
         sta $90
-        clc
+        asl                     ; C: bit 6, RUN/STOP ($C0: A 0, the ROM's BREAK)
+        asl
         clv
         jmp hout
 ; v_src: v_n bytes (1..255) from v_us on (moved past them) to the listener; the images are under I/O: RAM
@@ -611,7 +611,6 @@ kout:   stx sv_kx
         rts
 kul     = unl
 v_nto:  .byte 0
-v_nch:  .byte 0
 v_st:   .byte 0                 ; ST at the end
 .assert v_sd0 >= OUT + 318, error, "sv: OUT over the block loop (v_sd0)"
 svend:                          ; the code hsv copies (SVP pages); the drive images stay under I/O (v_up reads them there)

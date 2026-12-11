@@ -1,6 +1,6 @@
 """fast2 (src/mod/fast2.s) on an emulated 1581 (drive 9): one block per M-E, the CLK/DATA window (no test_ prefix: not in the shards).
 
-    tools/ci/run.sh test-only T="tests.test_fast2_vice"
+    LAB=1 tools/ci/run.sh test-only T="tests.fast2_vice"     (LAB=1: the bench on the disk)
 
 A c64fs volume holding /bin/as is read with the module loaded and copied back onto the volume (the writes take the
 kernel's path); the copy is compared on the host and the module's counters must show every block carried, none fallen

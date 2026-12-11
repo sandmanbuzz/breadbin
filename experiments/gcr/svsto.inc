@@ -7,8 +7,8 @@ v_stoi:
         inc v_nto
         lda v_sb
         sta $dd00
-        lda #0
-        sta $90
+v_se0:  bit $dd00               ; a drive in its reset holds DATA: an ATN now is one it never sees, and the ROM's
+        bpl v_se0               ; TALK waits on it for ever
         jsr ktalk
         jsr acp
         asl
@@ -44,12 +44,17 @@ v_se2:    and #$0f                ; n1 = 10 n1 + digit (garbage in the text fiel
         clv
         bvc v_se1               ; (always)
 v_se3:    jsr unt
-        lda v_er                  ; "00, OK" (given up, or the drive late): 25, WRITE ERROR, never a success
+        ldx v_er                  ; "00, OK" (given up, or the drive late): 25, WRITE ERROR, never a success
         bne v_se6
-        lda #$25
-        sta v_er
+        ldx #$25
+        stx v_er
 v_se6:    lda #$83                  ; the ROM's SAVE after a DOS error: its bytes and the CLOSE met no listener
-        sta v_st
+        bit $dc01
+        bmi v_se7
+        lda #$c0                ; RUN/STOP (v_sdg): v_sd5's BREAK
+v_se7:    sta v_st
+        cpx #$73                ; the drive was reset: no v_m3 in it any more
+        beq v_se9
         ldx #v_sme - svst         ; M-E v_m3: the error, its track and sector ($0205-$0207), then v_m3
         jsr kss
         lda #<v_m3
@@ -66,4 +71,4 @@ v_se6:    lda #$83                  ; the ROM's SAVE after a DOS error: its byte
         sta v_n
         jsr v_src
         jsr kul
-        jmp v_sd5
+v_se9:    jmp v_sd5

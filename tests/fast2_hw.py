@@ -3,7 +3,7 @@
     BREADBIN_TARGET=ultimate BREADBIN_ULTIMATE_BUS=9 BREADBIN_D81_BUS=10 \\
         tools/with-lock -r ultimate -- python3 tests/fast2_hw.py [--quiet 30]
 
-Boots tests' image from the Ultimate's drive A and mounts the 1581 on BREADBIN_D81_BUS (formats it when the
+Needs an image built with `make LAB=1`. Boots tests' image from the Ultimate's drive A and mounts the 1581 on BREADBIN_D81_BUS (formats it when the
 mount fails: the bench's media is ours). Writes /z (136 blocks of zeros), /s (1 block) and, if missing, /as (a copy of
 /bin/as), then times `cp /mnt/z /dev/null` and `cp /mnt/s /dev/null` without and with fast2; the ms a block is
 the difference over 135 blocks, the command's own load cancelling out. Times come from the machine's jiffy

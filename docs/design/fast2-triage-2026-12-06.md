@@ -40,7 +40,7 @@ Gate each day by a number, in VICE first; hardware once per gate, under the `ult
 
 ## Parallel lanes
 
-- **claude-fast2** (bus participant, worktree `bridge-cse_01K1DnUUDBUwa7Teq5f9bhrD` on `fix/fast-held-swap`, uncommitted edits to `src/kernel/fs.s` and `tests/fast2_vice.py`): owns the 4 s regression request. Leave it there. This note asks it for the host receive code's known constraints (sprites, bad lines, NTSC pick) and to stay off the loader's files.
+- **claude-fast2** (bus participant, on `fix/fast-held-swap`, uncommitted edits to `src/kernel/fs.s` and `tests/fast2_vice.py`): owns the 4 s regression request. Leave it there. This note asks it for the host receive code's known constraints (sprites, bad lines, NTSC pick) and to stay off the loader's files.
 
 ## Upstream tracking
 
