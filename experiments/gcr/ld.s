@@ -1407,9 +1407,9 @@ fb5:    ldx BLK,y               ; the rest only counts in the XOR
         bne fb5
 fb6:    lda xs
         cmp ckw
-        beq fb8
+        beq fb6a
         jmp arj
-fb8:    ldx s
+fb6a:   ldx s
         lda BLK
         sta l0,x
         lda BLK + 1
@@ -1519,7 +1519,7 @@ dw6:    lda $dd00
 ; from the cassette buffer (tramp): the file may be loaded over the resident part (too big for the fast path)
 fback:  sta rst
         lda sesf
-        beq fb8
+        beq fb6a
         jsr quit
 fb8:    jsr rest
         jsr dwait
