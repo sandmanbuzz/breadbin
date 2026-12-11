@@ -853,7 +853,7 @@ rg5:    rgp eor
 .assert >bl = >*, error, "h4: the burst's loop crosses a page"
         ldy #32
         dec ps
-        bmi bst
+        bmi bsg
         bne bw
         ldx #3                  ; the last four bytes are to land on d252-d255
 bh:     lda $01fc,x
@@ -865,7 +865,7 @@ bw:     ldx #10                 ; 60 or more since the last read: the drive is b
 bw1:    dex
         bne bw1
         jmp bsy
-bst:    ldx $01ff
+bsg:    ldx $01ff
         lda U2,x
         sta secw
         ldx $01fe
