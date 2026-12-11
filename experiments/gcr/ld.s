@@ -1519,7 +1519,7 @@ dw6:    lda $dd00
 ; from the cassette buffer (tramp): the file may be loaded over the resident part (too big for the fast path)
 fback:  sta rst
         lda sesf
-        beq fb6a
+        beq fb8
         jsr quit
 fb8:    jsr rest
         jsr dwait
