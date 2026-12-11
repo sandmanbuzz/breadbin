@@ -113,18 +113,24 @@ tmo:    lsr wfl                 ; not writing any more
         dex
         stx secp
         jmp sgo
+.ifndef RES
 nh:     asl lflag               ; not a header: armed ($80) and a data block is the next sector's, late
         bcc find                ; (its header passed in the send); 0 or $80 to 0 (1 never gets here)
         cmp #$55
         bne find
         jmp w1
+.endif
 fs1:    lda DATA
         clv
 h0:     bvc h0
         clv
         lda DATA
         cmp #$52                ; a header?
+.ifdef RES
+        bne find
+.else
         bne nh
+.endif
 h1:     bvc h1                  ; o1: hk's
         clv
         lda DATA
@@ -161,13 +167,20 @@ sl:     cmp want-1,x
         beq hit
         dex
         bne sl
+.ifdef RES
+fnd = find2
+find2:  jmp find
+.else
 fnd:    lda #0                  ; disarm (stored: lflag is only ever 0, 1 or drt's $80)
         sta lflag
         jmp find
+.endif
 hit:    sta secp
         stx hix
+.ifndef RES
         lda #1
         sta lflag               ; a header's block (drt)
+.endif
         lda ho1                 ; hk: T2[o1&$3E] ^ T3[ARR(o2, C = o1 bit 0)]
         lsr
         lda o2
@@ -214,6 +227,10 @@ dataread:                       ; the last group: d255 pushed, o2 has the checks
         sta ck
         jmp drt
 .ifdef RES
+mof:    lda VIA2                ; motor and LED off
+        and #$f3
+        sta VIA2
+        rts
         .res $0300 - *, 0           ; RES: init's check sums whole ranges (ldtool: the upload covers them)
 .endif
 pg2e:
@@ -227,11 +244,15 @@ pg3:
 ; ATNA; v3 released: b4 CLK, b5 on ATNA (it pulls DATA); v4 asserted: b6 CLK, b7 on ATNA (clear pulls
 ; DATA). Preparation 6, 7, 4, 6 cycles. Pass 1: the sector, d254 .. d0 (Y 0 .. $FF); pass 2: d255, ck, hk
 ; (Y 0 .. 2, ck and hk over the sent d254, d253); the v1 after hk is $0103's $08 on the host's ack: busy.
+.ifdef RES
+drt:
+.else
 drt:    ldx lflag
         bne dpl
         jmp rsc                 ; a late block: which sector, by the time since the last
 dpl:    lda secp
         sta pv
+.endif
 dr2:    ldx #$ff
         stx $1809               ; VIA1 T2 from $FFFF: 256-cycle units to the next block's drt
         ldx hix                 ; the sector out of the set: the last one into its slot
@@ -243,6 +264,69 @@ dr2:    ldx #$ff
         lda pdir
         beq dr3
         jmp pst                 ; the last wanted block, a pre-step asked (op bit 4 clear): pst, then the send
+.ifdef RES
+; RES: the send as a burst (the hook's receive, h4 BST): the block from $0100 up (d255, d254 .. d0) in
+; two passes of 128 bytes, then secp, ck, hk and a spare. CLK released: ready. Each pass starts on the
+; host's ATN edges (ASR, 10 host cycles, REL, 8, ASR, 8, REL), which leave 1.6 us of jitter; then 32 cycles a
+; byte (133 four), two bits each 8, a 1 pulling the line: b1 DATA, b3 CLK; b0, b2; b5 ATNA (ATN released: it
+; pulls DATA), b4 CLK; b7, b6. No handshake: 8.9 ms a block, so the sector after next's header is still to come
+; (the flips' 18.5 ms cost a third revolution a track in zone 3).
+ps      = pv
+dr3:
+sgo:    lda #2
+        sta ps
+        ldy #32
+        ldx #$ff
+        txs
+        ldx #$ef
+        lda #0
+        sta PB
+        beq g0                  ; always
+st:     lda secp                ; the block is gone: the last four bytes over it
+        sta $0100
+        lda ck
+        sta $0101
+        lda hk
+        sta $0102
+        ldy #1
+g0:     bit PB                  ; T0
+        bpl g0
+        bit PB
+        bpl a1
+        nop
+        nop
+a1:     bit PB
+        bmi a2
+        bit $00
+a2:     bit PB
+        bpl sl4
+        nop
+sl4:
+        .repeat 4
+        pla
+        sax PB
+        asl
+        nop
+        sax PB
+        ror
+        alr #$f0
+        sta PB
+        lsr
+        alr #$30
+        sta PB
+        .endrepeat
+        dey
+        bne sl4
+        dec ps
+        bmi sd
+        beq st1
+        ldy #32
+        bne g0                  ; always
+st1:    jmp st
+sd:     lda #$08
+        sta PB                  ; busy
+        jmp ck0                 ; every send ends there: ck is RDP0 until a header sets it
+.else
 dr3:    lda #$80
         sta lflag               ; armed
         ldx #0
@@ -294,8 +378,10 @@ p1:     bit PB
         ldx #$ef
         bcc lp                  ; always (Y 0 < 3); the host waits 52 or more from F1 to F2 here
 ak:     jmp ck0                 ; every send ends there: ck is RDP0 until a header sets it
+.endif
 
 ; a command: the preamble, 26 bytes by rcv, busy, the check. A bad one gets the $FF record.
+.macro cmdm
 cmd:    lda #$10
         sta PB                  ; the preamble: ATNA
 c0:     bit PB
@@ -312,6 +398,10 @@ c0:     bit PB
         sta rj + 2
         ldy #<-CMDN
         jmp rcv                 ; the host's first flip is 90 or more after the release
+.endmacro
+.ifndef RES
+        cmdm
+.endif
 cmc:    lda #$08
         sta PB                  ; busy, before the host polls
         ldx #CMDN-1
@@ -334,16 +424,6 @@ bad:    jmp tmo                 ; ck is RDP0 (the last send ended at ck0): the h
 .ifdef RES
 ; RES (resident lab): no write path (the hook never writes): its bytes hold the foreign-ATN handover.
 wj = rng
-hfin:   sta $7c                 ; A 1: the ATN the IRQ would have flagged
-        sta $0255               ; the M-E in the command buffer: the DOS's loop runs it first
-        lda VIA2                ; the stepper on phase 0: the DOS's init keeps the head there, so it may
-        and #3                  ; know the track (quit5's rule, without its phase-2 step); else 0, it
-        bne hf1                 ; reads a header
-        lda #9
-        sta $22
-hf1:    lda #0
-        tax
-        jmp ht0
 .else
 w3:     lda #$10
         bit VIA2
@@ -447,6 +527,19 @@ pn:     lda #0                  ; bit 4 set (every host before this): none
 ; is the last block's sector + 3 if the time since that one's drt is 2.5 to 3.5 slots (T2 not run out),
 ; the sector is wanted (never one past the track's last: the host wants none), else dropped. Sent as
 ; rd_perm(s) ^ $70 = rd_perm(s | $40): the host sees the mark; hk is the last header's (stale).
+.ifdef RES
+        cmdm
+hfin:   sta $7c                 ; A 1: the ATN the IRQ would have flagged
+        sta $0255               ; the M-E in the command buffer: the DOS's loop runs it first
+        lda VIA2                ; the stepper on phase 0: the DOS's init keeps the head there, so it may
+        and #3                  ; know the track (quit5's rule, without its phase-2 step); else 0, it
+        bne hf1                 ; reads a header
+        lda #9
+        sta $22
+hf1:    lda #0
+        tax
+        jmp ht0
+.else
 rsc:    lda #$20
         bit $180d
         bne rx                  ; T2 ran out: over 65 ms
@@ -472,6 +565,7 @@ wl:     dex                     ; want[0] too (the track's last predicted): the 
         sta secp
         jmp dr2
 rx:     jmp ck0                 ; lflag is 0: disarmed; ck held the dropped block's checksum
+.endif
 .ifdef RES
 wrt = tmo
 wr = tmo
@@ -553,10 +647,12 @@ d1:     dey
         dex
         bne dly
 dr:     rts
+.ifndef RES
 mof:    lda VIA2                ; motor and LED off
         and #$f3
         sta VIA2
         rts
+.endif
 ap:     eor VIA2                ; phase A (bits 0, 1), then 41 ms
         and #$03
         eor VIA2
@@ -753,7 +849,7 @@ hy:     lda ht,x
         bpl hy
         lda #1
         sta $76                 ; the RAM test's leftover (its $6F the M-E's own)
-        jmp hfin                ; page 3 (A 1)
+        jmp hfin                ; page 4, not cleared yet (A 1)
 ht:
         .org HT
         .byte "M-E", <hdx, >hdx ; M-E hdx: the device number, then $C194, the command's own end (00, OK

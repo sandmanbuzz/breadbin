@@ -486,15 +486,6 @@ hst1:    ldx hsp
         clv
         jmp hout
 
-; lafix (facc's, block 0): SA 0 loads to the caller's X/Y ($C3/$C4), as the ROM's ILOAD does
-lafix:  lda hsa
-        bne lf1
-        lda $c3
-        sta BUFP + 2
-        lda $c4
-        sta BUFP + 3
-lf1:    rts
-
 ; rok: every block in: the end, QUIT, the state back, the DOS back, LOADING, and the ROM's answer
 rok:    ldx #4
         jsr snap                ; tr: every block read
