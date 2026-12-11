@@ -157,6 +157,33 @@ class TestImage(unittest.TestCase):
                          bytes(range(256)) * 20)
         self.assertNotEqual(self.fs.read_inode(self.fs.lookup("/bin/big"))["indirect"], 0)
 
+    def test_dev_and_its_nodes_share_an_inode_block(self):
+        """However many inodes the tree uses; the ones skipped for it stay free for new files."""
+        t = self.tmp.name
+        for extra in range(5):
+            if extra:
+                with open(os.path.join(t, "root", "home", f"f{extra}"), "wb") as f:
+                    f.write(b"x")
+            out = os.path.join(t, "dev.d64")
+            M.build(out, os.path.join(t, "boot.prg"), os.path.join(t, "root"), ["console:1", "null:0"])
+            fs = M.FS(M.load(out))
+            inos = [fs.lookup(p) for p in ("/dev", "/dev/console", "/dev/null")]
+            self.assertEqual(len(set(inos)), 3)
+            self.assertEqual(len({n // fs.lay.per_block for n in inos}), 1, inos)
+            free = [n for n in range(1, fs.lay.ninodes) if fs.read_inode(n)["type"] == M.T_FREE]
+            self.assertEqual(fs.alloc_inode(M.T_FILE), free[0])
+
+    def test_devices_in_a_nearly_full_inode_table(self):
+        t = self.tmp.name
+        for i in range(114):                      # inodes 8-121 after the fixture's 7: 124 has room for 4, not 5
+            with open(os.path.join(t, "root", "tmp", f"f{i}"), "wb"):
+                pass
+        out = os.path.join(t, "full.d64")
+        M.build(out, os.path.join(t, "boot.prg"), os.path.join(t, "root"), [f"d{i}:1" for i in range(4)])
+        fs = M.FS(M.load(out))
+        for i in range(4):
+            fs.lookup(f"/dev/d{i}")
+
     def test_devices(self):
         i = self.fs.read_inode(self.fs.lookup("/dev/console"))
         self.assertEqual((i["type"], i["major"]), (M.T_CHR, 1))

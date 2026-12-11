@@ -468,8 +468,8 @@ class FS:
         blk[off:off + self.lay.inode_size] = r
         self.img.put_block(b, blk)
 
-    def alloc_inode(self, typ, major=0):
-        for n in range(1, self.lay.ninodes):
+    def alloc_inode(self, typ, major=0, first=1):
+        for n in range(first, self.lay.ninodes):
             if self.read_inode(n)["type"] == T_FREE:
                 self.write_inode(n, {"type": typ, "nlink": 1, "size": 0,
                                      "major": major, "direct": [0] * NDIRECT,
@@ -548,8 +548,16 @@ class FS:
                 raise FileNotFoundError(path)
         return n
 
-    def mkdir(self, parent, name):
-        n = self.alloc_inode(T_DIR)
+    def free_inode_run(self, count):
+        """The first inode of an inode block with it and the next count-1 free (1 if there is none)."""
+        per = self.lay.per_block
+        for n in range(per, self.lay.ninodes - count + 1, per):
+            if all(self.read_inode(i)["type"] == T_FREE for i in range(n, n + count)):
+                return n
+        return 1
+
+    def mkdir(self, parent, name, first=1):
+        n = self.alloc_inode(T_DIR, first=first)
         self.dir_add(n, b".", n)
         self.dir_add(n, b"..", parent)
         ino = self.read_inode(n)
@@ -561,8 +569,8 @@ class FS:
         self.write_inode(parent, p)
         return n
 
-    def create(self, parent, name, data, typ=T_FILE, major=0):
-        n = self.alloc_inode(typ, major)
+    def create(self, parent, name, data, typ=T_FILE, major=0, first=1):
+        n = self.alloc_inode(typ, major, first)
         if data:
             self.write_file(n, data)
         self.dir_add(parent, name, n)
@@ -615,13 +623,17 @@ def build(out, boot, root, devs, rev=None):
             etc = fs.mkdir(ROOT_INO, b"etc")
         fs.create(etc, b"build", f"breadbin {rev}\n".encode("ascii"))
     if devs:
+        # /dev and its nodes go in one inode block. Where they straddle two, opening /dev/null reads
+        # one block more and the six buffers thrash: 4 s a cp to it (docs/design/fast2.md)
+        first = 1
         try:
             dev = fs.lookup("/dev")
         except FileNotFoundError:
-            dev = fs.mkdir(ROOT_INO, b"dev")
+            first = fs.free_inode_run(1 + len(devs))
+            dev = fs.mkdir(ROOT_INO, b"dev", first)
         for spec in devs:
             name, major = spec.split(":")
-            fs.create(dev, name.encode(), b"", T_CHR, int(major))
+            fs.create(dev, name.encode(), b"", T_CHR, int(major), first)
     stamp_build_id(img)
     with open(out, "wb") as f:
         f.write(img.data)
