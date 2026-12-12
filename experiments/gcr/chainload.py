@@ -46,16 +46,17 @@ class Fail(Exception):
 
 def learn_k(p, s, ns, used, last=None, dec=1):
     """(interleave, wrap rule) under which the DOS goes from p to s (used: taken before s): the last
-    interleave if it fits under either rule, else the smallest under the last rule; None. A nearly full
+    interleave if it fits under either rule, else SAVE's and JiffyDOS's 1541's (6, rule 0) or the stock
+    DOS's (10, rule 1), else the smallest under rule 1; None. A nearly full
     track hides the interleave (17 -> 18 fits every K whose step lands on used sectors), so it is learnt
     again on every track."""
     if last:
         for w in (dec, dec ^ 1):
             if dos_next(p, last, ns, used, w) == s:
                 return last, w
-    for k in range(1, ns):
-        if dos_next(p, k, ns, used, dec) == s:
-            return k, 0 if k == 6 != last else dec   # 6 is JiffyDOS's 1541: its wrap rule with it
+    for k, w in ((6, 0), (6, 1), (10, 1), (10, 0)) + tuple((k, 1) for k in range(1, ns)):
+        if dos_next(p, k, ns, used, w) == s:
+            return k, w
     return None
 
 

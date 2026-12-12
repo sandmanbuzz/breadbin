@@ -914,7 +914,7 @@ Lane A's algorithm ported into lane B's loader: `experiments/gcr/ld.s` now finds
 **What changed against lane B.**
 - *The directory.* The resident part reads 18/1 alone, then every directory sector not yet read, by srv5's set read (`mode` $80; up to 6 commands). The hook decodes each block in place, checks its XOR, keeps its link, and compares the 8 entries with the name (`pat`, 16 bytes, `$A0` padded; `?` one character, `*` the rest). Scratched entries are skipped. The first match wins; anything but a closed PRG (`type & $BF = $82`) goes to the DOS (rst 6), as does a name not found or a broken directory chain (a link off track 18, a sector past 18, more than 20 blocks).
 - *The file.* `chainload.ChainLoad` as described under "Chain read": block 0 alone first (its load address; it is checked whole before it is believed), then a predicted set a track, placed by index, accepted by the walk only where the previous block's link names it, re-asked otherwise. The link bytes d0, d1 go to `l0`/`l1`, never to memory: at their place they would be the previous block's last two bytes. The chain's length must be the directory's count (see "Review fixes" below).
-- *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
+- *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. (Since 2026-12-11 6 and 10, with their wrap rules, are tried before the smallest: the burst section.) Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
 - *The fallback* grows: 6 the directory (not found, not a closed PRG, broken), 7 the load address below `$0400` or the directory's count past the resident part, 8 a broken chain (a loop, a link off the disk, more blocks on a track than sectors). 4 is now 6 commands without the walk moving. The KERNAL's `LOAD` runs from a trampoline at `$033C` (the cassette buffer), so a file too big for the fast path may overwrite the resident part; `$0801`/`$0802` are zeroed first and RUN follows only if a program landed at `$0801` (else READY).
 
 **Measured** (VICE in the container, stock ROMs, warp, screen on; emulated seconds from CIA 2's cycle count; every byte compared after the fast load and again after the KERNAL's `LOAD`; c050e3c):
@@ -1234,7 +1234,7 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
   - Direct mode `LOAD"X",8,1` prints SEARCHING FOR X and LOADING, and sets BASIC's end pointer.
 - *Never past the end:* lane C's rule applies unchanged. The directory's count must equal the chain's length, and only the last block goes at N − 1. A file that would end above `$CFFF` goes to the ROM (rst 7), which writes I/O there as the stock `LOAD` does.
 - *RUN/STOP* is read between commands (`hstop`, reading the keyboard row directly since IRQs are off). It QUITs and answers BREAK (C set, A 0), as the ROM does. Not tested.
-- *RESTORE during a LOAD* hits the RTI and is ignored.
+- *RESTORE during a LOAD* hits the RTI. With the burst (below) an NMI can cost it a bit pair, so `hrti` marks the block being read (`nmf`) and the host asks for it again (`HookResMore.test_nmi`).
 - *RUN/STOP+RESTORE between LOADs* runs the KERNAL's `RESTOR`, which puts `$0330` back to `$F4A5`. The hook stays off until `LOAD"H",8,1:RUN` again. Not tested.
 - *A program that overwrites the resident part:* the stub checks only the 2 bytes at `$E000`. If a program clears `$E000`, the hook passes calls through. If it changes bytes higher up and leaves `$E000` alone, the next LOAD crashes. The same holds for `$D000`-`$D7FF`.
 - *IRQs are off* from the stub to the return, about 13 s:
@@ -1438,3 +1438,63 @@ Every LOAD is compared byte for byte with the pattern, and the memory around it 
 **The log** (`build/loadkit/run-<time>.log`): the screen, and per step the clock time it began, seconds, B/s, reason, error channel, rejected and rescued blocks. Exit 0 pass, 1 a failed step, 2 refused, harness failure, or no complete result (hang or short wait; `--wait` overrides the default of 90 s + 45 s a step). After the read the harness restores the configuration, which usually reboots the machine: the logged screen, and what you saw and heard before, are the evidence. If the read itself failed (network), the restore probably failed too (the log says `config NOT restored`) and the machine still shows the result: before anything else run `python3 tools/hw/loadkit.py read`, then put the settings in the log's `before:` line back by hand.
 
 **What it answers** of the "only hardware" questions: the DOS coming back after QUIT (`R05`, `E`), the head left where `$22` says (WARM and AFTROM: `R10` or `R04` if not), the spin-up without `I0` (rejects), the probe on a real bus (`R11`), and the JiffyDOS KERNAL and drive ROM. **It does not answer:** SAVE after a LOAD, other devices on the bus, a disk swap, RUN/STOP, or the NTSC clock (the System Mode is used as found and logged; NTSC-50 runs the PAL clock). Listen to the head: a knock is a finding even when the step passes.
+
+## The burst: LOAD at 8 kB/s (2026-12-11)
+
+Built in the lab tree (28b193b to d7d67d2). LOAD's read phase only; SAVE, the directory and the reads that want raw GCR still use the old send.
+
+**Why the floor was where it was.** A block's data takes 8.5 ms to pass the head, and the next wanted header comes whole sectors later, so a track costs a whole number of revolutions. The old send took 18.5 ms a block (72 drive cycles a byte: ATN handshake for every bit pair) and so 3 revolutions in every zone, 6,158 B/s in DTB. Nothing that leaves the send above 9.9 ms moves that in zone 3 (tracks 1-17); anything below does, by a third. Shaving the setup could not reach 7 kB/s alone: about 1.3 s of a 7.3 s LOAD, most of it the drive's motor, seek and upload.
+
+**What it does.** The handshake goes and the two clocks are trusted for half a block at a time.
+- *The drive* (srv5's `sgo`, `g0`, `sl4`) sends a block as two passes of 128 bytes and the last four bytes. Each pass starts with a four-edge ATN synchronisation, then a bit pair every 8 cycles: 32 cycles a byte, its GCR still raw. 8.9 ms a block with the syncs and the turnaround.
+- *The host* (h4.s, `BST`) reads a byte and pushes it: the buffer is the stack page, saved around the LOAD. Screen, sprites and IRQs are off (the owner allows a blanked loader). The block is decoded from `$0100` afterwards, while the drive reads the next.
+- *Drift* is what limits a pass: 128 bytes is 4 ms, in which a crystal 100 ppm off the other's moves 0.4 µs. The sampling point against the pair's window: 0.52 µs late at worst and 3.99 early on PAL, 0.69 and 3.53 on NTSC (the read gaps are patched, as before).
+- *A bad byte is a rejected block,* never a wrong one: header checksum, block checksum and chain link are checked as before. 24 rejects end in the ROM's LOAD. An NMI in a block spoils it on purpose (`nmf`).
+
+**The interleave.** LOAD predicts a track's chain from the DOS's rules; a wrong guess costs a command, and at two revolutions a track a command is a third of it. Two faults showed in whole-disk loads (the fourth file 5,176 B/s, the others 7,050 to 7,650):
+- A file whose first block is alone on its track left LOAD guessing 10 for the next. It now starts at 6 (SAVE's, JiffyDOS's 1541's), and a track's first pair is tried as the last K, 6, 10, then the smallest.
+- SAVE's skew into a new zone wrapped by the sector count of the track the head was on, not the one the block goes to: 31/12 linked to 0, not 1. `v_nx` asks the DOS (`$f24b`). `HookSaveSkew` is the test: 38 commands before, 5 after.
+
+**Measured** on the physical 1541 (stock DOS ROM, JiffyDOS KERNAL, NTSC-50):
+
+| | before | now |
+|---|---|---|
+| DTB 1.1, LOAD | 5,167 to 6,158 B/s | 8,028 to 8,174 B/s (seven runs, 0 bad bytes) |
+| DTB 1.1, SAVE | 3,079 B/s | 3,079 B/s |
+| four 149-block files over the whole disk, first two commits' build | | 7,650 / 7,364 / 7,050 / 5,176 B/s |
+| the same, with the interleave fixes | | 7,534 / 7,370 / 7,098 / 6,564 B/s, 10 or 11 commands a file, 0 bad bytes |
+
+The resident part went from 6,110 to 5,772 bytes.
+
+The fourth file lies on tracks 25 to 35, where a revolution holds 17 or 18 blocks, not 21; it has the same 1.3 s of setup over 38 kB. A DTB-sized file there would not make 7 kB/s by much, if at all.
+
+**What is left.** The setup, about 1.3 s: 18/0 and 18/1 in one pass (210 ms), block 0 read alone (150 ms), the upload (550 ms). In the send nothing: zone 3 in one revolution would need interleave 1 and a block sent in the 1.0 ms between two sectors.
+
+At b2a20f5: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50), SAVE 3,038 to 3,079, 0 bad bytes.
+
+**Not measured:** the NTSC clock and a JiffyDOS drive ROM on hardware with this build (both pass in VICE); other makes of 1541.
+
+## A screen-on build: design notes (2026-12-11, not built)
+
+The owner plans a best-effort screen-on alternate for the package, below the blanked floor. Nothing here has run; the rates marked *est.* are arithmetic. The speed comes in whole revolutions, so what matters is which step the send fits: the next wanted header must come round after it. The room is (step × the sector time) − 8.5 ms of data − 0.6 ms of header and gaps, turnaround included:
+
+| zone (sector time) | 2 revolutions | 3 revolutions |
+|---|---|---|
+| 3, tracks 1-17 (9.5 ms) | 9.9 ms | 19.4 ms |
+| 2, 18-24 (10.5) | 12.0 | 22.5 |
+| 1, 25-30 (11.1) | 13.1 | 24.2 |
+| 0, 31-35 (11.8) | 14.4 | 26.2 |
+
+**A: the old loop, 7c07662's.** The host paces each bit pair by an ATN flip, so a bad line or a sprite only makes it late, never wrong. Take that tree and leave `hm9`'s `$d011`/`$d015` writes out (and `hout`'s). Its 18.5 ms send grows past 19.4 with bad lines, so zone 3 goes to 4 revolutions: the file phase was 7.55 s screen on against 6.55 blanked (ca6dbb0, VICE), so about 5,400 B/s in DTB on the drive *est.* (6,158 blanked). It does not shrink far: 15 of a pair's 19 cycles are the drive's poll and answer, and Krill's loop sits at the same 72 to 75 a byte. On the current tree it is srv5's `RES` send and `SND_KR` back under a define, with `BST` off.
+
+**B: the burst between bad lines. Recommended.** The burst needs about 33 cycles a byte that nothing steals; between two bad lines there are 441 (PAL: 8 lines of 63, less the 63 of the bad one).
+- *Eight bytes a window, 32 windows and the last four bytes.* Sync (about 45) + 8 × 33 = 310 of the 441. The drive's code barely changes: `sgo`'s pass becomes 8 bytes (`ldy #2`) and the passes 32. It waits at `g0` for the host's edge as long as it must.
+- *The host* waits, before each pass's T0, for `$d012 & 7` to be the line after the bad one. It takes YSCROLL from `$d011` once at the start (IRQs are off, nothing moves it after). The same rule in the border, for simplicity: 504 cycles a window, about 16.6 ms a block whatever the raster is doing.
+- *So:* 16.6 < 19.4: zone 3 at 3 revolutions, where the blanked old build was. About 6,000 B/s in DTB *est.*
+- *Then, if wanted:* ten bytes a window (about 375 of 441), and back to back in the border. About 11.6 ms on average, 13 at worst: 2 revolutions in zone 0, perhaps 1, not zone 3 (9.9 is out of reach with bad lines).
+- *Sprites off still.* One sprite in a window moves the reads. Or: `$d015` not 0, use A.
+- *The rest stands:* the buffer in the stack page, `nmf`, `MAXJ`, the NTSC patch points (65 × 8 = 520 cycles a window, more room). A window judged wrong is a rejected block, not wrong bytes.
+
+**C, not worth building:** FLD or a shortened screen (the display moves or goes, so the point is lost); a burst with a retry on a bad line (25 a frame, so nearly every block is hit).
+
+**Either way:** raster splits and music stop, since LOAD runs with IRQs off; SAVE needs its raster guard back (before 5b17dd3: 2,512 against 3,058 B/s in VICE, JiffyDOS ROMs). Make it an assembly define with two `H` files: the tables and the send differ, and there is no reason to carry both resident.

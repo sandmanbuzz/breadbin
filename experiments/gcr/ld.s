@@ -18,6 +18,11 @@ LDR   = 1                       ; h4: no org, rts from the entries
 W2    = 1
 KRS   = 1
 BHOOK = acc
+.ifdef BST                      ; h4's burst: the block in the stack page, acc a JMP both ways, no JSR under it
+BLK   = $0100
+.else
+BLK   = BUFP
+.endif
 .ifdef HOOK                     ; hook.s: the resident ILOAD hook (fast2.md, "Resident LOAD (loader lane F)")
         .include "hookcfg.inc"
 .else
@@ -29,6 +34,11 @@ UT4   = $cd00
 REC   = $ce80                   ; h4's records, 5 a block, 21 at most a command
 DEST  = $cf                     ; the block's page (acc puts pg back after each block)
 BUFP  = DEST * 256
+.endif
+.ifdef NMIT
+MAXJ  = 255                     ; the test's NMIs spoil many
+.else
+MAXJ  = 24                      ; blocks rejected in a LOAD before the fallback
 .endif
 MAXT  = 6                       ; commands without progress (a track, the directory) before the fallback
 
@@ -304,7 +314,7 @@ PBD = 4                         ; pstr: 53 or 54 cycles a bit (52 us at NTSC's c
 ; from 18/1 along the links reaches a block whose entries hold the first match (dacc scans each block as it
 ; comes). The file: the first command asks for its first block alone (the load address); then each command
 ; asks for the blocks the DOS's rule predicts on the track from the anchor (the chain's next block, known by a
-; link) at interleave kil (10, then learnt from the first pair on one track). Each block goes straight to its
+; link) at interleave kil (6, SAVE's, then learnt from the first pair on one track). Each block goes straight to its
 ; predicted index's place (facc); its link (d0, d1) is set aside in l0/l1, never stored. walk accepts along
 ; the chain only (a block counts when the one before it names it), from the anchor; what it does not reach is
 ; predicted and asked again. Per track (the arrays, by sector): pos the predicted index (from jb) or $FF;
@@ -528,13 +538,21 @@ wk2:    ldx lks                 ; the same track: no loop, on the track
         bcs wkf
         lda kkn
         bne wk4
-        lda #1                  ; the track's first pair: the last interleave if it fits, else the smallest
-        jsr tuc
+        lda #1                  ; the track's first pair: the last interleave if it fits; else SAVE's and JiffyDOS's
+        jsr tuc                 ; 1541's (6, its wrap rule 0), the stock DOS's (10, 1); else the smallest
         lda kil
         sta kv
         jsr dnx2
+        beq wk3s
+        lda #6
+        ldx #0
+        jsr dnxk
         beq wk3y
-        lda #1
+        lda #10
+        ldx #1
+        jsr dnxk
+        beq wk3y
+        lda #1                  ; (kw 1: dnx2 puts it back)
         sta kv
 wk3:    lda an
         jsr dnx
@@ -547,13 +565,7 @@ wk3n:   inc kv
         bcc wk3
         bcs wk3w
 wk3y:   lda kv
-        cmp kil
-        beq wk3s
         sta kil
-        cmp #6                  ; a new interleave of 6 is JiffyDOS's 1541: its wrap rule with it (a wrong
-        bne wk3s                ; guess is put right at the first wrap, dnx2)
-        lda #0
-        sta kw
 wk3s:   inc kkn
 wk3w:   lda #3
         jsr tuc
@@ -591,6 +603,9 @@ wk6:    lda lks
         jmp wkl
 
 ; dnx2: dnx from an under the wrap rule kw, else under the other one, which is then kept. Z set: lks it is
+; (dnxk: at interleave A, kw X)
+dnxk:   sta kv
+        stx kw
 dnx2:   jsr d2a
         beq d2x
         jsr d2f
@@ -662,7 +677,17 @@ st1:    cpy #2
         bne st1                 ; always
 
 ; jbase: A the block index j; w0/w1 its page base LOAD - 4 + 254 j (byte y of the block goes to base + y)
-jbase:  sta w1
+.macro xck fail                 ; A the XOR of a block: not its checksum, or an NMI since h4's blk
+.ifdef BST
+        eor ckw
+        ora nmf
+.else
+        cmp ckw
+.endif
+        bne fail
+.endmacro
+.macro jbm
+        sta w1
         asl
         sta w0
         lda #0
@@ -677,6 +702,8 @@ jbase:  sta w1
         clc
         adc w1
         sta w1
+.endmacro
+jbase:  jbm
         rts
 
 ; cmd: one READ of trk for the smap set; ncmd counts
@@ -761,9 +788,8 @@ rf0:    ldx #16
         sta ldk
         sta kkn
         sta lbad
-        lda #1
         sta kw
-        lda #10
+        lda #6
         sta kil
         lda ftk
         beq rdf
@@ -786,6 +812,9 @@ rf1:    lda lbad
 rf2:    jsr plan
         lda wcnt
         beq r8
+        lda nrej                ; too many bad blocks: no trust in one byte of checksum each
+        cmp #MAXJ
+        bcs r4
         inc ncm
         lda ncm
         cmp #MAXT + 1
@@ -817,19 +846,18 @@ hdir:   lda s
         beq hdr
         ldy #0
         sty xs
-hd1:    ldx BUFP,y
+hd1:    ldx BLK,y
         lda U2,x
-        sta BUFP,y
+        sta BLK,y
         eor xs
         sta xs
         iny
         bne hd1
-        cmp ckw
-        bne hdr
-        lda BUFP
+        xck hdr
+        lda BLK
         cmp #18
         bne hd8
-        lda BUFP + 1
+        lda BLK + 1
         cmp #1
         bne hd8
         lda hkw
@@ -838,8 +866,8 @@ hd1:    ldx BUFP,y
         eor #1                  ; lab: a BAM whose ID is not the headers'
 .endif
         sta xs
-        lda BUFP + $a2
-        eor BUFP + $a3
+        lda BLK + $a2
+        eor BLK + $a3
         cmp xs
         bne hd8
         sta idx
@@ -1024,11 +1052,20 @@ mc6:    eor cmdb,x
         sta cmdb + CMDN - 1
         rts
 
-; acc (h4's BHOOK): the record just stored; the block raw at BUFP. A plain record: the header checksum
+; acc (h4's BHOOK): the record just stored; the block raw at BLK. With BST every record is a plain one, acc
+; is jumped to with SP inside the block, so nothing from here to bret may JSR. A plain record: the header checksum
 ; (s ^ trk ^ the disk ID) must hold. A rescued one (sector | $40, srv5's late block) counts only as the
 ; drive makes it: the previous record sector - 3 with the same header checksum (Srv4.parse); the directory
 ; takes no rescued block. Then the directory's (dacc) or the file's (facc).
-acc:    dec pg                  ; one buffer page
+acc:
+.ifdef BST
+        lda secw
+        cmp #FFSEC
+        bne ac0
+        jmp bret
+ac0:
+.else
+        dec pg                  ; one buffer page
         lda #0
         sta rsf
         lda secw
@@ -1055,6 +1092,7 @@ ac0:    sta lnew
         bit mode
         bmi arj
         jmp facc
+.endif
 ac1:    sta s
 .ifdef HOOK
         bit mode
@@ -1072,12 +1110,18 @@ ac2:
 .endif
         jmp facc
 arj:    inc nrej
-aex:    lda lnew
+aex:
+.ifdef BST
+        lda secw
+        jmp bret
+.else
+        lda lnew
         sta lsec
         lda hkw
         sta lhk
         lda secw
         rts
+.endif
 
 ; dacc: a directory block, wanted: decoded in place, the XOR checked; its link; the first entry (not
 ; scratched) whose name matches pat ('?' one character, '*' the rest) into pos/own/tu
@@ -1089,26 +1133,25 @@ dacc:   ldx s
         beq arj
         ldy #0
         sty xs
-da0:    ldx BUFP,y
+da0:    ldx BLK,y
         lda U2,x
-        sta BUFP,y
+        sta BLK,y
         eor xs
         sta xs
         iny
         bne da0
-        cmp ckw
-        bne arj
+        xck arj
         ldx s
-        lda BUFP
+        lda BLK
         sta l0,x
-        lda BUFP + 1
+        lda BLK + 1
         sta l1,x
         lda #1
         sta us,x
         lda #0
         sta pos,x
         sta zp
-        lda #>BUFP
+        lda #>BLK
         sta zp + 1
 de0:    ldy #2
         lda (zp),y
@@ -1216,9 +1259,9 @@ fa0:
 fa1:    sty off
         ldy #0
         sty xs
-fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded in place
+fa2:    ldx BLK,y               ; the link (and block 0's load address): decoded in place
         lda U2,x
-        sta BUFP,y
+        sta BLK,y
         eor xs
         sta xs
         iny
@@ -1229,8 +1272,11 @@ fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded
         cpx nn
         beq fal
         bcs arj2                ; past N - 1
-        lda BUFP
+        lda BLK
         beq arj2                ; an end before N - 1
+.ifdef BST
+        bne fa8                 ; always: no rescued block
+.else
         ldx rsf
         beq fa8
         cmp trk                 ; a rescued block: inside a track, its link the sector predicted next
@@ -1239,7 +1285,7 @@ fa2:    ldx BUFP,y              ; the link (and block 0's load address): decoded
         cpx psx                 ; before it (walk) must name it; the rest is walk's chain check
         bne arj2
         beq fa8
-fa3i:   ldx BUFP + 1
+fa3i:   ldx BLK + 1
         cpx nsc
         bcs arj2
         ldy ii
@@ -1247,9 +1293,12 @@ fa3i:   ldx BUFP + 1
         tya
         cmp pos,x
         beq fa8
+.endif
 arj2:   jmp arj
-fal:    lda BUFP                ; N - 1: not the end, or a rescued one (the walk could not tell a wrong
+fal:    lda BLK                 ; N - 1: not the end, or a rescued one (the walk could not tell a wrong
+        .ifndef BST
         ora rsf                 ; file's end from ours): not it
+        .endif
         bne arj2
         lda k
         beq fa8                 ; block 0 (an end too): asked alone, by the directory
@@ -1262,35 +1311,43 @@ fal:    lda BUFP                ; N - 1: not the end, or a rescued one (the walk
         lda #>UT1
         jmp fb1b
 fa8:    lda k
-        bne fb0
-        ldy #4                  ; block 0: the whole XOR first, then the load address
+        beq fb0
+        cmp jmx
+        bcs arj2                ; past the resident part
+        jmp fb1
+fb0:    ldy #4                  ; block 0: the whole XOR first, then the load address
         lda xs
-fa9:    ldx BUFP,y
+fa9:    ldx BLK,y
         eor U2,x
         iny
         bne fa9
-        cmp ckw
-        bne arj2
+        xck arj2
 .ifdef HOOK
-        jsr lafix               ; SA 0: the caller's address replaces the file's
+        lda hsa                 ; SA 0: the caller's address ($C3/$C4) replaces the file's, as the ROM's ILOAD
+        bne lf1
+        lda $c3
+        sta BLK + 2
+        lda $c4
+        sta BLK + 3
+lf1:
 .endif
-        lda BUFP + 3
+        lda BLK + 3
         cmp #$04
         bcc fbad                ; below $0400: the KERNAL's tables, the stack, zero page
-        lda BUFP + 2
+        lda BLK + 2
         clc
         adc #<252
         tax
-        lda BUFP + 3
+        lda BLK + 3
         adc #0
         cmp #>LIMIT
         bcs fbad                ; block 0 must fit below the resident part
-        lda BUFP + 2
+        lda BLK + 2
         sta ldl
         sec
         sbc #4
         sta lm4l
-        lda BUFP + 3
+        lda BLK + 3
         sta ldh
         sbc #0
         sta lm4h
@@ -1318,22 +1375,24 @@ fa11:   stx jmx
 fbad:   lda #1
         sta lbad
 arjc:   jmp arj
-fb0:    cmp jmx
-        bcs arjc                ; past the resident part
 fb1:    ldx ii
         lda #$ff
         sta own,x
         lda k
+.ifdef BST
+        jbm
+.else
         jsr jbase
+.endif
         ldy w0                  ; (A w1)
 fb1b:   sty ad1 + 1
         sty ad2 + 1
         sta ad1 + 2
         sta ad2 + 2
         ldy off
-        lda BUFP
+        lda BLK
         beq fb3
-fb2:    ldx BUFP,y              ; 24 cycles a byte
+fb2:    ldx BLK,y               ; 24 cycles a byte
         lda U2,x
 ad1:    sta $ffff,y
         eor xs
@@ -1341,14 +1400,14 @@ ad1:    sta $ffff,y
         iny
         bne fb2
         beq fb6
-fb3:    ldx BUFP + 1            ; the last block: up to d1
+fb3:    ldx BLK + 1             ; the last block: up to d1
         inx
         stx dsv
         beq fb4                 ; d1 255: all of it
         cpx off
         bcc fb5
         beq fb5
-fb4:    ldx BUFP,y
+fb4:    ldx BLK,y
         lda U2,x
 ad2:    sta $ffff,y
         eor xs
@@ -1358,27 +1417,35 @@ ad2:    sta $ffff,y
         bne fb4
         tya
         beq fb6
-fb5:    ldx BUFP,y              ; the rest only counts in the XOR
+fb5:    ldx BLK,y               ; the rest only counts in the XOR
         lda U2,x
         eor xs
         sta xs
         iny
         bne fb5
 fb6:    lda xs
+.ifdef BST
+        eor ckw
+        ora nmf
+.else
         cmp ckw
-        bne arjc
-        ldx s
-        lda BUFP
+.endif
+        beq fb6a
+        jmp arj
+fb6a:   ldx s
+        lda BLK
         sta l0,x
-        lda BUFP + 1
+        lda BLK + 1
         sta l1,x
         txa
         ldx ii
         sta own,x
         inc nplc
+.ifndef BST
         lda rsf
         beq fb7
         inc nres
+.endif
 fb7:    jmp aex
 
 ; quit: the HOOK's QUIT is a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without

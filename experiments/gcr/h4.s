@@ -171,7 +171,15 @@ b2:     dec cnt
 
 ; urel: U2 = U relocated by iob (rxs3), for the receive
 urel:
-.ifndef KRS
+.if .defined(BST)               ; the burst: every read with ATN released
+        lda base
+        lsr
+        lsr
+        eor base
+        lsr
+        lsr
+        eor base
+.elseif .not .defined(KRS)
         lda base
         ora #$08                ; the reads after an assert see ATN's pin as 1
         lsr
@@ -392,9 +400,29 @@ prd:    jsr setup
         jsr sst
         jsr urel
         jsr scmd
-rtail:  ldy #40                 ; 200 before the ready poll: busy comes about 74 after the last flip
+rtail:
+.ifdef BST                      ; the stack page aside (the burst's buffer), in the 200 cycles below and the drive's seek
+        tsx
+        stx bsp
+        ldx #0
+pw:     lda $0100,x
+        sta BUFP,x
+        inx
+        bne pw
+.ifdef NMIT                     ; the test's: an NMI every 65,536 cycles (the driver's clock, CIA 2's timer A)
+        bit $dd0d               ; in every other command: a retry that beat with it would never end
+        lda ncmd
+        lsr
+        lda #$01
+        ror
+        ora #$01
+        sta $dd0d
+.endif
+.else
+        ldy #40                 ; 200 before the ready poll: busy comes about 74 after the last flip
 pw:     dey
         bne pw
+.endif
         lda #$ff
         sta $dc04
         sta $dc05
@@ -542,7 +570,7 @@ cra4:   lda #0
         jmp okd
 .assert >lp = >lpe, error, "h4: the loop branch crosses a page"
 .assert >go = >dly, error, "h4: the wake's branch crosses a page"
-.else
+.elseif .not .defined(BST)
 ; srv5's Krill-shaped send (KRS): F0 an assert that only wakes, then per byte F1 released, F2 asserted, F3
 ; released, F4 asserted; each read RG after its flip. The loop stores the assembled byte
 ; raw (k at the page's 255 - k: the sector at 255, d254 .. d0 at 254 .. 0) and the U2 pass runs after
@@ -739,6 +767,177 @@ cra4:   lda #0
         jmp okd
 .assert >lp = >en, error, "h4: the loop branch crosses a page"
 .assert >go = >dly, error, "h4: the wake's branch crosses a page"
+.else
+; BST (the hook): srv5 RES's burst. The stack page is the block's buffer, d0 at $0100, raw (rtail has it aside
+; at BUFP, fin puts it back: no JSR in between, and BHOOK is a JMP that comes back by JMP bret, A secw). Per pass
+; the ATN edges srv5 times itself by (T0, +10, +18, +26), the first read at T0 + 43 (6 us into its 8), then
+; 131 cycles four bytes (PAL; 136 NTSC), against the drive's 133 us: the reads marked +1 are abs,x across a page,
+; rg1-rg5 the ones the NTSC patch adds. Screen and sprites off, IRQs off: nothing steals a cycle.
+.ifndef RG
+RG = 14
+.endif
+.macro rdx op
+        op PORT - 1,x           ; X 1: 5 cycles (its dummy read at $DC00)
+.endmacro
+.macro rgp op
+.if RG = 14
+        op PORT
+.else
+        op PORT - 1,x
+.endif
+.endmacro
+.macro sh2
+        lsr
+        lsr
+.endmacro
+blk:    ldx #$ff
+        txs
+        inx
+        stx nmf                 ; an NMI from here on spoils the block
+        lda #2
+        sta ps
+        lda #12
+        sta wn
+        ldy #0
+wr:     bit PORT                ; ready: CLK released (about 7 s at most)
+        bvs tg
+        dex
+        bne wr
+        dey
+        bne wr
+        dec wn
+        bne wr
+        jmp bto
+        .res ((* & 255) > 130) * (256 - (* & 255))
+tg:     ldy #32
+bsy:    lda #ASR
+        ldx #REL
+        sta DDRA                ; T0
+        nop
+        nop
+        nop
+        stx DDRA
+        nop
+        nop
+        sta DDRA
+        nop
+        nop
+        stx DDRA
+        ldx #1
+        wait 11
+bl:
+rg1:    rgp lda
+        sh2
+        eor PORT
+        sh2
+        eor PORT
+        sh2
+rg2:    rgp eor
+        pha
+        rdx lda
+        sh2
+        eor PORT
+        sh2
+        eor PORT
+        sh2
+rg3:    rgp eor
+        pha
+        lda PORT
+        sh2
+        eor PORT
+        sh2
+        eor PORT
+        sh2
+rg4:    rgp eor
+        pha
+        rdx lda
+        sh2
+        eor PORT
+        sh2
+rg5:    rgp eor
+        sh2
+        eor PORT
+        pha
+        dey
+        bne bl
+.assert >bl = >*, error, "h4: the burst's loop crosses a page"
+        ldy #32
+        dec ps
+        bmi bsg
+        bne bw
+        ldx #3                  ; the last four bytes are to land on d252-d255
+bh:     lda $01fc,x
+        sta hr,x
+        dex
+        bpl bh
+        ldy #1
+bw:     ldx #10                 ; 60 or more since the last read: the drive is back at its sync
+bw1:    dex
+        bne bw1
+        jmp bsy
+bsg:    ldx $01ff
+        lda U2,x
+        sta secw
+        ldx $01fe
+        lda U2,x
+        sta ckw
+        ldx $01fd
+        lda U2,x
+        sta hkw
+        ldx #3
+bs1:    lda hr,x
+        sta $01fc,x
+        dex
+        bpl bs1
+.ifdef BENCH
+        lda n
+        asl
+        asl
+        adc n                   ; (carry clear: n < 64)
+        tax
+t1:     lda $dc06
+        ldy $dc05
+        cmp $dc06
+        bne t1
+        sta REC+3,x
+        tya
+        sta REC+2,x
+        lda hkw
+        sta REC+4,x
+        lda ckw
+        sta REC+1,x
+        lda secw
+        sta REC,x
+.endif
+        jmp BHOOK
+bret:   inc n
+        cmp #FFSEC
+        beq fin
+        lda n
+        cmp nblk
+        beq fin
+        jmp blk
+fin:    ldy #0
+        .byte $2c
+bto:    ldy #1
+cra4:   lda #0
+        sta $dc0e
+        lda #0
+        sta $dc0f
+.ifdef NMIT
+        lda #$7f
+        sta $dd0d
+        lda #0
+.endif
+        ldx bsp                 ; first: an NMI in the copy is to push below the caller's stack
+        txs
+        tax
+bt1:    lda BUFP,x
+        sta $0100,x
+        inx
+        bne bt1
+        tya
+        jmp ers
 .endif
 
         .include "hstart.inc"
@@ -956,6 +1155,9 @@ ja:     .byte 0
 tah:    .byte 0
 tbl:    .byte 0
 hr:     .res 4
+.ifdef BST
+bsp:    .byte 0
+.endif
 ps:     .byte 0
 secw:   .byte 0
 ckw:    .byte 0

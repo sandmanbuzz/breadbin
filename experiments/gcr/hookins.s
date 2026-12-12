@@ -166,12 +166,20 @@ c3:     lda $d012
 ntsc:   lda rg15
         bne nt2                 ; patched already (a second install over the same copy cannot happen: the
         inc rg15                ; copy above is fresh, but keep the patch idempotent)
+.ifdef BST
+        ldx #4
+.else
         ldx #3
+.endif
 nt1:    ldy rgo,x
         lda rgb,y
         ora #$10
         sta rgb,y
+.ifdef BST
+        lda #<(PORT - 1)
+.else
         lda rgl,x
+.endif
         sta rgb + 1,y
         lda #>(PORT - ASR)
         sta rgb + 2,y
@@ -179,8 +187,12 @@ nt1:    ldy rgo,x
         bpl nt1
 nt2:    rts
 rgb     = rg1
+.ifdef BST
+rgo:    .byte rg1 - rgb, rg2 - rgb, rg3 - rgb, rg4 - rgb, rg5 - rgb
+.else
 rgo:    .byte rg1 - rgb, rg2 - rgb, rg3 - rgb, rg4 - rgb
 rgl:    .byte <(PORT - ASR), <(PORT - REL), <(PORT - ASR), <(PORT - REL)
+.endif
 .assert >(PORT - ASR) = >(PORT - REL), error, "hook: the RG 15 operands' high bytes"
 
 ; the stub ($02A7-$02FF, its variables at $0334): ILOAD's and ISAVE's target. A load (A 0) or a save from

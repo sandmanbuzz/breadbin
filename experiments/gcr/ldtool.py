@@ -232,7 +232,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False, flip=None):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False, flip=None, nmi=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -244,9 +244,10 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     any name at run time: pattern only seeds pat. gbad: quit5's guard refuses (drive_side). badid (hook):
     18/0's ID never the headers' (ld.s BADID: reason 10). ident: the disk's ID.
     dec: the files' wrap rule (d64lay.dos_next; 0: as JiffyDOS's 1541 writes).
+    nmi (hook, test): CIA 2's timer A raises NMIs through every track's burst.
     Returns {prg, d64, labels, chain, rbase, ...}."""
     res = hook if res is None else res               # RES (srv5 stays between LOADs) is the hook's default
-    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("RES",) if res else ())) if hook else ()
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("NMIT",) if nmi else ()) + (("RES", "BST") if res else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -270,7 +271,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
         img = img[:-3]
     g = gen_tabs
     with tempfile.TemporaryDirectory() as tmp:
-        g.write_rx(os.path.join(tmp, "rxtab.inc"), g.SND_KR)
+        g.write_rx(os.path.join(tmp, "rxtab.inc"), g.SND_BR if "BST" in base_defs else g.SND_KR)
         with open(os.path.join(tmp, "ld_boot.bin"), "wb") as f:
             f.write(boot)
         with open(os.path.join(tmp, "ld_img.bin"), "wb") as f:
@@ -310,7 +311,8 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     # the RG 15 sites: the patched RG 14 build must be the RG 15 build
     patched = bytearray(code)
     base = lb["resld"] - 0x07FF
-    for r, xv in (("rg1", 0x37), ("rg2", 0x3F), ("rg3", 0x37), ("rg4", 0x3F)):
+    for r, xv in [("rg%d" % i, 1) for i in range(1, 6)] if "BST" in base_defs else (
+            ("rg1", 0x37), ("rg2", 0x3F), ("rg3", 0x37), ("rg4", 0x3F)):
         o = base + lb[r] - rbase
         patched[o] |= 0x10
         patched[o + 1:o + 3] = bytes([(0xDD00 - xv) & 255, (0xDD00 - xv) >> 8])
