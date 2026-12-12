@@ -522,7 +522,7 @@ k81g:   dec k8n
         lda k8s
         cmp #1
         bne k81a
-        lda #3                  ; M-E $0300
+        lda #9                  ; M-E $0900: boot81
         sta cme + 4
         ldx #cme - ctab
         ldy #5
@@ -532,7 +532,31 @@ k81g:   dec k8n
         beq k81h
 k81f:   lda #1
         jmp fback
-k81h:   jsr mkut
+k81h:   lda #<(S81B + S81C * 32)  ; srv81 by boot81's stream: 1024 bytes through UT1, the rest after
+        ldx #>(S81B + S81C * 32)
+        jsr hcp4
+S81A    = S81R - (S81R > 1024) * (S81R - 1024)
+        lda #<S81A
+        sta cnt
+        lda #>S81A
+        sta cnt + 1
+        jsr pboot
+        lda res
+        beq k81m
+        lda #2                  ; no "up" from boot81
+        jmp fback
+k81m:
+.if S81R > 1024
+        lda #<(S81B + S81C * 32 + 1024)
+        ldx #>(S81B + S81C * 32 + 1024)
+        jsr hcp4
+        lda #<(S81R - 1024)
+        sta cnt
+        lda #>(S81R - 1024)
+        sta cnt + 1
+        jsr pstr
+.endif
+        jsr mkut
         inc sesf
         lda #40
         sta tries
@@ -594,7 +618,7 @@ k81k:   lda pat - 1,x
         jmp rq81
 k81z:   jmp fback
 ; the upload's pieces: code ($0300); the tables LO/HI the drive makes
-s8d:    .byte 3
+s8d:    .byte 9
 s8n:    .byte S81C
 .endif
 

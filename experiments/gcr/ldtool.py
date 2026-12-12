@@ -287,11 +287,18 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
             from test_gcr_drive import build_org
             srv, sorg, _ = build_org(os.path.join(LAB, "srv81.s"), tmp, ())
             assert sorg == 0x0300, "ld: srv81 at $0300"
-            srv = bytes(srv).ljust((len(srv) + 31) // 32 * 32, b"\0")
+            bt, borg, _ = build_org(os.path.join(LAB, "boot81.s"), tmp, ())
+            assert borg == 0x0900, "ld: boot81 at $0900"
+            bt = bytes(bt).ljust((len(bt) + 31) // 32 * 32, b"\0")
+            strm = bytearray()                       # boot81's records: hi, lo, n, n bytes; the last, n 0: JMP srv81
+            for o in range(0, len(srv), 255):
+                c = bytes(srv[o:o + 255])
+                strm += bytes([(0x0300 + o) >> 8, (0x0300 + o) & 255, len(c)]) + c
+            strm += bytes([3, 0, 0])
             with open(os.path.join(tmp, "ld_s81.bin"), "wb") as f:
-                f.write(srv)
+                f.write(bt + strm)
             with open(os.path.join(tmp, "s81.inc"), "w") as f:
-                f.write("S81C = %d\n" % (len(srv) // 32))
+                f.write("S81C = %d\nS81R = %d\n" % (len(bt) // 32, len(strm)))
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
