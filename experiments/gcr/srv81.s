@@ -354,8 +354,8 @@ dp6:    lda $ff04,y
         lda #$ff
         sta ltk                 ; the chain's first track is not the directory's (40): the cache is no help
         sta side
-        lda #0
-        sta nc
+        lda #2
+        sta nc                  ; (counts up from 2: the wrap is the 254th block)
 lc:     lda nt
         beq ldn                 ; the chain ends before a block (a file of no blocks)
         cmp #81
@@ -387,7 +387,7 @@ lp2:    lda $ff00,y
         lda nt
         beq lde                 ; the last block
         inc nc
-        bne lc                  ; 255 blocks at most (a longer chain: no end, the host takes the ROM's LOAD)
+        bne lc                  ; 254 blocks at most, the $FF record the 255th (a longer chain: no end, the host takes the ROM's LOAD)
 lde:    lda #0
         sta hk
         jmp cz                  ; the $FF record, ck 0, hk 0
