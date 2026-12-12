@@ -29,3 +29,14 @@ DTB 1.1, JiffyDOS KERNAL, the 1581 clone (JiffyDOS 6.0 ROM) as device 8 by softw
 ## First action
 
 S0 as its own commit on `loader/int`, VICE-gated. S1 when the owner can put the FNX on device 8; I will ask rather than assume.
+
+## S0 result (2026-12-11)
+
+`hty` (hookres.s, 8285f64): before `kboot`, M-R `$E5C6` must read `'4'`; otherwise rst 12 and the ROM's
+LOAD/SAVE. Skipped when srv5 is resident. VICE: Hook (15), HookRes, HookSave and HookNtsc pass; the new
+`Hook.test_drive8_1581` (a lone 1581 as device 8) gives rst 12 and a byte-exact ROM LOAD, twice. First
+version had the carry inverted (every 1541 fell back: caught by Hook.test_dtb).
+
+Not proven: the hooked DTB on the physical 1541. With the 1581 clone powered at device 10 `hbus` refuses
+the fast path (rst 11) before `hty` matters, so the run fell back to 401 B/s. This is the mixed-bus problem
+of S4, not a regression of S0 (hbus is unchanged). A hooked 1541 run needs the clone off the bus.
