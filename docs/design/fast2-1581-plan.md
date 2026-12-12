@@ -40,3 +40,7 @@ version had the carry inverted (every 1541 fell back: caught by Hook.test_dtb).
 Not proven: the hooked DTB on the physical 1541. With the 1581 clone powered at device 10 `hbus` refuses
 the fast path (rst 11) before `hty` matters, so the run fell back to 401 B/s. This is the mixed-bus problem
 of S4, not a regression of S0 (hbus is unchanged). A hooked 1541 run needs the clone off the bus.
+
+S0 hardware (2026-12-12, 1581 clone off the bus by the owner, 1541 power cycled): hooked DTB on the physical
+JiffyDOS 1541, NTSC, at cb3463c: LOAD 8,028 B/s (20x), SAVE 3,079 B/s (8x), bad_bytes 0. The guard does not
+disturb the 1541 path; the earlier 401 B/s was the clone on the bus (rst 11).
