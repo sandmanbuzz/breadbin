@@ -812,6 +812,11 @@ class Srv4(unittest.TestCase):
             if ok and res == 0:
                 print("session started (try %d)" % (i + 1), file=sys.stderr)
                 return
+        if os.environ.get("LABDBG"):
+            lab.mon("device %s:" % self.DEV)
+            print("drive regs:", lab.mon("r"), file=sys.stderr)
+            lab.mon("device c:")
+            print("c64 regs:", lab.mon("r"), file=sys.stderr)
         self.fail("no session (res %d)" % res)
 
     SEED = 0xA5                         # srv4.s SEED: the command's XOR starts there

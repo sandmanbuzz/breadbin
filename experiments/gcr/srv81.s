@@ -20,6 +20,33 @@
 ;     loop with a timeout is padded to srv5's period, so the session timeouts are the same in real time.
 .setcpu "6502"
 .include "wait.inc"
+; wj n: wait.inc's wait in fewer bytes for the delays this file uses (same cycles; flags kept): d22 is 22 cycles with its jsr
+.macro wj n
+        .if (n) = 22
+        jsr d22
+        .elseif (n) = 50
+        jsr d22
+        jsr d22
+        nop
+        nop
+        nop
+        .elseif (n) = 15
+        php
+        plp
+        nop
+        nop
+        nop
+        nop
+        .elseif (n) = 13
+        php
+        plp
+        nop
+        nop
+        nop
+        .else
+        wait n
+        .endif
+.endmacro
 .ifndef UW
 UW = 22                         ; 2 + UW + 4 cycles from the flip seen to the sample: 14 us
 .endif
@@ -44,8 +71,6 @@ WANT_MAX = 21
         .org $0300
 start:  sei
         cld
-        lda PB
-        sta pb0
         tsx                     ; the DOS's stack, kept: its buffer table is at $01F1-$01F9, the page's top
         stx sp0
         lda #$10
@@ -138,13 +163,13 @@ r4:     bit PB
 rcv:    ldy #<-CMDN
 f1:     bit PB
         bpl f1                  ; asserted
-        wait UW
+        wj UW
         lda PB
         and #$05
         sta t
 f2:     bit PB
         bmi f2
-        wait UW
+        wj UW
         lda PB
         and #$05
         asl
@@ -152,13 +177,13 @@ f2:     bit PB
         tax                     ; n1
 f3:     bit PB
         bpl f3
-        wait UW
+        wj UW
         lda PB
         and #$05
         sta t
 f4:     bit PB
         bmi f4
-        wait UW
+        wj UW
         lda PB
         and #$05
         asl
@@ -415,7 +440,7 @@ ie1:    lda PB
         and #$85
         cmp #$05
         bne ix1
-        wait 15
+        wj 15
         dey
         bne ie1
         dex
@@ -444,11 +469,11 @@ oc:     lda PB
 ow:     lda PB
         and #$04
         beq idle                ; the host let CLK go
-        wait 13
+        wj 13
         dey
         bne ow
         beq out                 ; not within 3.3 ms: DATA released, motor off
-oq:     wait 50
+oq:     wj 50
         txa
         beq o1
         dex
@@ -468,7 +493,7 @@ i3:     and #$05
         cmp #$05
         bne i2
         jmp iex
-i2:     wait 22
+i2:     wj 22
         dex
         bne i1
         dey
@@ -500,7 +525,6 @@ op    = cmdb
 trk   = cmdb + 1
 nwant = cmdb + 3
 want  = cmdb + 4
-pb0   = cmdb + CMDN         ; the DOS's PB at entry
 gen:    tax                     ; LO[x] = t16[x & 15], HI[x] = t16[x >> 4]: made here, not uploaded (tabs81 is the check)
 gt:     txa
         and #15
@@ -520,7 +544,8 @@ gt:     txa
         rts
 q0:     lda trk
         beq qrs
-        lda pb0                 ; QUIT, trk 1: back to the DOS, which M-E came from (its stack, PB, the ATN interrupt)
+        lda #$10                ; QUIT, trk 1: back to the DOS, which M-E came from (its stack, PB: the ATN acknowledge
+                                ; enable on, as the idle DOS has it ($4001 reads $50), the ATN interrupt)
         sta PB
         lda ICR                 ; the ATN edges seen meanwhile
         lda #$90
@@ -530,7 +555,11 @@ q0:     lda trk
         cli
         rts
 qrs:    jmp ($fffc)             ; QUIT, trk 0: the drive's reset
+d22:    php                     ; 22 cycles with the jsr: wj's delay, flags kept
+        bit $00
+        plp
+        rts
 end:
-.assert end <= LO, error, "srv81: code runs into LO"
+.assert end <= $073a, error, "srv81: past $073a (the lab showed the DOS wedges on pokes above it; the old image ended at $0734)"
 ; the send's nibble table: 15 xor the nibble's bits reversed (the lines rd_perm(U) pulls, per flip)
 t16:    .byte $0f,$07,$0d,$05,$0b,$03,$09,$01,$0e,$06,$0c,$04,$0a,$02,$08,$00
