@@ -5,6 +5,9 @@
 ; (after RUN/STOP-RESTORE, whose RESTOR puts ILOAD back to the ROM's).
 ; -D TEST: a driver for the VICE tests (hooktool.py, test_gcr_write.Hook*) instead of the return: it waits
 ; for a step poked into dgo and runs one KERNAL LOAD as the step's parameters say (DTB-shaped by default).
+.if .defined(BENCH) .or .defined(H81)
+NOSAVE = 1
+.endif
         .org $07ff
         .word $0801
         .word bl1, 10
@@ -40,10 +43,10 @@ ent:    sei
         lda #>IMGB
         sta zp + 1
         dec $01
-        ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + 255) ; the SAVE's code (sv.s) right after: SVB
+        ldx #>(BOOTN + IMGN + FASTN + (svall - svo) + S81N + 255) ; the SAVE's code (sv.s) right after: SVB
         jsr icp
         inc $01
-.ifndef BENCH
+.ifndef NOSAVE
         ldx #0                  ; the SAVE's M-E tails above the resident part (sv.s): SVXN, 256 to 512
 is5:    lda svxsrc,x
         sta SVX,x
@@ -272,6 +275,12 @@ S2N     = s2end - gnm
 .ifdef TEST
         .include "hookdrv.s"
 .endif
+.ifdef H81                      ; the 1581 build: srv81's image (ld_s81.bin) in the 1541's place, no SAVE
+boot:
+BOOTN   = 0
+IMGN    = 0
+FASTN   = 0
+.else
 boot:   .incbin "ld_boot.bin"
 BOOTN   = * - boot
 .assert BOOTN < 256, error, "hook: boot.s"
@@ -279,7 +288,8 @@ img:    .incbin "ld_img.bin"
 IMGN    = * - img
 fast:   .incbin "ld_fast.bin"   ; srv5's fast stage (fs5.s: hookres's hfst)
 FASTN   = * - fast
-.ifndef BENCH
+.endif
+.ifndef NOSAVE
 .include "sv.s"
 .else                           ; a BENCH build's log and timers have the SAVE's room: every SAVE is the ROM's
 svsrc:
@@ -289,4 +299,13 @@ svall:
 SVP     = 1
 SVB     = IMGB + BOOTN + IMGN + FASTN
         .org svsrc + (svall - svo)
+.endif
+.ifdef H81
+s81:    .incbin "ld_s81.bin"
+S81N    = * - s81
+S81B    = SVB + (svall - svo)
+.include "s81.inc"
+.assert S81B + S81N <= $e000, error, "hook: srv81's image past the I/O page's RAM"
+.else
+S81N    = 0
 .endif

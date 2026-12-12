@@ -733,10 +733,19 @@ d5:     sta a:$00ff             ; d255
         lda U2,x
         sta secw
 .endif
+.ifdef LONGN                    ; a long stream (the 1581's): the headers' window is 16 records, acc81 reads none
+        lda n
+        and #15
+        sta xs
+        asl
+        asl
+        adc xs
+.else
         lda n
         asl
         asl
         adc n                   ; (carry clear: n < 64)
+.endif
         tax
         lda tah
         sta REC+3,x

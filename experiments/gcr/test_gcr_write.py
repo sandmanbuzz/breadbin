@@ -3190,6 +3190,26 @@ class Hook(unittest.TestCase):
         finally:
             v.close()
 
+class Hook81(Hook):
+    """The H81 build (srv81, op 3, loader lane 1581): drive 8 a 1581, a DTB-shaped LOAD by name, byte-exact,
+    twice (the drive is reset to the DOS between; rst 0, $AE/$AF the end, the error channel 00)."""
+
+    def image(self, tag, prg, **kw):
+        return super().image(tag, prg, h81=True, **kw)
+
+    def test_load81(self):
+        v, r, prg = self.start("l81", d81=True)
+        L = r["labels"]
+        try:
+            for what in ("1581 first", "1581 second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                self.assertEqual(rec["rst"], 0, what + ": rst %d" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+        finally:
+            v.close()
+
+
 
 class HookRes(Hook):
     """RES lab: srv5 stays resident after the hook's LOAD (no QUIT); any foreign ATN hands the drive back to

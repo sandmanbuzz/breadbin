@@ -232,7 +232,7 @@ def dir_first(d, name):
 
 
 def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reserve=(), nostart=False, k=10,
-          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False, flip=None, nmi=False):
+          before=(), pattern=None, after=(), fault=None, hook=False, test=False, gbad=False, badid=False, ident=ID, dec=1, res=None, resdrv=None, rgbad=False, flip=None, nmi=False, h81=False):
     """prg: the file (load address first), laid out at interleave k (d64lay: the DOS's rule) after the files
     in before ((name, data) pairs: they come first on the disk and in the directory). LD looks for pattern
     (default: name; the DOS's '?' and '*'). bad: a block LD never accepts (the fallback's test: BADT/BADS).
@@ -245,9 +245,14 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
     18/0's ID never the headers' (ld.s BADID: reason 10). ident: the disk's ID.
     dec: the files' wrap rule (d64lay.dos_next; 0: as JiffyDOS's 1541 writes).
     nmi (hook, test): CIA 2's timer A raises NMIs through every track's burst.
+    h81 (hook): the 1581 build: srv81 (ld_s81.bin: code, then LO and HI) under I/O instead of the 1541's drive side and
+    the SAVE; a plain (non-RES) h4 with RAW (H81, ld.s hookres.s).
     Returns {prg, d64, labels, chain, rbase, ...}."""
+    if h81:
+        assert hook and not res, "ld: H81 is a non-RES hook"
+        res = False
     res = hook if res is None else res               # RES (srv5 stays between LOADs) is the hook's default
-    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("NMIT",) if nmi else ()) + (("RES", "BST") if res else ())) if hook else ()
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("NMIT",) if nmi else ()) + (("RES", "BST") if res else ()) + (("H81",) if h81 else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -278,6 +283,17 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
             f.write(img)
         with open(os.path.join(tmp, "ld_fast.bin"), "wb") as f:
             f.write(fast)
+        if h81:
+            from test_gcr_drive import build_org
+            from test_gcr_write import tabs81
+            srv, sorg, _ = build_org(os.path.join(LAB, "srv81.s"), tmp, ())
+            assert sorg == 0x0300, "ld: srv81 at $0300"
+            lo, hi = tabs81()
+            srv = bytes(srv).ljust((len(srv) + 31) // 32 * 32, b"\0")
+            with open(os.path.join(tmp, "ld_s81.bin"), "wb") as f:
+                f.write(srv + lo + hi)
+            with open(os.path.join(tmp, "s81.inc"), "w") as f:
+                f.write("S81C = %d\n" % (len(srv) // 32))
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:
             f.write("perm: .byte %s\n" % ",".join(str(g.rd_perm(i)) for i in range(43)))
             f.write("qframe: .byte %s\n" % ",".join(str(b) for b in qframe))
@@ -336,6 +352,7 @@ def main():
     ap.add_argument("--k", type=int, default=10, help="the file's interleave")
     ap.add_argument("--hook", action="store_true", help="the resident ILOAD hook (H) instead of LD")
     ap.add_argument("--test", action="store_true", help="the hook with the VICE tests' driver")
+    ap.add_argument("--h81", action="store_true", help="the 1581 hook (srv81)")
     ap.add_argument("--no-res", action="store_true", help="the hook QUITs after every LOAD (srv5 not kept resident)")
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "ld.d64"))
     a = ap.parse_args()
@@ -346,7 +363,7 @@ def main():
         prg = test_file(a.blocks)
     hook = a.hook or a.test
     r = build(prg, a.name.encode(), a.bench, k=a.k, hook=hook, test=a.test, ldname=b"H" if hook else b"LD",
-              res=False if a.no_res else None)
+              res=False if a.no_res or a.h81 else None, h81=a.h81)
     with open(a.out, "wb") as f:
         f.write(r["d64"])
     with open(os.path.splitext(a.out)[0] + ".prg", "wb") as f:

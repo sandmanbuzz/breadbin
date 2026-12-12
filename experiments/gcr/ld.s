@@ -17,7 +17,13 @@
 LDR   = 1                       ; h4: no org, rts from the entries
 W2    = 1
 KRS   = 1
+.ifdef H81                      ; the 1581 hook: srv81's plain bytes (RAW), a stream of up to 255 records (LONGN)
+BHOOK = acc81
+RAW   = 1
+LONGN = 1
+.else
 BHOOK = acc
+.endif
 .ifdef BST                      ; h4's burst: the block in the stack page, acc a JMP both ways, no JSR under it
 BLK   = $0100
 .else
@@ -706,6 +712,7 @@ st1:    cpy #2
 jbase:  jbm
         rts
 
+.ifndef H81                      ; (the 1581 hook has none of the 1541 core: directory, chain, rescue)
 ; cmd: one READ of trk for the smap set; ncmd counts
 cmd:
 .ifdef HOOK
@@ -1039,6 +1046,7 @@ mc3:    inx
         pla
         sta cmdb + 4
         lda #0
+.endif
 mc4:    cpy #CMDN - 1
         beq mc5
         sta cmdb,y
@@ -1052,6 +1060,101 @@ mc6:    eor cmdb,x
         sta cmdb + CMDN - 1
         rts
 
+.ifdef H81
+; acc81 (h4's BHOOK, RAW: the block as the 1581 sent it, d0 .. d255 at BLK, ck, hk and the sector plain): op 3's
+; records (srv81.s ld3) are stored as they come. The block's XOR must be ck and hk 0; the first block's bytes 2/3
+; are the load address (SA 0: $C3/$C4), then its bytes from 4 and every later block's from 2 go to (zp): a last
+; block (link track 0) to its link sector, the others whole. Past LIMIT is rst 7, a bad block rst 8 (b81: the
+; first, the rest of the stream ignored); the $FF record's hk is fhk. Returns A = secw (h4 compares it with FFSEC).
+acc81:  dec pg                  ; one buffer page
+        lda secw
+        cmp #FFSEC
+        bne a81a
+        ldx hkw
+        stx fhk
+        rts
+a817:   lda #7
+        .byte $2c
+a818:   lda #8
+        sta b81
+a819:   lda secw
+        rts
+a81a:   lda b81
+        bne a819
+        ldy #0
+        tya
+a81b:   eor BLK,y
+        iny
+        bne a81b
+        cmp ckw
+        bne a818
+        lda hkw
+        bne a818
+        ldx #2
+        lda f81
+        bne a81d
+        ldx #4
+        lda hsa
+        bne a81c
+        lda $c3
+        sta BLK + 2
+        lda $c4
+        sta BLK + 3
+a81c:   lda BLK + 3
+        cmp #4
+        bcc a817                ; below $0400
+        cmp #>LIMIT
+        bcs a817                ; at or past the resident part
+        sta zp + 1
+        lda BLK + 2
+        sta zp
+        inc f81
+a81d:   stx st81
+        lda BLK
+        beq a81e
+        lda #0                  ; a whole block: to byte 255
+        beq a81f
+a81e:   inc lst81              ; the last: to its link sector
+        lda BLK + 1
+        clc
+        adc #1
+        bcs a81f                ; 255: all of it
+        cmp st81
+        bcc a818
+a81f:   sta e81
+        sec
+        sbc st81
+        beq a819                ; no bytes
+        clc
+        adc zp
+        tax
+        lda zp + 1
+        adc #0
+        cmp #>LIMIT
+        bcc a81g
+        bne a81j
+        cpx #0
+        beq a81g
+a81j:   jmp a817
+a81g:   ldx st81
+        ldy #0
+a81h:   lda BLK,x
+        sta (zp),y
+        iny
+        inx
+        cpx e81
+        bne a81h
+        tya
+        clc
+        adc zp
+        sta zp
+        bcc a81r
+        inc zp + 1
+a81r:   lda secw
+        rts
+.endif
+
+.ifndef H81
 ; acc (h4's BHOOK): the record just stored; the block raw at BLK. With BST every record is a plain one, acc
 ; is jumped to with SP inside the block, so nothing from here to bret may JSR. A plain record: the header checksum
 ; (s ^ trk ^ the disk ID) must hold. A rescued one (sector | $40, srv5's late block) counts only as the
@@ -1448,9 +1551,19 @@ fb6a:   ldx s
 .endif
 fb7:    jmp aex
 
+.endif
+
 ; quit: the HOOK's QUIT is a LOAD of quit5.s (qframe: to KR_PAGE, the jump there): the DOS's reset without
 ; its self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane
 ; G). LD's is srv5's op 0 (qframe), the stock reset: quit5's 146 bytes would cost LD a page of file room.
+.ifdef H81
+quit:   ldy #0                  ; srv81's op 0 (the drive's reset): all zero, its check
+        tya
+        jsr mc4
+        lda #0
+        sta nblk
+        jmp prd
+.else
 quit:   jsr ust
         ldx #CMDN - 1
 qu1:    lda qframe,x
@@ -1469,6 +1582,7 @@ qu1:    lda qframe,x
         jmp pld
 .else
         jmp prd
+.endif
 .endif
 
 .ifndef HOOK
@@ -1753,6 +1867,16 @@ dhk:    .res 19                 ; the directory's header checksums (hdir, idck)
 trk:    .byte 0
 wcnt:   .byte 0
 tries:  .byte 0
+.ifdef H81
+f81:    .byte 0                 ; acc81: 1 the first block is in
+b81:    .byte 0                 ; 0, or the reason (7, 8) of the first bad block
+fhk:    .byte 0                 ; the $FF record's status
+lst81:  .byte 0                 ; the last block (link track 0) came
+st81:   .byte 0                 ; the block's first and last+1 byte
+e81:    .byte 0
+k8s:    .byte 0
+k8n:    .byte 0
+.endif
 smap:   .res 21
 lsec:   .byte 0
 lhk:    .byte 0

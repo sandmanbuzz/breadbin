@@ -105,8 +105,13 @@ hm9:
         lda hrs                 ; srv5 resident: drive 8 is a 1541 (it ran srv5)
         bne hm9z
 .endif
+.ifdef H81
+        bit hmd                 ; the 1581 build: no SAVE (the 1541's would run on a 1581), and a 1581 only
+        bmi hm9n
+.endif
         jsr hty                 ; not a 1541 (a 1581 would run boot.s as 6502 code from its buffer RAM): the
         bcc hm9z                ; original ILOAD or ISAVE, rst 12
+hm9n:
         lda #12
         sta rst
         jmp hpv
@@ -177,6 +182,9 @@ hm9l:   kcall SRCHNG
         jmp hb5
 hm10:
 .endif
+.ifdef H81
+        jmp h81m
+.else
         lda #<IMGB              ; boot.s to BUFP for the M-W
         ldx #>IMGB
         ldy #>BUFP
@@ -229,6 +237,7 @@ hb2:    lda #2                  ; no "up" from boot.s
 hb4:    ldx #0
         jsr snap                ; tb: srv5 in a session
         jmp rmain
+.endif
 ; hsv: a SAVE (sv.s): srv5's deaf time out if it was resident (its next ATN hands drive 8 back), then the
 ; SAVE's code from SVB (under I/O) onto UT1.. (the next LOAD's mkut rebuilds them), and on there
 hsv:
@@ -300,7 +309,9 @@ hf6:    dey
         dec bn
         bne hf1
         rts
+.ifndef H81
 .assert FASTN > 0, error, "hook: no fast stage"
+.endif
 
 ; hcp4: 4 pages (RES: the stream's) from A/X (under I/O) to UT1; hcp1: one page from A/X to page Y. All
 ; RAM while copying; ip, zp
@@ -439,11 +450,154 @@ hty:    ldx #cmt - ctab
         and #$bf
         bne hty1
         lda hid
+.ifdef H81
+        cmp #'8'                ; the 1581's ROM: '8' at $A6E9
+.else
         cmp #'4'
+.endif
         clc                     ; (not the flags the cmp set)
         beq hty2                ; C clear: a 1541
 hty1:   sec
 hty2:   rts
+.ifdef H81
+; h81m: the 1581 LOAD (srv81.s op 3: the drive reads the directory and the chain itself and sends every block).
+; srv81's image (S81C 32-byte pieces of code for $0300, then LO and HI for $0900, $0A00) by M-W from S81B (under
+; I/O), M-E $0300; then a session, the command (op 3, the name from pat), the stream (acc81 stores the blocks),
+; and rok's tail (QUIT: the drive's reset, the state back, the DOS back). rst: 1 the upload, 3 no session, 4 the
+; stream stuck, 6 not found, 7 past the resident part, 8 a broken chain or a bad block.
+h81m:   lda #<S81B
+        sta zp
+        lda #>S81B
+        sta zp + 1
+        lda #0
+        sta k8s
+k81a:   ldx k8s
+        lda s8d,x
+        sta cmw + 4
+        lda #0
+        sta cmw + 3
+        lda s8n,x
+        sta k8n
+k81b:   lda hb35
+        and #$fe
+        sta $01
+        ldy #31
+k81c:   lda (zp),y
+        sta BUFP,y
+        dey
+        bpl k81c
+        lda hb35
+        sta $01
+        lda #32
+        sta cmw + 5
+        sta bn
+        ldx #cmw - ctab
+        ldy #6
+        jsr kcmd2
+        bcs k81f
+        lda #0
+        sta bo
+k81d:   ldy bo
+        lda BUFP,y
+        jsr cio
+        inc bo
+        dec bn
+        bne k81d
+        jsr unl
+        lda zp
+        clc
+        adc #32
+        sta zp
+        bcc k81e
+        inc zp + 1
+k81e:   lda cmw + 3
+        clc
+        adc #32
+        sta cmw + 3
+        bcc k81g
+        inc cmw + 4
+k81g:   dec k8n
+        bne k81b
+        inc k8s
+        lda k8s
+        cmp #3
+        bne k81a
+        lda #3                  ; M-E $0300
+        sta cme + 4
+        ldx #cme - ctab
+        ldy #5
+        jsr kcmd
+        bcs k81f
+        lda $90
+        beq k81h
+k81f:   lda #1
+        jmp fback
+k81h:   jsr mkut
+        inc sesf
+        lda #40
+        sta tries
+k81i:   jsr pss
+        lda res
+        beq k81j
+        dec tries
+        bne k81i
+        lda #3
+        jmp fback
+k81j:   ldx #0
+        jsr snap                ; tb: srv81 in a session
+        lda #3                  ; op 3, track 0, the name (nwant its length, the want bytes)
+        sta cmdb
+        lda #0
+        sta cmdb + 1
+        sta cmdb + 2
+        lda $b7
+        sta cmdb + 3
+        tax
+k81k:   lda pat - 1,x
+        sta cmdb + 3,x
+        dex
+        bne k81k
+        lda $b7
+        clc
+        adc #4
+        tay
+        lda #0
+        jsr mc4
+        lda #255
+        sta nblk
+        lda #0
+        sta f81
+        sta b81
+        sta fhk
+        sta lst81
+        jsr prd
+        ldx #4
+        jsr snap                ; tr: the stream in
+        lda #4
+        ldx res
+        bne k81z
+        lda b81
+        bne k81z
+        lda #6
+        ldx fhk
+        cpx #2
+        beq k81z
+        lda #8
+        cpx #0
+        bne k81z
+        ldx lst81
+        beq k81z
+        lda zp
+        sta $ae
+        lda zp + 1
+        sta $af
+        jmp rq81
+k81z:   jmp fback
+; the upload's pieces: code ($0300), LO ($0900), HI ($0A00)
+s8d:    .byte 3, 9, 10
+s8n:    .byte S81C, 8, 8
+.endif
+
 ; kcmd: LISTEN 8, SECOND 15, Y bytes of ctab from X, UNLISTEN (kcmd2: no UNLISTEN). Carry set: no device.
 kcmd:   jsr kcmd2
         bcs kc9
@@ -492,7 +646,11 @@ ci0:    .byte "I0"
 cmr:    .byte "M-R", $22, $00, 1
 cmw:    .byte "M-W", $00, $05, $00
 cme:    .byte "M-E", $00, $05
+.ifdef H81
+cmt:    .byte "M-R", $e9, $a6, 1
+.else
 cmt:    .byte "M-R", $c6, $e5, 1
+.endif
 bo:     .byte 0, 0
 bn:     .byte 0, 0
 kst:    .byte 0, 0
@@ -540,7 +698,7 @@ rok:    ldx #4
         jmp rk1
 rq:
 .endif
-        jsr quit
+rq81:   jsr quit
         jsr hrest
         jsr dwait
         bcc rk0
@@ -677,6 +835,10 @@ hdef:   ldx #8
         jmp dms
 hpr0:   .byte 0
 hrs:    .byte 0                 ; 1: this LOAD found srv5 resident (no upload)
+.endif
+.ifdef H81
+hprb:   clc                     ; (the test driver's probe: no srv5 here)
+        rts
 .endif
 hrti:
 .ifdef BST                      ; RESTORE in a LOAD: h4's burst cannot wait for it, and it pushes into the block
