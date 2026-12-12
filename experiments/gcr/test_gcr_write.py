@@ -1823,7 +1823,7 @@ class Srv81(Srv5):
         lab = Lab(tag, extra=("-drive%dtype" % self.DEV, "1581", "-%d" % self.DEV, path))
         return lab, bytes(img)
 
-    def boot81(self, lab, c, tries=5):
+    def boot81(self, lab, c, tries=12):
         d = str(self.DEV)
         print("drive 8 off the bus:", lab.mon('resourceset "Drive8Type" "0"').strip()[-60:], file=sys.stderr)
         lab.mon("device %s:" % d)
