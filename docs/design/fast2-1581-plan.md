@@ -7,6 +7,10 @@ Owner lane (2026-12-11): 1581 in scope for the KERNAL PRG: investigate, plan, ex
 - `srv81.s` (lab, `fast2.md` "srv81 measured"): reads whole sides through the ROM's READ job, 20.4 ms a block on hardware, 12,451 B/s raw. W2 ATN up-link, h4 host, the dirty-cache TRKWRT first, sector 40 and up refused. `sil81.s`, `mute81.s`, `busscan.s` (1541/1581 signatures, hardware-checked).
 - The hook (`hookins.s`, `hookres.s`, `ld.s`, `srv5.s`) is 1541 only and has **no drive-type check**: `kboot` M-Ws a 1541 boot.s into a 1581's `$0500` and M-Es it.
 
+## Baseline (S1, measured 2026-12-12)
+
+DTB 1.1, JiffyDOS KERNAL, the 1581 clone (JiffyDOS 6.0 ROM) as device 8 by software renumber, no hook (`tools/hw/dtbhw.py --no-hook --drive81`, NTSC-50, freshly formatted disk, bytes right): **LOAD 5,838 B/s (7.7 s), SAVE 1,881 B/s (23.9 s)**. So LOAD needs +13% over JiffyDOS to reach 6,600, and SAVE is only 6% under its 2,000 floor with the ROM's own JiffyDOS SAVE. The SAVE floor is nearly a tuning job; the LOAD floor needs the srv81 path.
+
 ## Steps, each gated by a number
 
 1. **S0, guard (small, do first, benefits every user).** In `kboot`, before the M-W: M-R `$E5C6` and `$A6E9`; `$34` and `$80`-class values are the 1541 family, anything else goes to the ROM's LOAD/SAVE untouched (`hpass`, `hsv` path). Gate: VICE with a 1581 as device 8 (Hook class variant: ROM LOAD completes, bytes right, rst names the reason) and the physical 1541 unchanged (DTB). Cost: bytes in the hook's resident or under-I/O area, both full; measure, say so before spending.
