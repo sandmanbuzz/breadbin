@@ -1,0 +1,27 @@
+# fast2 on the 1581: plan (2026-12-12)
+
+Owner lane (2026-12-11): 1581 in scope for the KERNAL PRG: investigate, plan, execute. Floors by DTB 1.1: LOAD 6,600 B/s, SAVE 2,000 B/s. Reference: 1581 with JiffyDOS LOAD 6,515 B/s (the article in `fast2.md`), our JiffyDOS LOAD on the FNX-1591 5,935 to 6,546 B/s, so 6,600 is JiffyDOS parity. The 1541 lane (8,000+ LOAD, about 3,080 SAVE) is landed and is not touched here.
+
+## What exists
+
+- `srv81.s` (lab, `fast2.md` "srv81 measured"): reads whole sides through the ROM's READ job, 20.4 ms a block on hardware, 12,451 B/s raw. W2 ATN up-link, h4 host, the dirty-cache TRKWRT first, sector 40 and up refused. `sil81.s`, `mute81.s`, `busscan.s` (1541/1581 signatures, hardware-checked).
+- The hook (`hookins.s`, `hookres.s`, `ld.s`, `srv5.s`) is 1541 only and has **no drive-type check**: `kboot` M-Ws a 1541 boot.s into a 1581's `$0500` and M-Es it.
+
+## Steps, each gated by a number
+
+1. **S0, guard (small, do first, benefits every user).** In `kboot`, before the M-W: M-R `$E5C6` and `$A6E9`; `$34` and `$80`-class values are the 1541 family, anything else goes to the ROM's LOAD/SAVE untouched (`hpass`, `hsv` path). Gate: VICE with a 1581 as device 8 (Hook class variant: ROM LOAD completes, bytes right, rst names the reason) and the physical 1541 unchanged (DTB). Cost: bytes in the hook's resident or under-I/O area, both full; measure, say so before spending.
+2. **S1, baseline.** DTB 1.1 on the FNX-1591 as device 8 with JiffyDOS KERNAL: LOAD and SAVE as the rig reads them today. Needs hardware setup (owner: the FNX as device 8, the 1541 off the bus or renumbered) and the ultimate lock. Gate: two numbers to beat.
+3. **S2, LOAD on the 1581.** The planner is 1541-shaped (zones, interleave guesses, the predicted-last sector, the rescue). On a 1581 a command can name a whole side's 20 sectors and the cache answers in any order, so the planner shrinks to: read the chain by whole-side commands, send only the sectors the file uses, with block 0 and the directory in the first command. Boot upload is srv81 plus tables (smaller than srv5). Gate: VICE `Srv81`-style hook test, then DTB at or over 6,600 B/s on hardware, bytes exact (`saverep`-style whole-disk check on a 1581).
+4. **S3, SAVE on the 1581.** Open design: write through the ROM's job queue (fill the cache with the file's sectors of a side, one TRKWRT, then BAM and directory by the DOS or ours). Gate: byte-exact read-back, DTB SAVE at or over 2,000 B/s. Needs research on the DOS's BAM update path and which sector order the 1581 DOS allocates (interleave) so `LOAD` by the ROM reads the file back.
+5. **S4, fit.** One hook that dispatches by drive type, within the byte budget (`make size`-style ledger for the PRG); if the two servers do not fit the resident area together, the 1581 server uploads only when seen (it is a drive-side upload, not host bytes).
+
+## Risks and open questions
+
+- Device number: the hook is hardwired to device 8; the FNX-1591 is device 10 today. Hardware runs need it as 8.
+- Hook bytes: the resident and under-I/O areas are full (a few bytes free). A dispatch by type is host bytes. Check what the Opus pass freed on the landed tree before promising S2.
+- JiffyDOS on the 1581 changes the DOS ROM's internal addresses? Stated byte-identical for the READ path in the stock and FNX ROMs (`fast2.md`); check the dirty-cache and job addresses on both.
+- A mixed bus (1541 as 8, 1581 as 9, or the reverse) is S4's problem; S0 decides by the device the LOAD names.
+
+## First action
+
+S0 as its own commit on `loader/int`, VICE-gated. S1 when the owner can put the FNX on device 8; I will ask rather than assume.
