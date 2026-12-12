@@ -1807,8 +1807,11 @@ class Srv81(Srv5):
                         blk[::-1] == img[o:o + 256]), file=sys.stderr)
         return bad
 
-    def lab81(self, tag):
+    def lab81(self, tag, put=None):
         img = rand_d81(81)
+        if put:
+            img = bytearray(img)
+            put(img)
         path = os.path.join(ROOT, "build", "lab_%s%d.d81" % (tag, self.DEV))
         with open(path, "wb") as f:
             f.write(img)
@@ -1885,6 +1888,58 @@ class Srv81(Srv5):
             pc = Sil.pc_of(self, lab, self.DEV)
             print("drive %d after QUIT: pc $%04x" % (self.DEV, pc), file=sys.stderr)
             self.assertGreaterEqual(pc, 0x8000, "QUIT: the drive back in its ROM")
+        finally:
+            lab.close()
+
+    def test_load(self):
+        """Op 3, LOAD by name (srv81.s ld3): the directory (a second block, a deleted entry and a SEQ with the
+        same name before it), the chain across tracks and sides in two interleaves, a name that is not there
+        and a file of one block; every record against the image, the $FF record last (hk 0, or the 1581's
+        header-not-found), and the chain's blocks in order. At most 50 blocks a file here: the lab's h4 keeps its
+        record headers at an 8-bit index (51 records); the host module's end-to-end test takes the long ones."""
+        c = self.build()
+        files = {}
+
+        def put(img):
+            d81_put(img, b"BIG", 2, (60, 0), 1, 0)          # a SEQ of the same name, and a scratched PRG, first
+            d81_put(img, b"BIG", 2, (61, 0), 1, 1)
+            o = d81_offset(40, 3)
+            img[o + 2] = 0x81
+            img[o + 32 + 2] = 0x02
+            files.update({b"BIG": d81_put(img, b"BIG", 50, (1, 25), 1, 2),
+                          b"SKEW": d81_put(img, b"SKEW", 40, (30, 7), 7, 3),
+                          b"ONE": d81_put(img, b"ONE", 1, (79, 3), 1, 7),
+                          b"LAST9": d81_put(img, b"LAST9", 9, (5, 0), 1, 9)})
+        lab, img = self.lab81("srv81l", put)
+        try:
+            self.boot81(lab, c, tries=3)
+            for name, chain in files.items():
+                t0 = time.time()
+                ok, res, recs, per = self.read(lab, c, self.cmd81(3, 0, list(name)), len(chain) + 1)
+                print("LOAD %s: %d records, %.1f ms a block (%.1f s)" % (name, len(recs), per, time.time() - t0),
+                      file=sys.stderr)
+                self.assertTrue(ok and res == 0, "%s: stuck (res %d)" % (name, res))
+                self.assertEqual(recs[-1][0], FFSEC, "%s: the $FF record" % name)
+                self.assertEqual((recs[-1][3]), 0, "%s: its status" % name)
+                self.assertEqual(len(recs) - 1, len(chain), "%s: blocks" % name)
+                for i, ((t, s_), r) in enumerate(zip(chain, recs)):
+                    o = d81_offset(t, s_)
+                    x = 0
+                    for b in r[2]:
+                        x ^= b
+                    self.assertTrue(r[2] == bytes(img[o:o + 256]) and r[1] == x and r[3] == 0,
+                                    "%s block %d (%d/%d)" % (name, i, t, s_))
+            for name in (b"NONE", b"BI", b"BIGG", b"A" * 16):
+                ok, res, recs, _ = self.read(lab, c, self.cmd81(3, 0, list(name)), 1)
+                self.assertTrue(ok and res == 0)
+                self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "%s" % name)
+                self.assertEqual(recs[0][3], 2, "%s: header not found" % name)
+            for kw in (dict(n=0), dict(n=17)):
+                ok, res, recs, _ = self.read(lab, c, self.cmd81(3, 0, list(b"BIG"), **kw), 1)
+                self.assertTrue(ok and res == 0)
+                self.assertEqual([r[:2] for r in recs], [(FFSEC, 0)], "bad command %s" % kw)
+            ok, res, _, _ = self.read(lab, c, self.cmd81(0, 0, []), 0)
+            self.assertTrue(ok and res == 0, "QUIT")
         finally:
             lab.close()
 
@@ -1970,6 +2025,46 @@ def blank_d81(name=b"LAB9", ident=b"L9"):
     o = d81_offset(40, 3)
     img[o:o + 2] = b"\x00\xff"
     return bytes(img)
+
+
+def d81_put(img, name, nblk, first, step, entry=0, ilv=None):
+    """A closed PRG of nblk random blocks in a D81 image (the BAM left as it was): a chain from first (t, s) that
+    takes step sectors a block (mod 40) and the next track when it wraps; the directory entry in 40/3 (entry
+    0-7; entries 8 and up go to a second directory block at 40/4, linked); returns the chain's (t, s). The last block's
+    link is (0, n + 1) for n data bytes (here 77)."""
+    import random
+    rnd = random.Random(sum(name))
+    chain, (t, s) = [], first
+    used = {(t, s)}
+    for i in range(nblk):
+        chain.append((t, s))
+        s = (s + step) % 40
+        t_next = t + 1 if s < step else t
+        t = 81 - 1 if t_next > 80 else t_next
+        while (t, s) in used or t == 40:
+            s = (s + 1) % 40
+            if s == 0:
+                t = t + 1 if t < 80 else 1
+        used.add((t, s))
+    for i, (t, s) in enumerate(chain):
+        o = d81_offset(t, s)
+        blk = bytes(rnd.randrange(256) for _ in range(256))
+        if i + 1 < nblk:
+            img[o:o + 256] = bytes(chain[i + 1]) + blk[2:]
+        else:
+            img[o:o + 256] = bytes([0, 78]) + blk[2:]
+    blk = 3 if entry < 8 else 4
+    o = d81_offset(40, blk)
+    if blk == 4:
+        img[d81_offset(40, 3):d81_offset(40, 3) + 2] = bytes([40, 4])
+        img[o:o + 2] = b"\x00\xff"
+    e = o + 32 * (entry % 8)
+    img[e + 2:e + 32] = bytes(30)
+    img[e + 2] = 0x82
+    img[e + 3:e + 5] = bytes(chain[0])
+    img[e + 5:e + 21] = name.ljust(16, b"\xa0")
+    img[e + 30:e + 32] = nblk.to_bytes(2, "little")
+    return chain
 
 
 def d81_offset(t, s):
