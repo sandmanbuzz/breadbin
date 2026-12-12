@@ -56,13 +56,13 @@ def dtb_prg():
         return d64_file(z.read("dtb11.d64"), b"DTB")
 
 
-def hook_build():
+def hook_build(h81=False):
     import ldtool
-    return ldtool.build(loadkit.test_file(), b"X", hook=True, ldname=b"H", k=10)
+    return ldtool.build(loadkit.test_file(), b"X", hook=True, ldname=b"H", k=10, h81=h81)
 
 
-def hook_prg():
-    return hook_build()["prg"]
+def hook_prg(h81=False):
+    return hook_build(h81)["prg"]
 
 
 def screen(u):
@@ -130,7 +130,7 @@ def session(u, a, log, sleep):
     if a.no_hook:
         u.reset()
     else:
-        u.run_prg(hook_prg())
+        u.run_prg(hook_prg(a.drive81))
     sleep(5)
     vector = u.readmem(0x0330, 2)
     log("ILOAD $%02x%02x" % (vector[1], vector[0]))
@@ -139,9 +139,10 @@ def session(u, a, log, sleep):
     if (vector == HOOK) == a.no_hook:
         raise loadkit.Refused("ILOAD is not what this run needs: the hook did not install, or was left over")
     if a.drive81:
-        line(u, 'open15,8,15:print#15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15', sleep)
-        line(u, 'open15,10,15:print#15,"u0>"+chr$(8):close15', sleep)
-        sleep(3)
+        if not a.no_renum:
+            line(u, 'open15,8,15:print#15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15', sleep)
+            line(u, 'open15,10,15:print#15,"u0>"+chr$(8):close15', sleep)
+            sleep(3)
         line(u, 'new', sleep)
         line(u, '10 open15,8,15:print#15,"m-r"+chr$(233)+chr$(166)+chr$(1)', sleep)   # a line is 80 characters at most
         line(u, '20 get#15,a$:print"dev8:"a$:close15', sleep)
@@ -195,6 +196,7 @@ def main(argv=None):
     ap.add_argument("--load-wait", type=int, default=180)   # the stock ROM's LOAD takes two minutes
     ap.add_argument("--out", default=os.path.join(loadkit.ROOT, "build", "dtbhw"))
     ap.add_argument("--drive81", action="store_true", help="the 1581 clone (10) becomes device 8 and the 1541 (8) device 9, in software, after the last reset (renum81.py)")
+    ap.add_argument("--no-renum", action="store_true", help="with --drive81: the 1581 is already device 8 (no renumbering)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if not a.dry_run:
