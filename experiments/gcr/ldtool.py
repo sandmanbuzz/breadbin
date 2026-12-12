@@ -285,13 +285,11 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
             f.write(fast)
         if h81:
             from test_gcr_drive import build_org
-            from test_gcr_write import tabs81
             srv, sorg, _ = build_org(os.path.join(LAB, "srv81.s"), tmp, ())
             assert sorg == 0x0300, "ld: srv81 at $0300"
-            lo, hi = tabs81()
             srv = bytes(srv).ljust((len(srv) + 31) // 32 * 32, b"\0")
             with open(os.path.join(tmp, "ld_s81.bin"), "wb") as f:
-                f.write(srv + lo + hi)
+                f.write(srv)
             with open(os.path.join(tmp, "s81.inc"), "w") as f:
                 f.write("S81C = %d\n" % (len(srv) // 32))
         with open(os.path.join(tmp, "ldres.inc"), "w") as f:

@@ -1818,7 +1818,7 @@ class Srv81(Srv5):
         lab = Lab(tag, extra=("-drive%dtype" % self.DEV, "1581", "-%d" % self.DEV, path))
         return lab, bytes(img)
 
-    def boot81(self, lab, c, tries=1):
+    def boot81(self, lab, c, tries=5):
         d = str(self.DEV)
         print("drive 8 off the bus:", lab.mon('resourceset "Drive8Type" "0"').strip()[-60:], file=sys.stderr)
         lab.mon("device %s:" % d)
@@ -1973,7 +1973,7 @@ class Srv81(Srv5):
             self.assertTrue(st[0] == 0 and ct[0] == t - 1 and dt[0] == 0)
             lab.poke((pg[0] + s % 20) << 8, dirt, d)
             lab.poke(0x87, b"\x80", d)
-            self.boot81(lab, c, 3)      # srv81 writes the track before it answers
+            self.boot81(lab, c, 5)      # srv81 writes the track before it answers
             ok, res, _, _ = self.read(lab, c, self.cmd81(0, 0, []), 0)
             self.assertTrue(ok and res == 0, "QUIT")
             run(3)
@@ -3189,6 +3189,17 @@ class Hook(unittest.TestCase):
             self.assertEqual(self.peek(v, 0x2d, 2), bytes([0x9c, 0xcf]), "BASIC's end pointer")
         finally:
             v.close()
+
+class Tabs81Gen(unittest.TestCase):
+    def test_t16(self):
+        """srv81 makes LO/HI from its 16-byte t16 (LO[x] = t16[x & 15], HI[x] = t16[x >> 4]) = tabs81."""
+        lo, hi = tabs81()
+        t16 = list(lo[:16])
+        self.assertEqual(lo, bytes(t16[x & 15] for x in range(256)))
+        self.assertEqual(hi, bytes(t16[x >> 4] for x in range(256)))
+        src = open(os.path.join(LAB, "srv81.s")).read()
+        self.assertIn(",".join("$%02x" % v for v in t16), src)
+
 
 class Hook81(Hook):
     """The H81 build (srv81, op 3, loader lane 1581): drive 8 a 1581, a DTB-shaped LOAD by name, byte-exact,

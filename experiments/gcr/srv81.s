@@ -51,6 +51,7 @@ start:  sei
         lda #0
         sta PB                  ; lines released, ATNA and fast serial off
         sta ck
+        jsr gen
         lda DIRTY               ; the track cache dirty (b7): written back by the controller before it
         bpl s1                  ; leaves the track, but not by a reset (QUIT, the C64's): TRKWRT it now
         ldx CTRK
@@ -477,25 +478,44 @@ i2:     wait 22
 hi:     .repeat 16, n
         .byte n << 4
         .endrepeat
-t:      .byte 0
-sp0:    .byte 0
-ix:     .byte 0
-secp:   .byte 0
-ck:     .byte 0
-hk:     .byte 0
-ctk:    .byte 0             ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
-ltk:    .byte 0             ; the chain's next T/S, the blocks sent
-ds:     .byte 0
-off:    .byte 0
-nt:     .byte 0
-ns:     .byte 0
-nc:     .byte 0
-side:   .byte 0             ; the side the last job read into the cache this command ($FF: none)
-cmdb:
+VARS  = $0800              ; variables: not in the image (the upload and the pokes stop at the code)
+t     = VARS + 0
+sp0   = VARS + 1
+ix    = VARS + 2
+secp  = VARS + 3
+ck    = VARS + 4
+hk    = VARS + 5
+ctk   = VARS + 6  ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
+ltk   = VARS + 7  ; the chain's next T/S, the blocks sent
+ds    = VARS + 8
+off   = VARS + 9
+nt    = VARS + 10
+ns    = VARS + 11
+nc    = VARS + 12
+side  = VARS + 13  ; the side the last job read into the cache this command ($FF: none)
+cmdb  = VARS + 14
 op    = cmdb
 trk   = cmdb + 1
 nwant = cmdb + 3
 want  = cmdb + 4
-        .res CMDN
+gen:    tax                     ; LO[x] = t16[x & 15], HI[x] = t16[x >> 4]: made here, not uploaded (tabs81 is the check)
+gt:     txa
+        and #15
+        tay
+        lda t16,y
+        sta LO,x
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        lda t16,y
+        sta HI,x
+        inx
+        bne gt
+        rts
 end:
 .assert end <= LO, error, "srv81: code runs into LO"
+; the send's nibble table: 15 xor the nibble's bits reversed (the lines rd_perm(U) pulls, per flip)
+t16:    .byte $0f,$07,$0d,$05,$0b,$03,$09,$01,$0e,$06,$0c,$04,$0a,$02,$08,$00

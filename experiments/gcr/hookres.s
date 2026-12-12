@@ -520,7 +520,7 @@ k81g:   dec k8n
         bne k81b
         inc k8s
         lda k8s
-        cmp #3
+        cmp #1
         bne k81a
         lda #3                  ; M-E $0300
         sta cme + 4
@@ -593,9 +593,9 @@ k81k:   lda pat - 1,x
         sta $af
         jmp rq81
 k81z:   jmp fback
-; the upload's pieces: code ($0300), LO ($0900), HI ($0A00)
-s8d:    .byte 3, 9, 10
-s8n:    .byte S81C, 8, 8
+; the upload's pieces: code ($0300); the tables LO/HI the drive makes
+s8d:    .byte 3
+s8n:    .byte S81C
 .endif
 
 ; kcmd: LISTEN 8, SECOND 15, Y bytes of ctab from X, UNLISTEN (kcmd2: no UNLISTEN). Carry set: no device.
