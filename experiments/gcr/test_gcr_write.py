@@ -3226,6 +3226,46 @@ class Hook81(Hook):
             v.close()
 
 
+    def dump8(self, v, a=0, b=0x1fff):
+        out = v._cmd("m 8:%04x 8:%04x" % (a, b), timeout=60)
+        mem = {}
+        for m in re.finditer(r">8:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})", out):
+            for i, h in enumerate(m.group(2).split()):
+                mem[int(m.group(1), 16) + i] = int(h, 16)
+        return bytes(mem.get(x, 0) for x in range(a, b + 1))
+
+    def test_dos81(self):
+        """The RTS-return QUIT leaves the DOS's BAM ($0A00, $0B00: our table and BLK use those pages) as it was:
+        srv81 reads track 40 sectors 1, 2 back. The diff of $0000-$1FFF is printed for the record."""
+        v, r, prg = self.start("d81", d81=True)
+        L = r["labels"]
+        try:
+            pre = self.dump8(v)
+            for sig in (b"\x28\x02\x44\xbb", b"\x28\x03\x44"):
+                print("sig %s before at %s" % (sig.hex(), [hex(i) for i in range(len(pre)) if pre[i:i + len(sig)] == sig]), file=sys.stderr)
+            self.poke(v, L["rst"], b"\xee")
+            rec = self.step(v, L, secs=900)
+            self.assertEqual(rec["rst"], 0)
+            post = self.dump8(v)
+            bam0 = pre[0x0a00:0x0c00]
+            hd = lambda m: "%s | %s" % (m[0x0a00:0x0a08].hex(" "), m[0x0b00:0x0b08].hex(" "))
+            print("bam before: %s" % hd(pre), file=sys.stderr)
+            self.assertEqual(post[0xa00:0xc00], bam0, "the DOS's BAM ($0A00, $0B00) after the LOAD: %s" % hd(post))
+            rec = self.step(v, L, name=b"NOSUCH", secs=300)
+            print("LOAD NOSUCH rec: rst %d c %d st %d" % (rec["rst"], rec["c"], rec["st"]), file=sys.stderr)
+            post2 = self.dump8(v)
+            self.assertEqual(post2[0xa00:0xc00], bam0, "the BAM after a ROM LOAD that misses: %s" % hd(post2))
+            d = [i for i in range(len(pre)) if pre[i] != post[i]]
+            runs = []
+            for i in d:
+                if runs and i - runs[-1][1] <= 8:
+                    runs[-1][1] = i
+                else:
+                    runs.append([i, i])
+            print("diff runs: %s" % " ".join("%04x-%04x" % tuple(x) for x in runs), file=sys.stderr)
+        finally:
+            v.close()
+
 
 class HookRes(Hook):
     """RES lab: srv5 stays resident after the hook's LOAD (no QUIT); any foreign ATN hands the drive back to

@@ -544,6 +544,19 @@ gt:     txa
         rts
 q0:     lda trk
         beq qrs
+        lda #40                 ; QUIT, trk 1: the DOS's BAM (buffers 7 and 8: $0A00, $0B00 = our table and BLK) read back, the disk's
+        sta $19                 ; track 40 sectors 1, 2 (the 1581's BAM is those two blocks as they are)
+        sta JOBT
+        lda #1
+        sta $1a
+        lda #2
+        sta JOBS
+        lda #$80
+        sta $09
+        ldx #7
+        jsr STROBE
+        lda #$80
+        jsr job
         lda #$10                ; QUIT, trk 1: back to the DOS, which M-E came from (its stack, PB: the ATN acknowledge
                                 ; enable on, as the idle DOS has it ($4001 reads $50), the ATN interrupt)
         sta PB
