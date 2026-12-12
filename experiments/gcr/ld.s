@@ -1557,9 +1557,12 @@ fb7:    jmp aex
 ; its self-test where the drive's ROM is a stock one (quit5's guard), else the stock reset (fast2.md, lane
 ; G). LD's is srv5's op 0 (qframe), the stock reset: quit5's 146 bytes would cost LD a page of file room.
 .ifdef H81
-quit:   ldy #0                  ; srv81's op 0 (the drive's reset): all zero, its check
+quit:   ldy #0                  ; srv81's op 0, trk 1 (back to the DOS by RTS): its check
         tya
         jsr mc4
+        lda #1
+        sta cmdb + 1
+        jsr mc5
         lda #0
         sta nblk
         jmp prd

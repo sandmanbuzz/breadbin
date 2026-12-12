@@ -44,6 +44,8 @@ WANT_MAX = 21
         .org $0300
 start:  sei
         cld
+        lda PB
+        sta pb0
         tsx                     ; the DOS's stack, kept: its buffer table is at $01F1-$01F9, the page's top
         stx sp0
         lda #$10
@@ -183,7 +185,7 @@ cx:     eor cmdb,x
         bne bad
         lda op
         bne c3
-        jmp ($fffc)             ; QUIT: the drive's reset
+        jmp q0
 c3:     lsr
         bcc bad                 ; write: not yet
         beq rd
@@ -498,6 +500,7 @@ op    = cmdb
 trk   = cmdb + 1
 nwant = cmdb + 3
 want  = cmdb + 4
+pb0   = cmdb + CMDN         ; the DOS's PB at entry
 gen:    tax                     ; LO[x] = t16[x & 15], HI[x] = t16[x >> 4]: made here, not uploaded (tabs81 is the check)
 gt:     txa
         and #15
@@ -515,6 +518,18 @@ gt:     txa
         inx
         bne gt
         rts
+q0:     lda trk
+        beq qrs
+        lda pb0                 ; QUIT, trk 1: back to the DOS, which M-E came from (its stack, PB, the ATN interrupt)
+        sta PB
+        lda ICR                 ; the ATN edges seen meanwhile
+        lda #$90
+        sta ICR
+        ldx sp0
+        txs
+        cli
+        rts
+qrs:    jmp ($fffc)             ; QUIT, trk 0: the drive's reset
 end:
 .assert end <= LO, error, "srv81: code runs into LO"
 ; the send's nibble table: 15 xor the nibble's bits reversed (the lines rd_perm(U) pulls, per flip)
