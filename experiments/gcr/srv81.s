@@ -184,8 +184,12 @@ cx:     eor cmdb,x
         bne c3
         jmp ($fffc)             ; QUIT: the drive's reset
 c3:     lsr
-        bcc bad                 ; LOAD/write: not yet
-        ldy nwant               ; READ: nwant 1-21, trk 1-80
+        bcc bad                 ; write: not yet
+        beq rd
+        cmp #1
+        bne bad
+        jmp ld3                 ; op 3: LOAD, the name in want (nwant 1-16)
+rd:     ldy nwant               ; READ: nwant 1-21, trk 1-80
         dey
         cpy #WANT_MAX
         bcs bad
@@ -245,6 +249,153 @@ cs:     eor BLK,x
         lda #>BLK
         jsr send
         jmp idle
+; op 3, LOAD: the name (nwant 1-16 bytes of want, exact: the host takes the ROM's LOAD for a pattern) in the
+; directory (40/3 and its links), a closed PRG; then its chain, every block as a record (its links are in it:
+; the host stops at the one whose track is 0), at most 255; then the $FF record (hk 0, or the job's status; a
+; name not found or a broken chain: hk 2, the 1581's header-not-found)
+ldb:    jmp bad
+ldt:    jmp terr
+ld3:    ldy nwant
+        beq ldb
+        cpy #17
+        bcs ldb
+        lda #40
+        sta ctk
+        sta ltk
+        lda #3
+        sta ds
+        lda #$ff
+        sta side
+ld4:    lda ds
+        jsr getb
+        bcs ldt
+        sta dp1 + 2
+        sta dp2 + 2
+        sta dp3 + 2
+        sta dp4 + 2
+        sta dp7 + 2
+        ldx #0
+        stx off
+ld5:    ldy off
+dp1:    lda $ff02,y
+        and #$8f
+        cmp #$82                ; a closed PRG
+        bne ld8
+        tya
+        clc
+        adc #5
+        tay
+        ldx #0
+ld6:    cpx nwant
+        bcs ld7
+dp3:    lda $ff00,y
+        cmp want,x
+        bne ld8
+        inx
+        iny
+        bne ld6                 ; always (the entry's name is in the block)
+ld7:    cpx #16                 ; the name's rest is padding
+        bcs ld9
+dp4:    lda $ff00,y
+        cmp #$a0
+        bne ld8
+        inx
+        iny
+        bne ld7                 ; always
+ld8:    lda off
+        clc
+        adc #32
+        sta off
+        bne ld5
+dp2:    lda $ff00               ; the block's link: the next directory block, or the end (track 0)
+        beq ldn
+        sta ctk
+dp7:    lda $ff01
+        sta ds
+        bne ld4                 ; (track 0 is the end; a link to sector 0 is no directory)
+ldn:    lda #2                  ; not found
+        jmp terr
+ld9:    ldy off                 ; the first block of the file: its T/S
+        lda dp1 + 2
+        sta dp5 + 2
+        sta dp6 + 2
+dp5:    lda $ff03,y
+        sta nt
+dp6:    lda $ff04,y
+        sta ns
+        lda #$ff
+        sta ltk                 ; the chain's first track is not the directory's (40): the cache is no help
+        sta side
+        lda #0
+        sta nc
+lc:     lda nt
+        beq ldn                 ; the chain ends before a block (a file of no blocks)
+        cmp #81
+        bcs ldn
+        sta ctk
+        cmp ltk
+        beq lc1
+        sta ltk
+        ldx #$ff
+        stx side                ; a new track: the cache is another track's
+lc1:    lda ns
+        jsr getb
+        bcc lc2
+        jmp terr
+lc2:
+        sta lp1 + 2
+        sta lp2 + 2
+        ldy #0
+lp1:    lda $ff00,y
+        sta nt
+        iny
+lp2:    lda $ff00,y
+        sta ns
+        lda lp1 + 2
+        ldx #0
+        stx ck
+        stx hk
+        jsr send                ; (secp: the sector, getb)
+        lda nt
+        beq lde                 ; the last block
+        inc nc
+        bne lc                  ; 255 blocks at most (a longer chain: no end, the host takes the ROM's LOAD)
+lde:    lda #0
+        sta hk
+        jmp cz                  ; the $FF record, ck 0, hk 0
+
+; getb: sector A of track ctk (A 0-39): carry clear, A the block's page (the track cache's after a hit, BLK after
+; a job); carry set, A the status (the 1581's header-not-found for a sector 40 up: the ROM's READ would not
+; refuse it). The cache is the side's: side the one cached (ltk's), $ff none
+getb:   sta secp
+        cmp #40
+        bcs gb9
+        ldx #0
+        cmp #20
+        bcc gb0
+        sbc #20
+        inx                     ; X: the side, A: the sector on it
+gb0:    cpx side
+        bne gb1
+        clc
+        adc CACHE               ; a hit: the page the ROM's hit would copy from
+        clc
+        rts
+gb1:    stx side
+        lda secp
+        sta JOBS
+        lda ctk
+        sta JOBT
+        lda #$80
+        jsr job
+        bne gb8
+        lda #>BLK
+        clc
+        rts
+gb9:    lda #2
+gb8:    sec
+        rts
+
 moff:   lda #$8a                ; motor off; the DOS's drive state too (MOTOFFI leaves it: the next READ
         jsr job                 ; would skip the spin-up and wait on the 1770 forever). Returns A = 0
         lda #0
@@ -332,6 +483,13 @@ ix:     .byte 0
 secp:   .byte 0
 ck:     .byte 0
 hk:     .byte 0
+ctk:    .byte 0             ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
+ltk:    .byte 0             ; the chain's next T/S, the blocks sent
+ds:     .byte 0
+off:    .byte 0
+nt:     .byte 0
+ns:     .byte 0
+nc:     .byte 0
 side:   .byte 0             ; the side the last job read into the cache this command ($FF: none)
 cmdb:
 op    = cmdb

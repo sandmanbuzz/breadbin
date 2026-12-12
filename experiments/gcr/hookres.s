@@ -100,7 +100,17 @@ hm6b:
         lda #11
         sta rst
         bne hpv
-hm9:    lda $d015               ; ours from here: the screen and the sprites off for the LOAD or SAVE (no bad
+hm9:
+.ifdef RES
+        lda hrs                 ; srv5 resident: drive 8 is a 1541 (it ran srv5)
+        bne hm9z
+.endif
+        jsr hty                 ; not a 1541 (a 1581 would run boot.s as 6502 code from its buffer RAM): the
+        bcc hm9z                ; original ILOAD or ISAVE, rst 12
+        lda #12
+        sta rst
+        jmp hpv
+hm9z:   lda $d015               ; ours from here: the screen and the sprites off for the LOAD or SAVE (no bad
         ldx #$7f                ; (the keyboard's RUN/STOP row, whatever the caller left there: hstop, sv's v_sdg)
         stx $dc00
         sta hd15                ; lines, no sprite DMA: zone 3 reads in 3 revolutions, not 4); hout puts them
@@ -415,6 +425,25 @@ kbf:    lda $90
         sta kst + 1
         sec
         rts
+; hty: M-R $E5C6, 1 (the DOS ROM's version digit: '4' on the 1541 family, hardware-notes busscan). C set: drive 8
+; is not a 1541, or did not answer
+hty:    ldx #cmt - ctab
+        ldy #6
+        jsr kcmd
+        bcs hty1
+        jsr ktalk
+        jsr acp
+        sta hid
+        jsr unt
+        lda $90
+        and #$bf
+        bne hty1
+        lda hid
+        cmp #'4'
+        clc                     ; (not the flags the cmp set)
+        beq hty2                ; C clear: a 1541
+hty1:   sec
+hty2:   rts
 ; kcmd: LISTEN 8, SECOND 15, Y bytes of ctab from X, UNLISTEN (kcmd2: no UNLISTEN). Carry set: no device.
 kcmd:   jsr kcmd2
         bcs kc9
@@ -463,6 +492,7 @@ ci0:    .byte "I0"
 cmr:    .byte "M-R", $22, $00, 1
 cmw:    .byte "M-W", $00, $05, $00
 cme:    .byte "M-E", $00, $05
+cmt:    .byte "M-R", $c6, $e5, 1
 bo:     .byte 0, 0
 bn:     .byte 0, 0
 kst:    .byte 0, 0

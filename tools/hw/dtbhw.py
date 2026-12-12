@@ -138,6 +138,18 @@ def session(u, a, log, sleep):
         raise loadkit.Refused("the KERNAL is still JiffyDOS")
     if (vector == HOOK) == a.no_hook:
         raise loadkit.Refused("ILOAD is not what this run needs: the hook did not install, or was left over")
+    if a.drive81:
+        line(u, 'open15,8,15:print#15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15', sleep)
+        line(u, 'open15,10,15:print#15,"u0>"+chr$(8):close15', sleep)
+        sleep(3)
+        line(u, 'new', sleep)
+        line(u, '10 open15,8,15:print#15,"m-r"+chr$(233)+chr$(166)+chr$(1)', sleep)   # a line is 80 characters at most
+        line(u, '20 get#15,a$:print"dev8:"a$:close15', sleep)
+        line(u, "run", sleep)
+        sleep(6)
+        log("device 8 ($A6E9, 8 = a 1581): %s" % screen(u).strip().split("\n")[-8:])
+        if "dev8:8" not in screen(u).lower().replace(" ", ""):
+            raise loadkit.Refused("device 8 is not the 1581 after the renumber")
     line(u, 'open15,8,15,"n0:dtb run,dr":close15', sleep)
     log("formatting the disk in drive 8, no contact for %d s" % a.format_wait)
     sleep(a.format_wait)
@@ -182,6 +194,7 @@ def main(argv=None):
     ap.add_argument("--save-wait", type=int, default=240)
     ap.add_argument("--load-wait", type=int, default=180)   # the stock ROM's LOAD takes two minutes
     ap.add_argument("--out", default=os.path.join(loadkit.ROOT, "build", "dtbhw"))
+    ap.add_argument("--drive81", action="store_true", help="the 1581 clone (10) becomes device 8 and the 1541 (8) device 9, in software, after the last reset (renum81.py)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if not a.dry_run:
