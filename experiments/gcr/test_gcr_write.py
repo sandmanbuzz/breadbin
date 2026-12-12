@@ -2672,9 +2672,19 @@ class Hook(unittest.TestCase):
         r["img"] = img
         return r, img
 
-    def start(self, tag, gbad=False, badid=False, extra=(), **kw):
+    def start(self, tag, gbad=False, badid=False, extra=(), d81=False, **kw):
         prg = dtb_file()
         r, img = self.image(tag, prg, gbad=gbad, badid=badid, **kw)
+        if d81:     # drive 8 a 1581: H and a plain X on a D81 (the fast path is off the table; the ROM's LOAD runs)
+            img = img[:-4] + ".d81"
+            if os.path.exists(img):
+                os.remove(img)
+            for n, d in ((b"h", r["prg"]), (b"x", prg)):
+                with open(img + "." + n.decode(), "wb") as f:
+                    f.write(d)
+            subprocess.check_call(["c1541", "-format", "lab,l9", "d81", img, "-write", img + ".h", "h", "-write",
+                                   img + ".x", "x"], stdout=subprocess.DEVNULL)
+            extra = ("-drive8type", "1581") + tuple(extra)
         print("hook: H %d bytes (%d blocks), resident $%04x+%d, X %d blocks on tracks %s" % (
             len(r["prg"]), r["ld_blocks"], r["rbase"], r["resident"], r["nblk"],
             sorted({t for t, _ in r["chain"]})), file=sys.stderr)
@@ -3003,6 +3013,20 @@ class Hook(unittest.TestCase):
     def test_drive9_1581(self):
         """A 1581 as drive 9 (the owner's bench has a 1581-compatible on the bus all the time)."""
         self.others("d81", ("-drive9type", "1581", "-9", self.blank(d81=True)), edv=9)
+
+    def test_drive8_1581(self):
+        """A 1581 as drive 8, the only drive (rst 12): hty reads the DOS's signature before kboot, the 1581 is
+        never sent boot.s, and the ROM's LOAD of X is byte-exact, twice."""
+        v, r, prg = self.start("d8_81", d81=True)
+        L = r["labels"]
+        try:
+            for what in ("1581 first", "1581 second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                self.assertEqual(rec["rst"], 12, what + ": the drive-type guard (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+        finally:
+            v.close()
 
     def test_drive11(self):
         """A 1541 as drive 11 (above 8: the probe covers the whole range)."""
