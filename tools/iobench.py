@@ -61,7 +61,7 @@ def run_cell(c, jiffy, warp):
 
 
 def table(results):
-    hdr = ["cell (drive/ROM/kernel/module)", *OPS, "read B/s", "carried", "fell back", "k retry/fail", "jif", "bad"]
+    hdr = ["cell (drive/ROM/kernel/module)", *OPS, "read B/s", "net B/s", "carried", "fell back", "k retry/fail", "jif", "bad"]
     lines = ["| " + " | ".join(hdr) + " |", "|" + "---|" * len(hdr)]
     for c, rc, rows, _ in results:
         by = {r["op"]: r for r in rows}
@@ -75,7 +75,9 @@ def table(results):
         fell = str(tot("fell")) if any("fell" in r for r in tim) else "-"
         jif = by.get("read", {}).get("jif", "-")
         bad = by.get("verify", {}).get("bad", "FAIL" if rc else "-")
-        lines.append(f"| {name(c)} | " + " | ".join(t + [str(by.get("read", {}).get("Bps", "-")), carried, fell,
+        rd, nl = by.get("read"), by.get("null")                    # net: read less null, the exec of cat (same file length)
+        net = str(round(rd["Bps"] * rd["s"] / (rd["s"] - nl["s"]))) if rd and nl and rd.get("Bps") and rd["s"] > nl["s"] else "-"
+        lines.append(f"| {name(c)} | " + " | ".join(t + [str(by.get("read", {}).get("Bps", "-")), net, carried, fell,
                                                            f"{tot('kretry')}/{tot('kfail')}", str(jif), str(bad)]) + " |")
     return "\n".join(lines)
 
