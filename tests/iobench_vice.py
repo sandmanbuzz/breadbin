@@ -5,8 +5,9 @@ One cell per run (no test_ prefix: not in the shards; tools/iobench.py runs the 
     LAB=1 BREADBIN_IOBENCH="drive=1581 mods=d81,fast2" tools/ci/run.sh test-only T="tests.iobench_vice"
     LAB=1 tools/ci/run.sh JIFFY=0 test-only T="tests.iobench_vice"      (the standard-IEC kernel)
 
-The volume under test is on drive 9 (type 1541, 1571 or 1581), mounted at /mnt; drive 8 is the boot disk. The
-fixed file set (built on the host): /big (16,384 bytes, a fixed pseudo-random stream), /e (empty), /d holding 16
+The volume under test is on drive 9 (type 1541, 1571 or 1581), mounted at /mnt; drive 8 is the boot disk. With
+drive=boot the file set is in /bench on the boot disk itself (a 1541 on drive 8, nothing on drive 9). The
+fixed file set (built on the host): /big (8,192 bytes, a fixed pseudo-random stream), /e (empty), /d holding 16
 files of 200 bytes. Operations, in this order (cold after the mount; the kernel's six block buffers are the only
 cache, no REU):
   null      cat /mnt/e                      exec and open only (the programs load from drive 8)
@@ -40,14 +41,16 @@ IMAGE = os.path.join(ROOT, "build", "breadbin.d64")
 PAL_HZ = 985248
 CFG = dict(kv.split("=", 1) for kv in os.environ.get("BREADBIN_IOBENCH", "").split())
 DRIVE = CFG.get("drive", "1541")
+BOOT = DRIVE == "boot"
+D = "/bench" if BOOT else "/mnt"
 MODS = [m for m in CFG.get("mods", "d81" if DRIVE == "1581" else "").split(",") if m]
 WARP = CFG.get("warp", "1") == "1"
-OPS = [("null", "cat /mnt/e", 1),
-       ("walk", "ls -l /mnt/d", 1),
-       ("read", "cat /mnt/big > /dev/null", 1),
-       ("write", "cp /mnt/big /mnt/c;sync", 2),
-       ("readback", "cat /mnt/c > /dev/null", 1)]
-BIG = 16384
+OPS = [("null", f"cat {D}/e", 1),
+       ("walk", f"ls -l {D}/d", 1),
+       ("read", f"cat {D}/big > /dev/null", 1),
+       ("write", f"cp {D}/big {D}/c;sync", 2),
+       ("readback", f"cat {D}/c > /dev/null", 1)]
+BIG = 8192
 NSMALL = 16
 
 
@@ -71,7 +74,14 @@ def make_volume(kind, work):
     for i in range(NSMALL):
         with open(os.path.join(root, "d", f"f{i:02d}"), "wb") as f:
             f.write(bytes((i + j) & 0xFF for j in range(200)))
-    if kind == "1581":
+    if kind == "boot":               # the boot disk, the set under /bench
+        out = os.path.join(work, "boot.d64")
+        img = mkimage.load(IMAGE)
+        fs = mkimage.FS(img)
+        fs.add_tree(root, fs.mkdir(mkimage.ROOT_INO, b"bench"))
+        with open(out, "wb") as f:
+            f.write(img.data)
+    elif kind == "1581":
         out = os.path.join(work, "vol.d81")
         mkimage.build_d81(out, root)
     else:                            # a 1541-format volume (a 1571 reads it in its 1541 mode)
@@ -87,7 +97,7 @@ def drive_rom():
     """jiffy when the ROM VICE is given for drive 9's type is a JiffyDOS image (BREADBIN_CI_JIFFY), else stock."""
     a = shlex.split(os.environ.get("BREADBIN_VICE_ARGS", ""))
     for i, x in enumerate(a[:-1]):
-        if x == "-dos" + DRIVE:
+        if x == "-dos" + ("1541" if BOOT else DRIVE):
             return "jiffy" if "jiffy" in a[i + 1].lower() else os.path.basename(a[i + 1])
     return "stock"
 
@@ -182,16 +192,16 @@ class IOBench(unittest.TestCase):
         work = os.path.join(ROOT, "build", "iobench")
         os.makedirs(work, exist_ok=True)
         vol = make_volume(DRIVE, work)
-        img = os.path.join(work, "boot.d64")
-        shutil.copy(IMAGE, img)
+        img = vol if BOOT else shutil.copy(IMAGE, os.path.join(work, "boot.d64"))
         rom = drive_rom()
         b = None
-        with Vice(img, warp=WARP, extra=["-drive9type", DRIVE, "-9", vol]) as v:
+        with Vice(img, warp=WARP, extra=[] if BOOT else ["-drive9type", DRIVE, "-9", vol]) as v:
             v.wait_shell()
             b = Bench(v)
             for m in MODS:
                 self.assertEqual(v.run("mod load /lib/km/" + m), "", m)
-            self.assertEqual(v.run("mount 9 /mnt"), "")
+            if not BOOT:
+                self.assertEqual(v.run("mount 9 /mnt"), "")
             b.find_mods()
             cell = dict(drive=DRIVE, rom=rom, kernel="jiffy" if "io_jif" in b.k else "std",
                         mods="+".join(m for m in MODS if m != "d81") or "-", warp=int(WARP))
@@ -201,6 +211,8 @@ class IOBench(unittest.TestCase):
                 c1 = b.counters()
                 row = dict(cell, op=name, s=round(cyc / PAL_HZ, 3))
                 row.update({key: c1[key] - c0[key] for key in c1})
+                for name_, (base, lbl) in b.mods.items():     # the module's per-drive state after the op (drive 8: [0], 9: [1])
+                    row["state"] = "%02x" % v.mem(base + lbl["state"] + (0 if BOOT else 1), base + lbl["state"] + (0 if BOOT else 1))[0]
                 if "io_jif" in b.k:
                     row["jif"] = int(not v.mem(b.k["io_jif"], b.k["io_jif"])[0] & 0x80)
                 if name == "read":
@@ -209,9 +221,10 @@ class IOBench(unittest.TestCase):
                 self.assertNotIn("rror", out, cmd)
                 if name == "walk":
                     self.assertEqual(len([ln for ln in out.splitlines() if ln.strip()]), NSMALL, out)
-            self.assertEqual(v.run("umount /mnt"), "")
+            if not BOOT:
+                self.assertEqual(v.run("umount /mnt"), "")
         fs = mkimage.FS(mkimage.load(vol))
-        got = fs.read_file(fs.lookup("/c"))
+        got = fs.read_file(fs.lookup(("/bench" if BOOT else "") + "/c"))
         bad = sum(1 for x, y in zip(got, big_data()) if x != y) + abs(len(got) - BIG)
         print("IOBENCH " + json.dumps(dict(cell, op="verify", bad=bad)), file=sys.stderr, flush=True)
         self.assertEqual(bad, 0)

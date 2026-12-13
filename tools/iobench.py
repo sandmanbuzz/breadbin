@@ -6,7 +6,7 @@
     tools/iobench.py --list                the cells and nothing else
     tools/iobench.py --jsonl out.jsonl     also keep every IOBENCH row
 
-A cell is a drive type on drive 9 (1541, 1571, 1581), a ROM set (stock; jiffy = BREADBIN_CI_JIFFY's JiffyDOS
+A cell is a drive type on drive 9 (1541, 1571, 1581) or the boot 1541 itself (boot), a ROM set (stock; jiffy = BREADBIN_CI_JIFFY's JiffyDOS
 KERNAL and drive ROMs, from --jiffy, default ~/.cache/breadbin-ci/jiffy), a kernel (JIFFY=1 or JIFFY=0) and the
 modules loaded. A JiffyDOS cell runs only for a drive type whose JiffyDOS ROM the directory holds
 (JiffyDOS_1541-II.bin, JiffyDOS_1571.bin, JiffyDOS_1581.bin); the others are listed as skipped. Every cell is
@@ -21,12 +21,12 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OPS = ["null", "walk", "read", "write", "readback"]
-ROMFILE = {"1541": "JiffyDOS_1541-II.bin", "1571": "JiffyDOS_1571.bin", "1581": "JiffyDOS_1581.bin"}
+ROMFILE = {"boot": "JiffyDOS_1541-II.bin", "1541": "JiffyDOS_1541-II.bin", "1571": "JiffyDOS_1571.bin", "1581": "JiffyDOS_1581.bin"}
 
 
 def cells():
     out = []
-    for drive in ("1541", "1571", "1581"):
+    for drive in ("boot", "1541", "1571", "1581"):
         base = "d81" if drive == "1581" else ""
         fastmods = ["fast2"] if drive == "1581" else ["fast"]
         for rom in ("stock", "jiffy"):
