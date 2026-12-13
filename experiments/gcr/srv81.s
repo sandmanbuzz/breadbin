@@ -97,6 +97,7 @@ s1:     jmp out
 tb    = VARS + 2                ; spare, hk, ck, secp: the tail pass reads them upward
 ps    = t
 send:   sta sl + 2
+        sta sl2 + 2
         sta pp + 2
         sta lb + 2
         lda ck
@@ -110,6 +111,7 @@ pp:     eor BLK,x
         stx PB                  ; ready
         ldx #127
         stx sl + 1
+        stx sl2 + 1
 lb:     ldy BLK + 255
         lda LO,y
         ldx #128
@@ -166,7 +168,35 @@ sl:     ldy BLK,x
         nop
         sta PB
         lda LO,y
-        bit $00
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        dex
+        nop
+        nop
+        nop
+        sta PB
+        lda HI,y
+sl2:    ldy BLK,x
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        lda LO,y
+        nop
+        nop
+        nop
+        nop
 lm:     cpx #0
         bne lp
         ldx ps
@@ -175,6 +205,7 @@ lm:     cpx #0
         ldx #127
         lda #0
         sta sl + 1
+        sta sl2 + 1
         lda #$ff
         sta lm + 1
         bne s9                  ; always
@@ -185,8 +216,10 @@ s23:    dex
         ldx #3
         lda #<tb
         sta sl + 1
+        sta sl2 + 1
         lda #>tb
         sta sl + 2
+        sta sl2 + 2
 s9:     lda LO,y
         jmp g0
 sdn:    lda #$08
