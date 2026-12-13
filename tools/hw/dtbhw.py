@@ -130,7 +130,8 @@ def session(u, a, log, sleep):
     if a.no_hook:
         u.reset()
     else:
-        u.run_prg(hook_prg(a.drive81))
+        hb = hook_build(a.drive81)
+        u.run_prg(hb["prg"])
     sleep(5)
     vector = u.readmem(0x0330, 2)
     log("ILOAD $%02x%02x" % (vector[1], vector[0]))
@@ -140,7 +141,8 @@ def session(u, a, log, sleep):
         raise loadkit.Refused("ILOAD is not what this run needs: the hook did not install, or was left over")
     if a.drive81:
         if not a.no_renum:
-            line(u, 'open15,8,15:print#15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15', sleep)
+            if not a.no_1541:
+                line(u, 'open15,8,15:print#15,"m-w"+chr$(119)+chr$(0)+chr$(2)+chr$(41)+chr$(73):close15', sleep)
             line(u, 'open15,10,15:print#15,"u0>"+chr$(8):close15', sleep)
             sleep(3)
         line(u, 'new', sleep)
@@ -188,6 +190,7 @@ def session(u, a, log, sleep):
         if w:
             import loadtime
             ed = w.edges_since(0)
+            json.dump(ed[:3000], open(os.path.join(os.environ.get("DTB_EDGES_DIR", "."), "edges.json"), "w"))
             r["bursts"] = loadtime.bursts(ed, 4.0) if ed else []
             log("bursts [start ms, len ms, edges, ATN edges, first pc, last pc]: %s" % json.dumps(r["bursts"]))
     finally:
@@ -195,6 +198,10 @@ def session(u, a, log, sleep):
             w.stop()
     if not r["load"]:
         raise loadkit.Refused("no LOAD result")
+    if not a.no_hook:
+        lb = hb["labels"]
+        r["rst"] = u.readmem(lb["rst"], 1)[0]   # the hook's last reason (0: it served the LOAD)
+        r["dbg"] = {k: list(u.readmem(lb[k], 2)) for k in ("kst", "bo", "bn", "k8s") if k in lb}
     r["iload_kept"] = u.readmem(0x0330, 2) == vector
     r["bad_bytes"] = sum(x != (lo + i) >> 8 for lo, hi in SEEN for i, x in enumerate(u.readmem(lo, hi - lo)))
     return r
@@ -210,6 +217,7 @@ def main(argv=None):
     ap.add_argument("--load-wait", type=int, default=180)   # the stock ROM's LOAD takes two minutes
     ap.add_argument("--out", default=os.path.join(loadkit.ROOT, "build", "dtbhw"))
     ap.add_argument("--drive81", action="store_true", help="the 1581 clone (10) becomes device 8 and the 1541 (8) device 9, in software, after the last reset (renum81.py)")
+    ap.add_argument("--no-1541", action="store_true", help="with --drive81: the 1541 is off the bus; only the 1581 is renumbered")
     ap.add_argument("--no-renum", action="store_true", help="with --drive81: the 1581 is already device 8 (no renumbering)")
     ap.add_argument("--trace", action="store_true", help="the LOAD's IEC bursts from the debug stream (loadtime.bursts)")
     ap.add_argument("--dry-run", action="store_true")
