@@ -178,7 +178,21 @@ def session(u, a, log, sleep):
         log("F2:\n" + screen(u))
         raise loadkit.Refused("no SAVE result")
     u.writemem(WIPE[0], b"\xee" * (WIPE[1] - WIPE[0]))
-    r["load"] = measure(u, "load", a.load_wait, log, sleep)
+    w = None
+    if a.trace:
+        import debugstream
+        w = debugstream.Watch(u, ring=1500000).start()
+        w.cold(300)
+    try:
+        r["load"] = measure(u, "load", a.load_wait if not w else 30, log, sleep)
+        if w:
+            import loadtime
+            ed = w.edges_since(0)
+            r["bursts"] = loadtime.bursts(ed, 4.0) if ed else []
+            log("bursts [start ms, len ms, edges, ATN edges, first pc, last pc]: %s" % json.dumps(r["bursts"]))
+    finally:
+        if w:
+            w.stop()
     if not r["load"]:
         raise loadkit.Refused("no LOAD result")
     r["iload_kept"] = u.readmem(0x0330, 2) == vector
@@ -197,6 +211,7 @@ def main(argv=None):
     ap.add_argument("--out", default=os.path.join(loadkit.ROOT, "build", "dtbhw"))
     ap.add_argument("--drive81", action="store_true", help="the 1581 clone (10) becomes device 8 and the 1541 (8) device 9, in software, after the last reset (renum81.py)")
     ap.add_argument("--no-renum", action="store_true", help="with --drive81: the 1581 is already device 8 (no renumbering)")
+    ap.add_argument("--trace", action="store_true", help="the LOAD's IEC bursts from the debug stream (loadtime.bursts)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     if not a.dry_run:

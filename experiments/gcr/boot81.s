@@ -9,6 +9,9 @@ lst  = $0801
 
         .org $0900
 start:  sei
+        lda $4000
+        and #$fb
+        sta $4000               ; motor on (the DOS's $CBB1): it spins up during the stream
         lda #$02
         sta PB                  ; up
 h1:     lda PB

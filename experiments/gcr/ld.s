@@ -310,7 +310,9 @@ resld:
 hsig:   .byte SIG0, SIG1        ; the stub checks these before it jumps in
         jmp hmain
 .endif
-.ifdef RES
+.ifdef H81
+PBD = 2                         ; boot81's receive is a 2 MHz loop of about 17 us a bit
+.elseif .defined(RES)
 PBD = 4                         ; pstr: 53 or 54 cycles a bit (52 us at NTSC's clock) against boot.s's 29
 .endif
         .include "h4.s"
