@@ -77,6 +77,7 @@ up:     .res 2
 f2_n:   .res 1
 tmo:    .res 3
 prev:   .res 1              ; the handshake's second byte
+hot:    .res 1              ; the last batch came whole and did not end its side (byte 9 of the next DGO)
 trl:    .res 1              ; ck
 iob:    .res 1
 busy:   .res 1
@@ -543,7 +544,7 @@ me:     sta cmdbuf+3
         sta cmdbuf+5
         lda sct
         sta cmdbuf+6
-        lda #9              ; bytes 7, 8: the batch, sct mod 20 (DMK ignores them)
+        lda #10             ; bytes 7, 8, 9: the batch, sct mod 20, hot (DMK and DWR ignore them)
         sta cmdlen
         jmp cmd_send
 
@@ -673,6 +674,13 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         beq @pf
         sta b_n
 @pf:    stx pf
+        ldx run             ; byte 9: hot while sequential (run > 1), and then once
+        dex
+        beq :+
+        ldx hot
+:       stx cmdbuf+9
+        lda #0
+        sta hot
         lda b_n
         sta cmdbuf+7
         lda bp
@@ -811,6 +819,10 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         lda b_i             ; the whole batch came, and it ends a side: the next one ahead
         cmp b_n
         bne :+
+        lda cmdbuf+8        ; hot (the next batch may skip the job) unless it ended the side: sct mod 20 + b_n + 1
+        adc b_n             ; (carry set)
+        eor #21
+        sta hot
         lda pf
         beq :+
         jsr ahead
@@ -857,6 +869,8 @@ geo:    lda ts_rd_io+1      ; trk and sct of rq_*: whatever the kernel's read wo
 ; go: the drive is let to time out and be home, and the kernel's path writes the block.
 wone:   lda $a2             ; (qualification: f2_tj+2 takes the send, f2_tj the whole)
         sta f2_t0
+        lda #0              ; DWR's job moves JOBT and JOBS: the next batch is not hot
+        sta hot
         jsr geo
         lda trk
         ora #$80
@@ -1063,7 +1077,11 @@ d_w1:   lda PB
 d_go:   and #$20            ; PB's bit 6 (an input, or the 0 we write): go is it alone
         asl
         sta d_gv
-d_job:  jsr job             ; READ: the side into the cache (a hit costs nothing)
+d_job:  lda $0209           ; the host: this batch continues the last one on its side (JOBT, JOBS as it left
+        beq d_jf            ; them); a READ job reads the side again, a revolution, even when the cache holds it
+        jsr jobc            ; so none while the cache still holds the side the last job read
+        beq :+
+d_jf:   jsr job             ; READ: the side into the cache
         beq :+
         lda #$0f            ; not there: a status the host refuses
         sta JOBST
@@ -1298,17 +1316,17 @@ job:    lda $0205
         sta JOBS
         lda #3
         sta w_n
-@j:     lda #$80
+job_j:  lda #$80
         ldx #DD
         jsr STROBE
-        lda KEYT
+jobc:   lda KEYT            ; (jobc: DGO's hit test, JOBT and JOBS as the last job left them)
         cmp CTRK
         bne @r
         lda KSIDE
         cmp CSIDE
         beq @x
 @r:     dec w_n
-        bpl @j
+        bpl job_j
 @x:     rts
 w_end:
 .reloc
