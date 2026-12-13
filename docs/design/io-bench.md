@@ -1,0 +1,114 @@
+# The OS IO bench (LP0, 2026-12-13)
+
+The gate table of `transition-0.2.md` section 4: one repeatable measure of the OS's own IO, per bus path and per drive type, so that "beats `JIFFY=1`" is a number and not an opinion. VICE only, in the container. Hardware is not in it yet.
+
+## How to run it
+
+```sh
+tools/iobench.py                     # every cell, 4 at a time (4 VICE slots); a markdown table on stdout
+tools/iobench.py --only 1581         # the cells whose name holds the text
+tools/iobench.py --list              # the cells, and the ones skipped for want of a ROM
+tools/iobench.py --nowarp            # real speed: a cross-check, the times must not move
+BREADBIN_IOBENCH="drive=1581 mods=d81,fast2" LAB=1 tools/ci/run.sh test-only T=tests.iobench_vice   # one cell
+```
+
+`tests/iobench_vice.py` is one cell. It has no `test_` prefix, so the shards do not run it. A full table is 19 cells, about 25 minutes at `--jobs 5`.
+
+**A cell** is a drive, a ROM set, a kernel and the modules loaded:
+- **Drive:** `boot` is the file set under `/bench` on the boot 1541 itself. `1541`, `1571` and `1581` put the set on drive 9 (a d64, a d64 in the 1571's 1541 mode, or a d81), mounted at `/mnt`, with the boot 1541 on drive 8.
+- **ROM:** `stock` is VICE's ROMs. `jiffy` is the JiffyDOS KERNAL and drive ROMs from `BREADBIN_CI_JIFFY` (`--jiffy`, default `~/.cache/breadbin-ci/jiffy`). A drive type gets the jiffy cells only if that directory holds its ROM: `JiffyDOS_1541-II.bin`, `JiffyDOS_1571.bin` or `JiffyDOS_1581.bin` (`run.sh` now passes the last two to VICE when they are there).
+- **Kernel:** `std` is `JIFFY=0`, standard IEC only. `jiffy` is `JIFFY=1`, today's default.
+- **Module:** `fast` (needs `JIFFY=1`) or `fast2` (the 1581; run on both kernels). Every cell is built with `LAB=1`, so `fast2.km` is on the disk.
+
+**The file set:**
+- `big`: 8,192 bytes of xorshift32 data (seed `$2545F491`, no runs).
+- `e`: empty.
+- `d/`: 16 files of 200 bytes.
+
+**The operations,** in this order, each one command at the shell (`D` is `/mnt`, or `/bench` on the boot drive):
+
+| op | command | what it measures |
+|---|---|---|
+| null | `cat D/e` | a command's fixed cost: exec of `cat` from the boot drive, an open, a close |
+| walk | `ls -l D/d` | a directory and 16 inodes |
+| read | `cat D/big > /dev/null` | a sequential read of 33 blocks |
+| write | `cp D/big D/c;sync` | a read and a write on the same drive, to the disk (the write-back cache is flushed) |
+| readback | `cat D/c > /dev/null` | the copy, read back |
+
+The host then reads `/c` out of the image and compares it with `big`. `bad` is the number of wrong bytes, and every cell must show 0.
+
+**The clock.** A monitor breakpoint on the kernel's `proc_exit` and VICE's stopwatch time each op from the RETURN to the last process exit, in emulated seconds. Warp therefore does not change the numbers. The same cell (`1541/jiffy/jiffy/fast`) at real speed and in warp agreed within 0.35 s an op: null 3.11/3.46, walk 8.95/9.29, read 30.17/30.50, write 280.48/280.62, readback 31.22/31.87 (that run used a 16 KB `big`).
+
+**The columns:**
+- `read B/s` is 8,192 over the read's time. It includes `cat`'s exec.
+- `net B/s` takes the null op's time off first. It is the drive's sequential rate, but it is rough where the read is short next to null (the fast2 rows).
+- `carried` and `fell back` are the module's counters over all five ops. They include the boot drive's blocks when `fast` serves drive 8.
+- `k retry/fail` is the kernel's (`IOSTAT=1`).
+- `jif` is 1 when the kernel used the JiffyDOS protocol on drive 9's reads.
+
+## The baseline (d45a243, VICE PAL, emulated s)
+
+| cell (drive/ROM/kernel/module) | null | walk | read | write | readback | read B/s | net B/s | carried | fell back | k retry/fail | jif | bad |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| boot/stock/std/- | 9.64 | 30.10 | 38.20 | 354.14 | 39.80 | 214 | 286 | - | - | 0/0 | - | 0 |
+| boot/stock/jiffy/- | 9.64 | 107.77 | 37.07 | 360.14 | 40.26 | 221 | 299 | - | - | 0/0 | 0 | 0 |
+| boot/stock/jiffy/fast | 5.11 | 57.23 | 15.39 | 233.68 | 17.59 | 532 | 796 | 456 | 0 | 0/0 | 0 | 0 |
+| boot/jiffy/std/- | 6.35 | 21.78 | 33.51 | 271.42 | 35.10 | 244 | 301 | - | - | 0/0 | - | 0 |
+| boot/jiffy/jiffy/- | 3.82 | 41.72 | 17.41 | 133.10 | 18.83 | 471 | 603 | - | - | 0/0 | 1 | 0 |
+| boot/jiffy/jiffy/fast | 2.86 | 30.97 | 13.12 | 132.79 | 14.74 | 625 | 799 | 440 | 0 | 0/0 | 1 | 0 |
+| 1541/stock/std/- | 9.36 | 27.09 | 39.13 | 298.59 | 40.29 | 209 | 275 | - | - | 0/0 | - | 0 |
+| 1541/stock/jiffy/- | 9.78 | 27.26 | 39.36 | 300.71 | 40.29 | 208 | 277 | - | - | 0/0 | 0 | 0 |
+| 1541/stock/jiffy/fast | 7.14 | 21.74 | 34.78 | 330.81 | 36.38 | 236 | 297 | 72 | 2 | 0/0 | 0 | 0 |
+| 1541/jiffy/std/- | 6.81 | 21.32 | 35.35 | 243.71 | 35.37 | 232 | 287 | - | - | 0/0 | - | 0 |
+| 1541/jiffy/jiffy/- | 4.12 | 11.24 | 18.31 | 113.62 | 18.99 | 447 | 577 | - | - | 0/0 | 1 | 0 |
+| 1541/jiffy/jiffy/fast | 3.46 | 9.29 | 17.54 | 130.67 | 18.47 | 467 | 582 | 74 | 0 | 0/0 | 1 | 0 |
+| 1571/stock/std/- | 9.42 | 26.83 | 39.18 | 295.20 | 39.99 | 209 | 275 | - | - | 0/0 | - | 0 |
+| 1571/stock/jiffy/- | 9.57 | 27.20 | 39.27 | 297.10 | 40.16 | 209 | 276 | - | - | 0/0 | 0 | 0 |
+| 1571/stock/jiffy/fast | 6.90 | 20.70 | 34.55 | 326.23 | 36.13 | 237 | 296 | 74 | 0 | 0/0 | 0 | 0 |
+| 1581/stock/std/- | 9.10 | 26.59 | 33.24 | 269.53 | 34.65 | 246 | 339 | - | - | 0/0 | - | 0 |
+| 1581/stock/jiffy/- | 9.34 | 26.69 | 33.67 | 272.68 | 35.12 | 243 | 336 | - | - | 0/0 | 0 | 0 |
+| 1581/stock/jiffy/fast2 | 9.93 | 18.91 | 12.47 | 127.83 | 13.31 | 657 | 3227 | 270 | 0 | 0/0 | 0 | 0 |
+| 1581/stock/std/fast2 | 9.85 | 18.66 | 12.23 | 127.57 | 13.31 | 670 | 3441 | 270 | 0 | 0/0 | - | 0 |
+
+Not measured, for want of a ROM: the eight cells `1571/jiffy/*` and `1581/jiffy/*`. That is the whole "non-1541/1581 JiffyDOS device" row and `JIFFY=1` against a JiffyDOS 1581. No JiffyDOS 1571 or 1581 ROM image is on the build machine. A dump of the bench's own drives (the FNX-1591, a 1571) would fill them, and the table picks them up with no change.
+
+## What the table says
+
+**`JIFFY=1` is the bar, and only where the drive speaks JiffyDOS.** On a JiffyDOS 1541 the JiffyDOS protocol doubles the sequential read (net 577 B/s against 287) and more than halves the write (114 s against 244). On a stock drive the `JIFFY=1` kernel costs nothing and gains nothing (277 against 275).
+
+**`fast.km` never serves a second drive.** On drive 9 its probe declines and it marks the drive "left alone" (state `$80`) without counting a fallback. The kernel's `#` channel on drive 9 gets drive buffer 3, but the module needs buffer 2, which only the boot drive gives (a monitor dump: `$A7` = 3 on drive 9, 2 on drive 8). Its `carried` count on the drive-9 rows is all boot-drive program loads. The owner's bench point ("a second device on the bus moots it") applies today: a second 1541 runs at the kernel's speed even with the module loaded. On its own boot drive the module beats `JIFFY=1` by a third (net 799 against 603), and on a stock boot drive it is 2.7 times standard (796 against 286).
+
+**`fast2.km` on the 1581** is about ten times the kernel's path (net 3.2 to 3.4 kB/s against 336) and writes in half the time (128 s against 270). It needs no `JIFFY=1`: the `std` kernel row is the same. 3.4 kB/s is in line with the hardware's 57.6 ms a block (about 4.4 kB/s, `fast2.md`).
+
+**The boot drive is the floor under every command.** On a stock boot drive each command pays about 9.5 s before it touches the volume (the null op: `cat`'s exec, 13 block reads), against 3.8 s with JiffyDOS on both ends and 2.9 s with `fast.km`. In the fast2 profile below, 15.0 of the 19.7 s of `cp /mnt/as /dev/null` are 15 block reads from the boot drive.
+
+**Writes are slow on every path, and not because of the wire.** A 33-block `cp` and `sync` on one drive takes 114 to 360 s: 3.4 to 11 s a block. The kernel reads 122 blocks for it on drive 9 (33 are the source, about 13 are `cp`'s exec) and 145 on the boot drive. Metadata is re-read again and again through six buffers. This is LP3's ground (metadata off the critical path), and no wire lever touches it.
+
+**`ls -l` on the boot drive reads three times as much under a `JIFFY=1` build.** `walk` reads 96 blocks on a `JIFFY=1` kernel and 30 on a `JIFFY=0` one, with either ROM set. On drive 9 it is 29 for both kernels. The two boot images differ only in layout: `/bench` lands two blocks later in the `JIFFY=1` image, and the inode numbers are the same. 96 is 16 × 6, which looks like six buffers cycling once per file. The cause is not found yet. It looks like the `/dev` layout cliff in `fast2.md` ("The 4 s"), and it belongs with LP3.
+
+**The 1571 runs at the 1541's numbers** in its 1541 mode with stock ROMs, on every path. That includes `fast.km` declining it as drive 9.
+
+## LP1: drive-led sequential reads on the 1581
+
+**Result: the drive-led part already exists, and what is left is worth about 15%.** The 1581 reads a whole side of a track (20 sectors) into its track cache in one revolution, and fast2 already sends a batch's blocks from that cache as fast as the host takes them. VICE numbers are in the table above: `1581/stock/*/fast2` reads the 8 KB file at a net 3.2 to 3.4 kB/s, against 336 B/s for the kernel's own path. That is the plan's 3 to 4 kB/s. The test file is 31 blocks on track 1 of the d81, across both sides.
+
+**Where a file's time goes**, batch by batch, from points in the drive. The command was `cp /mnt/as /dev/null` after the same copy had run once, on the stock build.
+
+| What | Count | Each | Total |
+|---|---|---|---|
+| The first batch's READ job: the drive spins up and reads the side | 1 | 1,195 ms | 1.20 s |
+| The second batch's READ job: a new place on the disk (the inode, then the data) | 1 | 401 ms | 0.40 s |
+| `ahead`'s U1 of side 1, paid at the next batch's M-E | 1 | 175 ms | 0.18 s |
+| The M-E that starts a batch, from `one` to the drive's DGO | 9 | 38 ms | 0.35 s |
+| A block from the cache to the host | 31 | 21.5 ms | 0.67 s |
+| The batch's tail, from the last block to the drive's exit | 9 | 22 ms | 0.20 s |
+| The READ job of a side the cache already holds | 6 | 0.1 to 2 ms | ~0 |
+
+- **The cold reads (1.8 s) are the disk.** The stock path pays the same spin-up, seek and revolution.
+- **The batch overhead is the only lever left: about 60 ms a batch, 0.55 s a file.** A drive program that stays resident and serves the next block when the host asks, with no new M-E, would turn about 3.3 s into about 2.8 s. That is roughly 3.9 kB/s net. It needs drive code space: the DW page has 0 bytes free and the DB page has 11. A bigger host store with fewer, longer batches is the cheaper half. Starting at the full batch (8 blocks) instead of doubling gave 8 batches against 9, 2.03 s against 2.09 s (847244d).
+- **Skipping the READ job on a cached side saves nothing** (tried in 2008e90 and backed out in 01cf91c). The 1581 ROM's job already hits its cache. An earlier average of "about 180 ms in the drive per batch" was the three cold reads spread over nine batches.
+- **How it was measured:** `tools/vprof.py` now takes drive points (`9:0500`), and on VICE they count on the computer's scale. Use `BREADBIN_FAST_POINTS="fast2:one fast2:ahead 9:0500 9:0527 9:0531 9:0543 9:05eb" BREADBIN_FAST_ANCHOR=9:0500 BREADBIN_VPROF_SEQ=1 BREADBIN_FAST_BENCH=2 LAB=1 tools/ci/run.sh test-only T=tests.fast2_vice.Fast2Prof`. `seq` lists each event with the milliseconds since the one before. The drive addresses come from `build/mod/fast2.lbl`: DGO, d_job, d_jf, d_ck and d_x.
+
+**What still dominates a command is the boot drive, not the 1581.** In the same profile, 15.0 of the 19.7 s were 15 block reads from the stock boot drive, and fast2's whole file took about 3.3 s. The gap the owner named, where a second device on the bus moots the loader, runs the other way too: the 1581 is fast, and every command still waits on the 1541 it loads from.
+
+**Unrelated, found on the way:** `tests.fast2_vice.Fast2D81.test_power_off_after_write` fails on 847244d too. The file reads back as `x\0` against `''`, `x` or `x\n`. That is fast2's own test and lab code, and it is not caused by LP1.
