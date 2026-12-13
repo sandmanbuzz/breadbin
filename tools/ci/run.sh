@@ -16,6 +16,7 @@
 #      BREADBIN_VICE_ARGS extra VICE options for the whole run (passed through)
 #      BREADBIN_FAST_BENCH   passed through: tests/test_fast.py likewise, with the module and without
 #      BREADBIN_FAST_POINTS  passed through: the labels tests/fast2_vice.py Fast2Prof traces (BENCH=2)
+#      BREADBIN_FAST_ANCHOR  passed through: its anchor (default bread); BREADBIN_VPROF_SEQ=1 adds the events in order
 #      BREADBIN_F2_STRESS    passed through: tests/fast2_vice.py Fast2D81 adds N rounds of write then read
 #      DTB_LOADER, DTB_ARGS  passed through to `make dtb` (docs/dtb.md)
 #      BREADBIN_IOBENCH   passed through: the cell tests/iobench_vice.py measures (tools/iobench.py)
@@ -133,6 +134,8 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_JIFFY_BENCH:-}" ] && set -- -e "BREADBIN_JIFFY_BENCH=$BREADBIN_JIFFY_BENCH" "$@"
 [ -n "${BREADBIN_FAST_BENCH:-}" ] && set -- -e "BREADBIN_FAST_BENCH=$BREADBIN_FAST_BENCH" "$@"
 [ -n "${BREADBIN_FAST_POINTS:-}" ] && set -- -e "BREADBIN_FAST_POINTS=$BREADBIN_FAST_POINTS" "$@"
+[ -n "${BREADBIN_FAST_ANCHOR:-}" ] && set -- -e "BREADBIN_FAST_ANCHOR=$BREADBIN_FAST_ANCHOR" "$@"
+[ -n "${BREADBIN_VPROF_SEQ:-}" ] && set -- -e "BREADBIN_VPROF_SEQ=$BREADBIN_VPROF_SEQ" "$@"
 [ -n "${BREADBIN_F2_STRESS:-}" ] && set -- -e "BREADBIN_F2_STRESS=$BREADBIN_F2_STRESS" "$@"
 [ -n "${BREADBIN_IOBENCH:-}" ] && set -- -e "BREADBIN_IOBENCH=$BREADBIN_IOBENCH" "$@"
 [ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
