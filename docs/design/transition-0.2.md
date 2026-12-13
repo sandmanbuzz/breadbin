@@ -63,6 +63,18 @@ The 0.2 IO gate is only a valid decision once the new path has had its levers. T
 | LP3 | **Metadata off the critical path** and **allocate for speed** (levers 3 and 2): cache inode, bitmap and directory blocks; keep a file's blocks on few tracks in burst order | seconds a command, independent of the wire | VICE numbers in LP0's table |
 | LP4 | **Rename** `fast2.km` to `1581.km` (D5, 8.2) | removes the name collision before the split tidies names | do it in the split's tidy commit, not before (avoid churn during P1) |
 
+**State (2026-12-13, `io-bench.md` on `claude/project-thread-6nute0`, c4cc9ef; VICE, 19 cells, 0 bad reads, 0 retries).** Net read B/s: 1541 std 275 to 287, `JIFFY=1` on a JiffyDOS drive 577, `fast.km` 297 stock / 582 JiffyDOS; 1581 std 339, `fast2.km` 3,227 to 3,441; boot drive std 286 to 301, `JIFFY=1` 603 (JiffyDOS), `fast.km` 796 to 799. What it changes:
+
+- **LP0 done** except 8 cells that need JiffyDOS 1571 and 1581 drive ROMs (not in the setup; asked of the owner). The 1571 JiffyDOS row is the one T3 needs.
+- **LP1 done**: the 1581's track cache already makes `fast2.km` drive-led; about 60 ms a batch is left, a resident drive loop (about 3.9 kB/s) does not fit in the drive's free bytes. Not worth it before 0.2.
+- **On the 1541, `fast.km` only ties `JIFFY=1`** (582 against 577). The 1541 gate needs the new driver (the backport), not `fast.km`.
+- **`fast.km` never serves a second 1541** (its `#` channel gets buffer 3 on drive 9 and it declines): the OS's own "second device moots it" gap.
+- **New LP5: the boot drive is the floor under every command.** The null op costs 9.5 s stock, 3.8 s JiffyDOS, 2.9 s with `fast.km`; in a 1581 copy 15 of 19.7 s were boot-drive reads. Any 0.2 IO that leaves the boot drive slow does not show.
+- **LP3 is large:** writes take 114 to 360 s for 33 blocks.
+- **Safety items** (before the long poles): `Fast2D81.test_power_off_after_write` fails on the bench branch (the file reads back as `x\0`); check it on main and fix. `fast.km`'s probe accepts a 1571 (1541 mode works; a 157x left at 2 MHz is untested): test it in VICE, refuse the 157x if it breaks (least surprise).
+
+Next for the long-poles thread, in order: the two safety items, LP5, LP3, LP2.
+
 The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 link** (plan-0.2 B1, the PRG's option B). It lives in the loader lab and goes to the loader backlog at the cut; the backport needs it. If the loader repo has not built it by the time LP0 to LP3 are done, the backport builds it from the cut tag.
 
 ## 5. The 0.2 IO gate
@@ -99,3 +111,4 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 ## 9. Log
 
 - 2026-12-13: plan opened; threads briefed.
+- 2026-12-13: fast2 thread accepted (1581 faults being captured). Split study committed (eabf759, `claude/project-thread-4zpeay`), path list updated, extraction dry run to be redone at the cut tip. 1571 row done (49df496: 1571 ROM in the VICE setup, `sil.s` clock handling, Sil71, SilMix71, Hook S1 green in VICE); to land on main before the cut. LP0 and LP1 done (above).
