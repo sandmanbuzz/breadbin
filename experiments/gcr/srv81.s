@@ -88,6 +88,113 @@ start:  sei
         jsr job
 s1:     jmp out
 
+.ifdef BURST
+; the send as a burst (srv5 RES's wire, h4 BST's receive): the block d255, d254 .. d0 in two passes of 128 bytes, then
+; secp, ck, hk and a spare (tb), 64 cycles a byte at 2 MHz: four port writes 16 cycles apart (8 us, as the 1541's),
+; no handshake. Each pass starts on the host's ATN edges (T0, +10, +18, +26 us, srv5's g0 at twice the clock: three
+; samples halve the 3.5 us poll jitter to under 0.4 us). ck is folded before the ready (the host's time). X counts
+; the pass, the pass's operand (sl, lm: lo, limit) is set by the glue.
+tb    = VARS + 2                ; spare, hk, ck, secp: the tail pass reads them upward
+ps    = t
+send:   sta sl + 2
+        sta pp + 2
+        sta lb + 2
+        lda ck
+        ldx #0
+pp:     eor BLK,x
+        inx
+        bne pp
+        sta ck
+        stx ps
+        stx lm + 1
+        stx PB                  ; ready
+        ldx #127
+        stx sl + 1
+lb:     ldy BLK + 255
+        lda LO,y
+        ldx #128
+g0:     bit PB                  ; T0
+        bpl g0
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit PB
+        bpl a1
+        nop
+        nop
+a1:     nop
+        nop
+        nop
+        nop
+        bit PB
+        bmi a2
+        bit $00
+a2:     nop
+        nop
+        nop
+        nop
+        bit PB
+        bpl a3
+        nop
+a3:     nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit $00                 ; the first write 74.4 cycles after T0 (srv5's 37.4 us)
+lp:     sta PB
+        asl
+        and #$0f
+        dex
+        nop
+        nop
+        nop
+        sta PB
+        lda HI,y
+sl:     ldy BLK,x
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        lda LO,y
+        bit $00
+lm:     cpx #0
+        bne lp
+        ldx ps
+        bne s23
+        inc ps
+        ldx #127
+        lda #0
+        sta sl + 1
+        lda #$ff
+        sta lm + 1
+        bne s9                  ; always
+s23:    dex
+        bne sdn
+        inc ps
+        ldy secp
+        ldx #3
+        lda #<tb
+        sta sl + 1
+        lda #>tb
+        sta sl + 2
+s9:     lda LO,y
+        jmp g0
+sdn:    lda #$08
+        sta PB                  ; busy
+        rts
+.assert >lp = >(lm + 3), error, "srv81: the burst loop must not cross a page"
+.else
+
 ; the send: one record. Ready (CLK released), the wake (an assert), then per byte four flips.
 send:   sta sl + 2              ; A: the block's page; ck folds in its bytes
         sta lb + 2
@@ -159,6 +266,7 @@ r4:     bit PB
         sta PB
         rts
 
+.endif
 ; rcv (W2): CMDN bytes to cmdb, 4 flips a byte, (DATA, CLK) pairs, n1 from the first two, n2 the last two
 rcv:    ldy #<-CMDN
 f1:     bit PB
@@ -213,10 +321,15 @@ cx:     eor cmdb,x
         jmp q0
 c3:     lsr
         bcc bad                 ; write: not yet
+        .ifdef BURST
+        beq bad                 ; READ: the lab's (the hook loads by name)
+        .else
         beq rd
+        .endif
         cmp #1
         bne bad
         jmp ld3                 ; op 3: LOAD, the name in want (nwant 1-16)
+        .ifndef BURST
 rd:     ldy nwant               ; READ: nwant 1-21, trk 1-80
         dey
         cpy #WANT_MAX
@@ -261,6 +374,7 @@ rs:     ldx #0
         dec nwant
         bne rl
         jmp idle
+        .endif
 bad:    lda #0                  ; a bad command: ck 0, hk 0
         sta hk
         beq cz                  ; always
@@ -509,9 +623,9 @@ VARS  = $0800              ; variables: not in the image (the upload and the pok
 t     = VARS + 0
 sp0   = VARS + 1
 ix    = VARS + 2
-secp  = VARS + 3
+hk    = VARS + 3                ; (tb: spare ix, hk, ck, secp upward: the burst's tail pass)
 ck    = VARS + 4
-hk    = VARS + 5
+secp  = VARS + 5
 ctk   = VARS + 6  ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
 ltk   = VARS + 7  ; the chain's next T/S, the blocks sent
 ds    = VARS + 8

@@ -252,7 +252,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
         assert hook and not res, "ld: H81 is a non-RES hook"
         res = False
     res = hook if res is None else res               # RES (srv5 stays between LOADs) is the hook's default
-    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("NMIT",) if nmi else ()) + (("RES", "BST") if res else ()) + (("H81",) if h81 else ())) if hook else ()
+    base_defs = (("HOOK",) + (("TEST",) if test else ()) + (("BADID",) if badid else ()) + (("NMIT",) if nmi else ()) + (("RES", "BST") if res else ()) + (("BST", "H81") if h81 else ())) if hook else ()
     load = prg[0] | prg[1] << 8
     assert len(prg) >= 3, "ld: a PRG with no byte after its load address"
     nblk = (len(prg) + 253) // 254
@@ -285,7 +285,7 @@ def build(prg, name=b"X", bench=False, rbase=None, ldname=b"LD", bad=None, reser
             f.write(fast)
         if h81:
             from test_gcr_drive import build_org
-            srv, sorg, _ = build_org(os.path.join(LAB, "srv81.s"), tmp, ())
+            srv, sorg, _ = build_org(os.path.join(LAB, "srv81.s"), tmp, ("BURST",))
             assert sorg == 0x0300, "ld: srv81 at $0300"
             bt, borg, _ = build_org(os.path.join(LAB, "boot81.s"), tmp, ())
             assert borg == 0x0900, "ld: boot81 at $0900"

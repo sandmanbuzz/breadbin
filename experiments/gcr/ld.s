@@ -1063,26 +1063,47 @@ mc6:    eor cmdb,x
         rts
 
 .ifdef H81
+; BST: the block is the stack page's raw wire words (h4 urel: plain = raw xor iob; the XOR over 256 of them is the plain
+; one's, iob cancelling), and acc81 returns by JMP bret with SP inside the block: no JSR here.
+.macro r81
+.ifdef BST
+        jmp bret
+.else
+        rts
+.endif
+.endmacro
+.macro x81
+.ifdef BST
+        eor iob
+.endif
+.endmacro
 ; acc81 (h4's BHOOK, RAW: the block as the 1581 sent it, d0 .. d255 at BLK, ck, hk and the sector plain): op 3's
 ; records (srv81.s ld3) are stored as they come. The block's XOR must be ck and hk 0; the first block's bytes 2/3
 ; are the load address (SA 0: $C3/$C4), then its bytes from 4 and every later block's from 2 go to (zp): a last
 ; block (link track 0) to its link sector, the others whole. Past LIMIT is rst 7, a bad block rst 8 (b81: the
 ; first, the rest of the stream ignored); the $FF record's hk is fhk. Returns A = secw (h4 compares it with FFSEC).
-acc81:  dec pg                  ; one buffer page
+acc81:
+.ifndef BST
+        dec pg                  ; one buffer page
+.endif
         lda secw
         cmp #FFSEC
         bne a81a
         ldx hkw
         stx fhk
-        rts
+        r81
 a817:   lda #7
         .byte $2c
 a818:   lda #8
         sta b81
 a819:   lda secw
-        rts
+        r81
 a81a:   lda b81
         bne a819
+.ifdef BST
+        lda nmf                 ; a RESTORE inside the burst: the block is spoilt
+        bne a818
+.endif
         ldy #0
         tya
 a81b:   eor BLK,y
@@ -1099,34 +1120,43 @@ a81b:   eor BLK,y
         lda hsa
         bne a81c
         lda $c3
+        x81
         sta BLK + 2
         lda $c4
+        x81
         sta BLK + 3
 a81c:   lda BLK + 3
+        x81
         cmp #4
         bcc a817                ; below $0400
         cmp #>LIMIT
         bcs a817                ; at or past the resident part
         sta zp + 1
         lda BLK + 2
+        x81
         sta zp
         inc f81
 a81d:   stx st81
         lda BLK
+        x81
         beq a81e
         lda #0                  ; a whole block: to byte 255
         beq a81f
 a81e:   inc lst81              ; the last: to its link sector
         lda BLK + 1
+        x81
         clc
         adc #1
         bcs a81f                ; 255: all of it
         cmp st81
-        bcc a818
+        bcs a81f
+        jmp a818
 a81f:   sta e81
         sec
         sbc st81
-        beq a819                ; no bytes
+        bne a81k
+        jmp a819                ; no bytes
+a81k:
         clc
         adc zp
         tax
@@ -1141,6 +1171,7 @@ a81j:   jmp a817
 a81g:   ldx st81
         ldy #0
 a81h:   lda BLK,x
+        x81
         sta (zp),y
         iny
         inx
@@ -1153,7 +1184,7 @@ a81h:   lda BLK,x
         bcc a81r
         inc zp + 1
 a81r:   lda secw
-        rts
+        r81
 .endif
 
 .ifndef H81

@@ -204,6 +204,7 @@ urel:
 .endif
         sta iob
 .ifdef RAW
+.ifndef BST
 .ifndef KRS
 .error "RAW needs KRS: kx sits in KRS's receive loop"
 .endif
@@ -211,11 +212,16 @@ urel:
         asl
         sta kx + 1
 .endif
+.endif
         ldx #0
 ur:     txa
         eor iob
         tay
+.if .defined(RAW) .and .defined(BST)
+        txa                     ; the drive sent the plain byte (srv81's burst): the wire word less iob
+.else
         lda U,x
+.endif
         sta U2,y
         inx
         bne ur
