@@ -640,7 +640,11 @@ one:    lda $a2             ; (qualification: the jiffy clock's low byte)
         lda l_dev
         cmp rq_dev
         bne @n1
-        lda #NS + 1         ; LP1 experiment: sequential goes straight to a full batch
+        lda run
+        asl
+        cmp #NS + 2
+        bcc @nn
+        lda #NS + 1
         .byte $2c
 @n1:    lda #1
 @nn:    sta run
