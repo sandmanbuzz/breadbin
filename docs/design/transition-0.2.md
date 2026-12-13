@@ -67,7 +67,7 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 
 ## 5. The 0.2 IO gate
 
-- **Owner (2026-12-13):** `JIFFY=1` is retired unless the new IO fails to beat it; if it fails, 0.2 ships without new IO.
+- **Owner (2026-12-13):** `JIFFY=1` is retired unless the new IO fails to beat it; if it fails, 0.2 ships without new IO. "Existing `fast.km` and `JIFFY=1`" is a valid 0.2 IO, but not the first choice. The goal state of this plan: the loader finishes and ships on its own track, the backport starts as soon as the loader is stable enough to work from (the cut tag), and then the 0.2 IO is decided.
 - **"Beat"** is read from LP0's table: the new path at or above `JIFFY=1` on 1541 and 1581 for every row, with 0 fallbacks, in VICE (stock and JiffyDOS ROMs) and on the physical 1541 and the FNX.
 - **Other drives:** `JIFFY=1` is the kernel's JiffyDOS byte protocol, so retiring it also slows every other JiffyDOS device on the bus (157x, CMD, SD2IEC with JiffyDOS) to standard IEC. LP0 measures that row. If it regresses, the choice is the owner's: retire anyway, or keep the JiffyDOS byte protocol for non-1541/1581 devices only. Recommendation then, not now.
 - This thread surfaces the table and a recommendation; the owner decides.
