@@ -105,7 +105,7 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 | | question | recommendation |
 |---|---|---|
 | T1 | Cut timebox | **Accepted (owner, 2026-12-13)** as an outer limit: 2026-12-20; at the timebox, cut with items 1, 2, 3, 7 and turn off what is not converged. Plan to come in well ahead: take the first obvious cut point. A backport delay is cheaper than a long block on the split; 0.2 likely depends on later loader work unless early backport perf or the long poles say otherwise, and the first days of backport decide defer vs. hand to breadbin-next |
-| T2 | Split calls R1 to R4 (`repo-split.md` 5) | accept the study's recommendations: leave `loader-poc` public, move loader hardware notes with a pointer, prune the 18 old mirror branches at 0.2, vendor by plain copy with a provenance header |
+| T2 | Split calls R1 to R4 (`repo-split.md` 5) | **R1 answered (owner, 2026-12-13): no scrub, no force-push.** `loader-poc` stays in public history; the forward tree drops it in an early tidy commit among the 0.2 work (nothing post-split uses it: only two doc pointers, `fast-io.md` 320 and `fast2-triage-2026-12-06.md` 34, which the same commit repoints at the history). R2 to R4: proceeding on the study's recommendations unless the owner says otherwise. Study's recommendations: leave `loader-poc` public, move loader hardware notes with a pointer, prune the 18 old mirror branches at 0.2, vendor by plain copy with a provenance header |
 | T3 | `JIFFY=1` for non-1541/1581 drives | decide when LP0 has numbers |
 
 ## 9. Log
@@ -113,4 +113,5 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 - 2026-12-13: plan opened; threads briefed.
 - 2026-12-13: owner accepted T1 (Dec 20 as outer limit; take an earlier obvious cut).
 - 2026-12-13: owner's reasoning for T1: the backport blocks only the release path, not 0.2 work. The cut opens safe parallel tracks; the loader then runs at its own pace, the backport becomes one go/no-go among the release run-up, and the cut gives enough data to size the backport investment (if any). After the split the loader is a soft dependency to watch; otherwise 0.2 stays on the IO gate glide path.
+- 2026-12-13: owner answered R1: `loader-poc` rides along in history, deleted from the tree by an early 0.2 tidy commit; no force-push.
 - 2026-12-13: fast2 thread accepted (1581 faults being captured). Split study committed (eabf759, `claude/project-thread-4zpeay`), path list updated, extraction dry run to be redone at the cut tip. 1571 row done (49df496: 1571 ROM in the VICE setup, `sil.s` clock handling, Sil71, SilMix71, Hook S1 green in VICE); to land on main before the cut. LP0 and LP1 done (above).
