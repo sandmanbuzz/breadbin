@@ -13,7 +13,10 @@
 ; which then succeeds when tried again); a failed block may carry 2 s of several files'
 ; changes (a bitmap block: the disk's bitmap then misses allocations its inodes hold), with
 ; no retry here (a refused write fails again; the IEC driver retries a lost one); a power-off
-; or a process making no system calls loses up to 2 s; nothing orders writes between blocks.
+; or a process making no system calls loses up to 2 s. File data goes out first (b_dirty $80,
+; fs_write), then the blocks that describe it: a power-off may lose the last writes, but an
+; inode never claims bytes its data block did not get (a 1581 keeps one dirty track, written
+; back when the head leaves it, so the order the drive is given is the order on the disk).
 .include "k.inc"
 .import io_dirty
 .ifndef IOSTAT
@@ -65,11 +68,12 @@ b_dev:   .res NBUF
 b_lo:    .res NBUF
 b_hi:    .res NBUF
 b_age:   .res NBUF
-b_dirty: .res NBUF       ; changed since it was read or written
+b_dirty: .res NBUF       ; changed since it was read or written: 1, or $80 for file data
 dirty_on: .res 1         ; some buffer is changed, since jiffy dirty_t
 dirty_t: .res 2
 wb_err:  .res 1          ; a write-back failed since the last bflush_all
 fl_x:    .res 1
+fl_m:    .res 1          ; bf_pass: the b_dirty bits it writes back
 b_clock: .res 1
 b_idx:   .res 1
 rq_dev:  .res 1
@@ -503,17 +507,23 @@ bwrite:
 bwrite_io := @io
 
 ; bdirty: X = buffer index. Mark it changed: it is written back later. Carry set and A = EIO
-; (the buffer dropped) if the change may not be made (ep_chk).
+; (the buffer dropped) if the change may not be made (ep_chk). bdirty_d: the same for file
+; data, which bflush writes first.
+bdirty_d:
+        lda #$80
+        .byte $2c           ; (bit: skips the next lda)
 bdirty:
+        lda #1
+        pha
         jsr ep_chk
+        pla
         bcc @m
         lda #0              ; refused: dropped, as a failed bwrite drops it
         sta b_valid,x
         sta b_dirty,x
         lda #EIO
         rts
-@m:     lda #1
-        sta b_dirty,x
+@m:     sta b_dirty,x
         lda dirty_on
         bne @r
         inc dirty_on
@@ -538,11 +548,23 @@ bflush_due:
         bne bflush
         cpx #120
         bcc bf_r
-; bflush: write every changed buffer back (sched, when nothing is ready to run). A failure
-; is kept in wb_err for bflush_all to report.
+; bflush: write every changed buffer back (sched, when nothing is ready to run), file data
+; first. A failure is kept in wb_err for bflush_all to report.
 bflush:
+        lda #$80
+        jsr bf_pass
+        lda #$ff
+        jsr bf_pass
+        inx
+        stx dirty_on
+bf_r:   rts
+
+; bf_pass: write back the buffers whose b_dirty has a bit of A. X = $FF after.
+bf_pass:
+        sta fl_m
         ldx #NBUF-1
 @l:     lda b_dirty,x
+        and fl_m
         beq @n
         stx fl_x
         jsr bwrite
@@ -551,9 +573,7 @@ bflush:
 @k:     ldx fl_x
 @n:     dex
         bpl @l
-        inx
-        stx dirty_on
-bf_r:   rts
+        rts
 
 ; bflush_all: bflush, then carry set (A = EIO) if a write-back failed since the last call.
 ; sync() is this.
@@ -651,9 +671,10 @@ cache_victim:
         sta b_age,x
         jmp buf_idx_ptr
 
-; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first.
-; Keeps the request (rq_dev, rq_lo, rq_hi, trk) and tmp0-tmp3 for the bread or bget_buf
-; under way. A failure loses the block (wb_err).
+; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first, after
+; the file data when it is not data itself (bflush's order). Keeps the request (rq_dev,
+; rq_lo, rq_hi, trk) and tmp0-tmp3 for the bread or bget_buf under way. A failure loses the
+; block (wb_err).
 victim_flush:
         ldy #3
 @s:     lda rq_dev,y
@@ -662,7 +683,15 @@ victim_flush:
         pha
         dey
         bpl @s
-        jsr bwrite
+        lda b_dirty,x
+        bmi @w
+        txa
+        pha
+        lda #$80
+        jsr bf_pass
+        pla
+        tax
+@w:     jsr bwrite
         bcc @k
         sta wb_err
 @k:     ldy #0

@@ -879,7 +879,7 @@ fs_write:
         cpy io_n
         bne @cp
         ldx io_w
-        jsr bdirty
+        jsr bdirty_d        ; file data: it reaches the disk before its inode (bflush)
         bcs @err
         jsr io_advance
         ; size = max(size, off)
