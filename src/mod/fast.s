@@ -826,7 +826,23 @@ probe:  ldx #$fe                ; a 1541? Its ROM ends in the IRQ vector $FE67. 
         lda mrb+1
         cmp #$fe
         bne @no
-        ldx #$2d                ; the kernel's channel (secondary 2): its entry in the
+        ldx #$c6                ; a 157x ('7' at $E5C6, JiffyDOS 6.0's too) left at 2 MHz
+        lda #$e5                ; (U0>M1: VIA1 port A bit 5) runs the drive code at twice
+        ldy #1                  ; its speed and every block falls back: stay out
+        jsr mr
+        bcs @no
+        lda mrb
+        cmp #'7'
+        bne @m
+        ldx #$0f                ; port A without the handshake ($1801 would clear CA1)
+        lda #$18
+        ldy #1
+        jsr mr
+        bcs @no
+        lda #$20
+        and mrb
+        bne @no
+@m:     ldx #$2d                ; the kernel's channel (secondary 2): its entry in the
         lda #$02                ; drive's channel table at $022B...
         ldy #1
         jsr mr
