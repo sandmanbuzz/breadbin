@@ -1539,3 +1539,18 @@ The ROM job is synchronous (`BRK` through $FF54 waits for the job) and the contr
 4. Risks: the 1770's DRQ needs service at 2 MHz inside the wire's polls; the ROM's IRQ and our `sei`; the clone's
    FDC emulation timing. Prove the track read in the Srv81 lab (VICE has no 1770 timing, so hardware only).
 Best case with A and B: about 6,100 B/s; the 6,600 floor needs the per-block pitch cut as well.
+
+### Burst on the 1581 (2026-12-13, hardware)
+The burst send runs on the 1581 clone: 133 cycles per two bytes at 2 MHz, which matches the NTSC host's timing. The
+data phase of a track side is about 10.2 ms a block (20 blocks per 204 ms, 240 ATN edges), with about 280 ms of
+side change between sides; the 177 blocks of DTB's file take about 5.2 s of wire, so about 6,900 B/s end to end
+if the hook finishes cleanly.
+Two faults stand between that and a pass of the gate (5,838 B/s, 5 runs, no fallback):
+1. The hook declined at the start (rst 11): the bus probe gave up after 8 retries on a drive that answers ST 3 while
+   it decides. The retry count is 80 now (3 of 3 runs engaged).
+2. The LOAD ends with rst 8 and the ROM reloads the whole file (13.7 s, slower than the ROM's 7.7 s). The stream
+   completes; the failing check is after it (fhk not 0 or 2, or the last block never seen), not a bad block.
+   Not read out yet: the fallback exits go to the ROM's LOAD without a debug copy.
+Reading the trace: a hook burst has the PC in $E0xx-$E6xx; the ROM path shows PC fb09 with no ATN edges. REST
+readmem sees the CPU's view, so hook variables under the KERNAL ROM read wrong: debug into low RAM ($03D0), not
+the labels. If fault 2 is not found by 2026-12-20, the 1581 path is guarded off (rst 12, the ROM LOAD).
