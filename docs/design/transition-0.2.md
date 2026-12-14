@@ -112,4 +112,5 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 
 - 2026-12-13: plan opened; threads briefed.
 - 2026-12-13: owner accepted T1 (Dec 20 as outer limit; take an earlier obvious cut).
+- 2026-12-13: owner's reasoning for T1: the backport blocks only the release path, not 0.2 work. The cut opens safe parallel tracks; the loader then runs at its own pace, the backport becomes one go/no-go among the release run-up, and the cut gives enough data to size the backport investment (if any). After the split the loader is a soft dependency to watch; otherwise 0.2 stays on the IO gate glide path.
 - 2026-12-13: fast2 thread accepted (1581 faults being captured). Split study committed (eabf759, `claude/project-thread-4zpeay`), path list updated, extraction dry run to be redone at the cut tip. 1571 row done (49df496: 1571 ROM in the VICE setup, `sil.s` clock handling, Sil71, SilMix71, Hook S1 green in VICE); to land on main before the cut. LP0 and LP1 done (above).
