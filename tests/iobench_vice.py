@@ -230,5 +230,27 @@ class IOBench(unittest.TestCase):
         self.assertEqual(bad, 0)
 
 
+class OpProf(unittest.TestCase):
+    """LP5: where one operation's time goes (tools/vprof.py, at real speed), cold after the mount as in the bench.
+    BREADBIN_IOBENCH as above, plus op=NAME (default null); BREADBIN_FAST_POINTS overrides the points (the
+    defaults: every block request with its device and block in A/X/Y, the bus reads, exec, name lookups,
+    inode reads, process exits). One line on stderr: `OPPROF {json}`.
+
+        LAB=1 BREADBIN_VPROF_SEQ=1 BREADBIN_VPROF_REGS=1 tools/ci/run.sh test-only T="tests.iobench_vice.OpProf"
+    """
+    def test_prof(self):
+        from vprof import profile
+        work = os.path.join(ROOT, "build", "iobench")
+        os.makedirs(work, exist_ok=True)
+        vol = make_volume(DRIVE, work)
+        img = vol if BOOT else shutil.copy(IMAGE, os.path.join(work, "boot.d64"))
+        cmd = {n: c for n, c, _ in OPS}[CFG.get("op", "null")]
+        pts = os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read sys_spawn cx_load namei iget proc_exit").split()
+        setup = ["mod load /lib/km/" + m for m in MODS] + ([] if BOOT else ["mount 9 /mnt"])
+        r = profile(img, cmd, pts, anchor=None, setup=setup, extra=[] if BOOT else ["-drive9type", DRIVE, "-9", vol])
+        print("OPPROF " + json.dumps(r), file=sys.stderr, flush=True)
+        self.assertGreater(r["events"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

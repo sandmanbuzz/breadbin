@@ -30,11 +30,21 @@ PAL_HZ = 985248
 EVENT = re.compile(r"\(Trace\s+exec ([0-9a-f]{4})\)[^\n]*\n\.(C|\d+):[0-9a-f]{4}[^\n]*?\s(\d+)\s*(?:\n|$)")
 
 
-def parse_trace(text):
+REGS = re.compile(r"A:([0-9a-f]{2}) X:([0-9a-f]{2}) Y:([0-9a-f]{2})")
+
+
+def parse_trace(text, regs=False):
     """[(cycle, address)] for every tracepoint hit in the monitor's output, in order; a drive's
-    address is "9:0500" (its cycle on its own clock), the computer's an int."""
-    return [(int(m.group(3)), int(m.group(1), 16) if m.group(2) == "C" else f"{m.group(2)}:{m.group(1)}")
-            for m in EVENT.finditer(text)]
+    address is "9:0500" (its cycle on its own clock), the computer's an int. regs: each hit also
+    carries "A/X/Y" as hex (a block number, say, when the point is a call that takes one)."""
+    out = []
+    for m in EVENT.finditer(text):
+        e = (int(m.group(3)), int(m.group(1), 16) if m.group(2) == "C" else f"{m.group(2)}:{m.group(1)}")
+        if regs:
+            r = REGS.search(m.group(0))
+            e += ("/".join(r.groups()) if r else "?",)
+        out.append(e)
+    return out
 
 
 def load_labels(path):
@@ -130,13 +140,15 @@ def profile(image, command, points, anchor=None, setup=(), timeout=900, root=ROO
         wall = (_cycles(v) - c0) / PAL_HZ
         v._cmd("", wait=1.0)
         p1 = peek(v, base_of) if peek else None
-        events = [e for e in parse_trace("".join(raw)) if e[1] in names]
+        regs = bool(os.environ.get("BREADBIN_VPROF_REGS"))
+        full = [e for e in parse_trace("".join(raw), regs) if e[1] in names]
+        events = [e[:2] for e in full]
         out = phases(events, names, anchor)
         out.update({"image": os.path.basename(image), "command": command, "wall_s": round(wall, 2),
                     "events": len(events)})
         if os.environ.get("BREADBIN_VPROF_SEQ"):      # the events in order (+ms since the last), for a short run
-            out["seq"] = " ".join(f"{names[a]}+{round((c - p) / PAL_HZ * 1000, 1)}"   # ms since the last event
-                                  for (c, a), (p, _) in zip(events, events[:1] + events[:-1]))
+            out["seq"] = " ".join(f"{names[e[1]]}{'[' + e[2] + ']' if regs else ''}+{round((e[0] - p[0]) / PAL_HZ * 1000, 1)}"
+                                  for e, p in zip(full, full[:1] + full[:-1]))   # ms since the last event
         if peek:
             out["peek"] = [p0, p1]
         return out
