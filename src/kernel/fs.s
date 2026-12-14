@@ -7,7 +7,7 @@
 .include "uci.inc"
 
 .importzp bp
-.import bwrite
+.import bwrite, bflush
 
 .segment "ZEROPAGE"
 fb:     .res 2          ; caller buffer pointer for fs_read/fs_write
@@ -63,6 +63,7 @@ cnt:     .res 2
 tr_i:    .res 1
 ba_dev:  .res 1
 bm_i:    .res 1         ; bitmap block (of the device's sb_bitmap..sb_istart-1)
+fr_pend: .res 1         ; bit 7: a block was freed since the last balloc flushed
 ia_next: .res NDEV      ; ialloc: where the next search starts per dev (0: at 1); after upstream c6190bb
 ia_from: .res 1
 ip_n:    .res 1         ; iput: bytes of the inode slot to write
@@ -359,9 +360,16 @@ ialloc:
 ; ---------------------------------------------------------------------
 ; bitmap: the blocks from sb_bitmap up to sb_istart, one bit per block (block b:
 ; bitmap block b >> 11, byte (b >> 3) & 255, bit b & 7; after upstream 2ff35e5)
-; balloc: allocate a zeroed block on ci_dev -> X/Y = block
+; balloc: allocate a zeroed block on ci_dev -> X/Y = block. After a bfree it flushes first:
+; bflush writes file data ahead of metadata, so a freed block reused for new data must not
+; reach the disk before the bitmap and inode that let it go (bmap's tmp3 survives: no
+; block write touches it).
 balloc:
-        ldx ci_dev
+        bit fr_pend
+        bpl @go
+        lsr fr_pend
+        jsr bflush
+@go:    ldx ci_dev
         stx ba_dev
         lda #0
         sta bm_i
@@ -453,6 +461,8 @@ bm_read:
 
 ; bfree: X/Y = block on ci_dev
 bfree:
+        sec
+        ror fr_pend         ; the next balloc flushes first
         stx bm_res
         sty bm_res+1
         ldx ci_dev

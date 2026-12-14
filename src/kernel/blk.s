@@ -17,6 +17,8 @@
 ; fs_write), then the blocks that describe it: a power-off may lose the last writes, but an
 ; inode never claims bytes its data block did not get (a 1581 keeps one dirty track, written
 ; back when the head leaves it, so the order the drive is given is the order on the disk).
+; Freed blocks need the other order: balloc flushes before reusing one (fs.s). A data block
+; whose write fails is dropped, and its inode still goes out: the close reports EIO.
 .include "k.inc"
 .import io_dirty
 .ifndef IOSTAT
@@ -559,7 +561,8 @@ bflush:
         stx dirty_on
 bf_r:   rts
 
-; bf_pass: write back the buffers whose b_dirty has a bit of A. X = $FF after.
+; bf_pass: write back the buffers whose b_dirty has a bit of A. X = $FF after. Not reentrant
+; (fl_m, fl_x): its bwrite cannot evict, since a dirty buffer has passed ep_chk already.
 bf_pass:
         sta fl_m
         ldx #NBUF-1
