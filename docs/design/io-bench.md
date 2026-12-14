@@ -46,7 +46,7 @@ The host then reads `/c` out of the image and compares it with `big`. `bad` is t
 - `k retry/fail` is the kernel's (`IOSTAT=1`).
 - `jif` is 1 when the kernel used the JiffyDOS protocol on drive 9's reads.
 
-## The baseline (d45a243, VICE PAL, emulated s)
+## The baseline (d45a243; the `1571/jiffy` and `1581/jiffy` rows c4cc9ef, the same kernel and module sources; VICE PAL, emulated s)
 
 | cell (drive/ROM/kernel/module) | null | walk | read | write | readback | read B/s | net B/s | carried | fell back | k retry/fail | jif | bad |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -65,12 +65,19 @@ The host then reads `/c` out of the image and compares it with `big`. `bad` is t
 | 1571/stock/std/- | 9.42 | 26.83 | 39.18 | 295.20 | 39.99 | 209 | 275 | - | - | 0/0 | - | 0 |
 | 1571/stock/jiffy/- | 9.57 | 27.20 | 39.27 | 297.10 | 40.16 | 209 | 276 | - | - | 0/0 | 0 | 0 |
 | 1571/stock/jiffy/fast | 6.90 | 20.70 | 34.55 | 326.23 | 36.13 | 237 | 296 | 74 | 0 | 0/0 | 0 | 0 |
+| 1571/jiffy/std/- | 7.58 | 23.95 | 36.91 | 291.44 | 37.25 | 222 | 279 | - | - | 0/0 | - | 0 |
+| 1571/jiffy/jiffy/- | 4.53 | 11.93 | 19.36 | 150.84 | 19.81 | 423 | 552 | - | - | 0/0 | 1 | 0 |
+| 1571/jiffy/jiffy/fast | 3.80 | 10.26 | 18.50 | 165.79 | 19.65 | 443 | 558 | 74 | 0 | 0/0 | 1 | 0 |
 | 1581/stock/std/- | 9.10 | 26.59 | 33.24 | 269.53 | 34.65 | 246 | 339 | - | - | 0/0 | - | 0 |
 | 1581/stock/jiffy/- | 9.34 | 26.69 | 33.67 | 272.68 | 35.12 | 243 | 336 | - | - | 0/0 | 0 | 0 |
 | 1581/stock/jiffy/fast2 | 9.93 | 18.91 | 12.47 | 127.83 | 13.31 | 657 | 3227 | 270 | 0 | 0/0 | 0 | 0 |
 | 1581/stock/std/fast2 | 9.85 | 18.66 | 12.23 | 127.57 | 13.31 | 670 | 3441 | 270 | 0 | 0/0 | - | 0 |
+| 1581/jiffy/std/- | 7.46 | 23.21 | 30.61 | 266.08 | 32.10 | 268 | 354 | - | - | 0/0 | - | 0 |
+| 1581/jiffy/jiffy/- | 4.50 | 12.16 | 10.78 | 119.85 | 11.77 | 760 | 1306 | - | - | 0/0 | 1 | 0 |
+| 1581/jiffy/jiffy/fast2 | 4.80 | 10.63 | 6.82 | 113.53 | 7.66 | 1201 | 4051 | 270 | 0 | 0/0 | 1 | 0 |
+| 1581/jiffy/std/fast2 | 8.17 | 15.26 | 9.93 | 123.99 | 10.85 | 825 | 4638 | 270 | 0 | 0/0 | - | 0 |
 
-Not measured, for want of a ROM: the eight cells `1571/jiffy/*` and `1581/jiffy/*`. That is the whole "non-1541/1581 JiffyDOS device" row and `JIFFY=1` against a JiffyDOS 1581. No JiffyDOS 1571 or 1581 ROM image is on the build machine. A dump of the bench's own drives (the FNX-1591, a 1571) would fill them, and the table picks them up with no change.
+The JiffyDOS 1571 and 1581 rows came on 2026-12-14, from the owner's ROM drop: JiffyDOS 6.01 for the 1571 (the 310654 replacement) and the 1581. Both are byte-identical to the ones in the Ultimate's `/Flash/roms`. They live in the CI ROM directory, never in the repo.
 
 ## What the table says
 
@@ -85,6 +92,10 @@ Not measured, for want of a ROM: the eight cells `1571/jiffy/*` and `1581/jiffy/
 **Writes are slow on every path, and not because of the wire.** A 33-block `cp` and `sync` on one drive takes 114 to 360 s: 3.4 to 11 s a block. The kernel reads 122 blocks for it on drive 9 (33 are the source, about 13 are `cp`'s exec) and 145 on the boot drive. Metadata is re-read again and again through six buffers. This is LP3's ground (metadata off the critical path), and no wire lever touches it.
 
 **`ls -l` on the boot drive reads three times as much under a `JIFFY=1` build.** `walk` reads 96 blocks on a `JIFFY=1` kernel and 30 on a `JIFFY=0` one, with either ROM set. On drive 9 it is 29 for both kernels. The two boot images differ only in layout: `/bench` lands two blocks later in the `JIFFY=1` image, and the inode numbers are the same. 96 is 16 × 6, which looks like six buffers cycling once per file. The cause is not found yet. It looks like the `/dev` layout cliff in `fast2.md` ("The 4 s"), and it belongs with LP3.
+
+**A JiffyDOS 1581 raises the bar, and fast2 still clears it by three times.** `JIFFY=1` against a JiffyDOS 1581 reads at a net 1,306 B/s, four times the standard path. That is the one place `JIFFY=1` is more than 600 B/s. fast2 on the same drive reads at 4,051 B/s (`JIFFY=1` kernel) and 4,638 B/s (`std` kernel), with 270 blocks carried and 0 fallbacks: the JiffyDOS 1581 ROM leaves fast2's entry points alone, as the FNX-1591 dump said. Writes are 114 to 124 s on both. For the 0.2 gate on the 1581, `JIFFY=1` is beaten.
+
+**A JiffyDOS 1571 (the "other JiffyDOS device") is a 1541 to every path:** net 552 B/s with `JIFFY=1` against 279 standard. `fast.km` adds nothing, because it declines drive 9 (558). The second-device gap is the same as on a 1541.
 
 **The 1571 runs at the 1541's numbers** in its 1541 mode with stock ROMs, on every path. That includes `fast.km` declining it as drive 9.
 
