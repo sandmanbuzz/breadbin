@@ -99,6 +99,47 @@ The JiffyDOS 1571 and 1581 rows came on 2026-12-14, from the owner's ROM drop: J
 
 **The 1571 runs at the 1541's numbers** in its 1541 mode with stock ROMs, on every path. That includes `fast.km` declining it as drive 9.
 
+## LP3: file data is evicted before metadata (2026-12-14)
+
+**What changed.** The block cache still has six buffers, but it no longer evicts by age alone. Each buffer now has a class (`b_cls` in `blk.s`): file data or metadata. `fs_read` (and so exec's loads and directory listings) and `fs_write` mark the block they request as file data. `cache_victim` takes the oldest file-data buffer first, and evicts metadata only when no data buffer is left.
+
+A copy therefore recycles one or two buffers. The bitmap, the inode blocks and the directory blocks stay cached between blocks and between commands. This is LP5's lever 2.
+
+**Before this, an age bias was tried and dropped** (data entering the LRU 96 lookups old). The cache's clock is 8 bits, so the bias aliased inside a 256-lookup window. The class needs no clock arithmetic.
+
+**Directories are read as data on purpose.** A listing streams the whole directory once. `namei`'s own reads use plain `bread`, so the next lookup marks those blocks as metadata again. Excluding directories cost `walk` 10.49 s against 8.88 s.
+
+1541 on drive 9, JiffyDOS ROMs, `JIFFY=1` kernel. Each cell is seconds / blocks read on drive 9.
+
+| op | before (28a1dda) | after (1584341) |
+|---|---|---|
+| null | 4.12 / 13 | 3.80 / 10 |
+| walk | 11.24 / 29 | 8.88 / 23 |
+| read | 18.29 / 48 | 17.59 / 46 |
+| write (`cp` 33 blocks + `sync`) | 119.08 / 122 | 71.29 / 60 |
+| readback | 19.12 / 49 | 18.64 / 45 |
+
+`bad` is 0 in every row.
+
+A 1581 with `fast2` and stock ROMs, measured on 04049f2 (directories excluded):
+- `write`: 127.83 to 65.95 s
+- `walk`: 18.91 to 17.12 s
+- `null`: 9.93 to 8.80 s
+- `read`: 12.47 to 10.33 s
+- `bad`: 0
+
+**What is left in `write`** (71 s for 33 blocks):
+- **The wire.** About 0.85 s a block to send it, plus about 0.54 s waiting on the status while the drive writes it. That is a wire lever (a fast write path), not a cache one.
+- **The 2-second write-back timer.** It runs during the copy and writes the bitmap and the inode out again each time: about 20 metadata writes, about 15 s. The timer is the durability contract: after 2 s idle, what was written is on the disk. Holding metadata until `close` or `sync` would save the 15 s, but a power-off would then lose more. **That is the owner's call, not LP3's.**
+
+**Order is unchanged.** Dirty file data still goes out before dirty metadata (`bflush`'s two passes, `victim_flush`). Frees are still flushed before reuse (`fr_pend`). The class changes only which clean buffer is reused.
+
+**The first write of a boot.** On a boot with the REU cache, the epoch check (`ep_chk`) reads the superblock into a buffer it must keep. It marks that buffer as metadata and newest. Without that, an append as the boot's first change took the epoch's buffer for its data, and the append was lost. `Cache.test_first_change_is_file_data` covers this: a mutant without the reset fails it with `['one']` instead of `['one', 'two']`.
+
+**Accepted from the review.** Two readers interleaved (two processes each streaming a file) can evict each other's current data block, where pure LRU might have kept it. Each pays at most one extra read per switch. No test or workload here does that.
+
+Size: the room below `$CF00` is 874 bytes on 1584341 (908 with the dropped bias version).
+
 ## LP5: where the boot-drive floor goes (2026-12-14, f216894)
 
 **Result: the floor is block reads and nothing else.** The null op (`cat /mnt/e`, cold after the mount, drive 9 a 1541, no REU) was profiled under `vprof` at real speed with a tracepoint on every block request (device and block in the registers), every bus read, exec, name lookup, inode read and process exit (`OpProf` in `tests/iobench_vice.py`). Exec, the name lookups and the inode reads together take under 0.1 s of CPU. Everything else is the drive answering one block at a time.
@@ -116,7 +157,7 @@ The `JIFFY=1` kernel in each row. The table above has 9.4 to 9.8 s for the stock
 **The levers, by payoff per command:**
 
 1. **The boot drive's block cost.** `fast.km` takes a boot block from 0.33 s (JiffyDOS) or about 1 s (stock) down to a quarter second. On a stock boot drive that is about 3.5 s a command, the biggest lever, and it exists. It needs nothing new except being loaded early (the boot path, M0-8).
-2. **Keep metadata in the buffers across commands.** The cache is pure LRU, and a program's data blocks (and a file's) evict the inode and directory blocks the next command needs. If exec's and sequential file reads entered at the old end of the LRU, about two boot reads a command would stay cached: about 2 s stock, 0.75 s JiffyDOS, 0.5 s `fast.km`. Cost: a few bytes in `blk.s` (a "read once" age for `bread`'s callers in `cx_load` and `fs_read`). It also helps every drive-9 walk, and it is LP3's ground (metadata re-read through six buffers).
+2. **Keep metadata in the buffers across commands** (built in LP3, above: by class, not by age). The cache is pure LRU, and a program's data blocks (and a file's) evict the inode and directory blocks the next command needs. If exec's and sequential file reads entered at the old end of the LRU, about two boot reads a command would stay cached: about 2 s stock, 0.75 s JiffyDOS, 0.5 s `fast.km`. Cost: a few bytes in `blk.s` (a "read once" age for `bread`'s callers in `cx_load` and `fs_read`). It also helps every drive-9 walk, and it is LP3's ground (metadata re-read through six buffers).
 3. **The REU cache (Expanded tier) already removes warm boot reads** (`CACHE=1`, the default build): with an REU every command after the first costs no boot read at all. The bench runs without an REU on purpose (Classic tier).
 4. **Fewer blocks per hot program.** `clear` as a shell builtin saves five reads a time; `cat` in two blocks instead of three saves one. Small and local, worth doing only after lever 2, which takes most of the same reads.
 5. **The cold lookup on the volume** (three reads after a mount: the root directory, `/e`'s directory block and its inode block) is once per mount once lever 2 holds the blocks. It is not a per-command floor.

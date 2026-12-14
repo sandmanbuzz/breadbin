@@ -115,7 +115,7 @@ ST     = $90
 ; mem.s
 .global page_alloc, page_alloc_hi, page_free, mem_init, sys_meminfo, free_pages, total_pages
 ; blk.s
-.global blk_init, bread, bdirty, bdirty_d, bflush_all, buf_ptr, reu_banks, rd_banks, dev_present
+.global blk_init, bread, b_dn, bdirty, bdirty_d, bflush_all, buf_ptr, reu_banks, rd_banks, dev_present
 .global iec_open, iec_close, ts_block, iec_command, cur_dev_set, dev_drive, dev_type
 .global bget_buf, binval, ejected
 ; fs.s

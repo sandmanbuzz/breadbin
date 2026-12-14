@@ -795,7 +795,9 @@ fs_read:
         cpy io_n
         bne @hz
         jmp @adv
-@rd:    lda ci_dev
+@rd:    lda #$80            ; read as a file (a directory too: a listing streams it, and
+        sta b_dn            ; namei's own reads make its blocks metadata again): the first victim
+        lda ci_dev
         jsr bread
         bcs @r
         lda f_off           ; bp at the offset (the buffers are page-aligned; the next bread sets it again)
@@ -876,6 +878,8 @@ fs_write:
         lda f_off+1
         jsr bmap
         bcs @err
+        lda #$80
+        sta b_dn            ; file data: the first victim (blk.s)
         lda ci_dev
         jsr bread
         bcs @err

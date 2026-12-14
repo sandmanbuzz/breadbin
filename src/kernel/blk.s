@@ -70,6 +70,10 @@ b_dev:   .res NBUF
 b_lo:    .res NBUF
 b_hi:    .res NBUF
 b_age:   .res NBUF
+b_cls:   .res NBUF       ; $80: file data (the victim before any other block), 0: metadata
+b_dn:    .res 1         ; the class of the next buffer touched: its block request sets it, b_touch takes it
+vc_d:    .res 1         ; cache_victim's best so far: distance, class
+vc_c:    .res 1
 b_dirty: .res NBUF       ; changed since it was read or written: 1, or $80 for file data
 dirty_on: .res 1         ; some buffer is changed, since jiffy dirty_t
 dirty_t: .res 2
@@ -385,7 +389,9 @@ buf_idx_ptr:
         rts
 
 ; bread: A = dev, X/Y = block lo/hi -> X = buffer index, bp = data.
-; carry set on I/O error (A = EIO).
+; carry set on I/O error (A = EIO). A caller reading file data stores $80 in b_dn first: the
+; buffer is then a victim before any metadata (cache_victim), so a stream of data (a program's
+; load, a copy) recycles its own buffers and leaves the inode, directory and bitmap blocks.
 bread:
         jsr cache_find
         bcs @miss
@@ -457,8 +463,10 @@ ep_chk:
         beq @ok
         lda ep_done
         bne @ok
-        lda b_clock             ; keep this buffer from being the victim of the superblock read
-        sta b_age,x
+        lda b_clock             ; keep this buffer from being the victim of the superblock read:
+        sta b_age,x             ; the newest, and not file data (cache_victim takes data first)
+        lda #0
+        sta b_cls,x
         stx ep_x
         jsr cache_epoch
         ldx ep_x
@@ -625,8 +633,7 @@ cache_find:
         lda b_hi,x
         cmp rq_hi
         bne @n
-        lda b_clock
-        sta b_age,x
+        jsr b_touch
         jsr buf_idx_ptr
         clc
         rts
@@ -643,17 +650,26 @@ cache_victim:
         beq @got
         dex
         bpl @inv
-        ; LRU: largest (clock - age)
+        ; file data before metadata, then least recently used: largest (class, clock - age)
         lda #0
-        sta tmp0
+        sta vc_d
+        sta vc_c
         ldx #NBUF-1
         stx b_idx
-@l:     lda b_clock
+@l:     lda b_cls,x
+        cmp vc_c
+        php                 ; C clear: metadata against data found; Z clear: the other way
+        lda b_clock
         sec
         sbc b_age,x
-        cmp tmp0
+        plp
         bcc @n
-        sta tmp0
+        bne @t
+        cmp vc_d
+        bcc @n
+@t:     sta vc_d
+        lda b_cls,x
+        sta vc_c
         stx b_idx
 @n:     dex
         bpl @l
@@ -670,9 +686,18 @@ cache_victim:
         sta b_lo,x
         lda rq_hi
         sta b_hi,x
+        jsr b_touch
+        jmp buf_idx_ptr
+
+; b_touch: X = buffer index: used now, in the class of b_dn (which it takes). Keeps X.
+b_touch:
         lda b_clock
         sta b_age,x
-        jmp buf_idx_ptr
+        lda b_dn
+        sta b_cls,x
+        lda #0
+        sta b_dn
+        rts
 
 ; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first, after
 ; the file data when it is not data itself (bflush's order). Keeps the request (rq_dev,

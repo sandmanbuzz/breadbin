@@ -678,6 +678,14 @@ class Cache(unittest.TestCase):
         self.assertEqual(outs[0], "two")
         self.assertGreater(hits, misses)
 
+    def test_first_change_is_file_data(self):
+        """An append is the boot's first change, so the data block it fills is the buffer the
+        epoch's superblock read must not take (ep_chk; cache_victim takes file data first)."""
+        self.boot("echo one > /home/f")
+        self.boot("echo two >> /home/f")
+        outs, _ = self.boot("cat /home/f")
+        self.assertEqual(outs[0].split(), ["one", "two"])
+
     def test_off_and_flush(self):
         self.boot()
         with Vice(self.img, reu=2048, reu_image=self.reu) as v:
