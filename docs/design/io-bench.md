@@ -99,6 +99,31 @@ The JiffyDOS 1571 and 1581 rows came on 2026-12-14, from the owner's ROM drop: J
 
 **The 1571 runs at the 1541's numbers** in its 1541 mode with stock ROMs, on every path. That includes `fast.km` declining it as drive 9.
 
+## LP5: where the boot-drive floor goes (2026-12-14, f216894)
+
+**Result: the floor is block reads and nothing else.** The null op (`cat /mnt/e`, cold after the mount, drive 9 a 1541, no REU) was profiled under `vprof` at real speed with a tracepoint on every block request (device and block in the registers), every bus read, exec, name lookup, inode read and process exit (`OpProf` in `tests/iobench_vice.py`). Exec, the name lookups and the inode reads together take under 0.1 s of CPU. Everything else is the drive answering one block at a time.
+
+| ROMs, module | `cat /mnt/e` | boot-drive reads | a boot block | drive-9 reads | the `clear` before it |
+|---|---|---|---|---|---|
+| stock, - | 8.63 s | 5 = 4.81 s | 0.81 to 1.12 s | 3 = 3.77 s | 5.25 s (5 reads) |
+| JiffyDOS, - | 3.56 s | 5 = 2.01 s | 0.33 to 0.45 s | 3 = 1.50 s | 2.14 s |
+| JiffyDOS, `fast.km` | 3.07 s | 5 = 1.27 s | 0.21 to 0.31 s | 3 = 1.75 s | 1.63 s |
+
+The `JIFFY=1` kernel in each row. The table above has 9.4 to 9.8 s for the stock null op; the profile's stopwatch starts at the spawn, not at RETURN.
+
+**The five boot-drive reads of `cat`:** `cat`'s inode block, its three data blocks (638 bytes), and one block on the way to `/mnt` (most likely the root directory's). `/`, `/bin` and their inodes were still in the buffers. Two of the five, the inode block and the directory block, were read by the command before (`clear`), and `cat`'s own three data blocks pushed them out of the six buffers. `clear` is 42 bytes, one block, yet costs five reads: its exec found the metadata gone after `mount`.
+
+**The levers, by payoff per command:**
+
+1. **The boot drive's block cost.** `fast.km` takes a boot block from 0.33 s (JiffyDOS) or about 1 s (stock) down to a quarter second. On a stock boot drive that is about 3.5 s a command, the biggest lever, and it exists. It needs nothing new except being loaded early (the boot path, M0-8).
+2. **Keep metadata in the buffers across commands.** The cache is pure LRU, and a program's data blocks (and a file's) evict the inode and directory blocks the next command needs. If exec's and sequential file reads entered at the old end of the LRU, about two boot reads a command would stay cached: about 2 s stock, 0.75 s JiffyDOS, 0.5 s `fast.km`. Cost: a few bytes in `blk.s` (a "read once" age for `bread`'s callers in `cx_load` and `fs_read`). It also helps every drive-9 walk, and it is LP3's ground (metadata re-read through six buffers).
+3. **The REU cache (Expanded tier) already removes warm boot reads** (`CACHE=1`, the default build): with an REU every command after the first costs no boot read at all. The bench runs without an REU on purpose (Classic tier).
+4. **Fewer blocks per hot program.** `clear` as a shell builtin saves five reads a time; `cat` in two blocks instead of three saves one. Small and local, worth doing only after lever 2, which takes most of the same reads.
+5. **The cold lookup on the volume** (three reads after a mount: the root directory, `/e`'s directory block and its inode block) is once per mount once lever 2 holds the blocks. It is not a per-command floor.
+6. **CPU in exec, namei and iget:** under 0.1 s. Nothing to win there.
+
+The next measurement is lever 2: it is cheap, it needs no module, and the same profile shows its payoff (the reads before `iget` should disappear in the second of two commands).
+
 ## LP1: drive-led sequential reads on the 1581
 
 **Result: the drive-led part already exists, and what is left is worth about 15%.** The 1581 reads a whole side of a track (20 sectors) into its track cache in one revolution, and fast2 already sends a batch's blocks from that cache as fast as the host takes them. VICE numbers are in the table above: `1581/stock/*/fast2` reads the 8 KB file at a net 3.2 to 3.4 kB/s, against 336 B/s for the kernel's own path. That is the plan's 3 to 4 kB/s. The test file is 31 blocks on track 1 of the d81, across both sides.
