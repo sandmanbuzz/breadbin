@@ -78,8 +78,8 @@ fi
 if ! image_ok; then
     "$repo/tools/with-lock" -r image -- "$0" --build-image
 fi
-if [ ! -f "$roms/C64/kernal-901227-03.bin" ]; then
-    echo "run.sh: ROM dir empty, fetching ROMs into $roms (network)" >&2
+if [ ! -f "$roms/C64/kernal-901227-03.bin" ] || [ ! -f "$roms/DRIVES/dos1571-310654-05.bin" ]; then
+    echo "run.sh: ROM dir empty or without the 1571 ROM, fetching ROMs into $roms (network)" >&2
     "$repo/tools/setup-vice-roms.sh" "$roms" >&2
 fi
 mem=

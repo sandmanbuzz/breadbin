@@ -43,8 +43,10 @@ class RunSh(unittest.TestCase):
         self.bin = os.path.join(t, "bin"); os.makedirs(self.bin)
         open(os.path.join(self.bin, "podman"), "w").write(STUB)
         os.chmod(os.path.join(self.bin, "podman"), 0o755)
-        self.roms = os.path.join(t, "roms"); os.makedirs(os.path.join(self.roms, "C64"))
-        open(os.path.join(self.roms, "C64", "kernal-901227-03.bin"), "w").close()
+        self.roms = os.path.join(t, "roms")
+        for rom in ("C64/kernal-901227-03.bin", "DRIVES/dos1571-310654-05.bin"):  # what run.sh checks
+            os.makedirs(os.path.dirname(os.path.join(self.roms, rom)), exist_ok=True)
+            open(os.path.join(self.roms, rom), "w").close()
         self.log = os.path.join(t, "log"); open(self.log, "w").close()
         self.locks = os.path.join(t, "locks")
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], STUB_LOG=self.log,

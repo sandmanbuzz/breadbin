@@ -512,6 +512,7 @@ class Sil(Srv3):
     MODES = (0, 0x40)
     SILDEFS = ()                # e.g. ("TH=3", "K=6"); the defaults are sil.s's
     DRIVES = ((9, "sil.s", "1541"),)  # the passive drives: device, silencer, type
+    PRE = {}                    # device: a command h9's p1 sends first (e.g. b"U0>M1")
 
     def defs(self):
         return dict((k, int(v.replace("$", "0x"), 0)) for k, v in (x.split("=") for x in self.SILDEFS))
@@ -613,6 +614,9 @@ class Sil(Srv3):
                 self.assertLessEqual(len(sil), 256)
                 self.h9_drive(lab, hl, i, dev)
                 lab.poke(hl["siln"], bytes([len(sil)]) + sil, "c")
+                pre = self.PRE.get(dev, b"")
+                self.assertLessEqual(len(pre), 16)
+                lab.poke(hl["pren"], bytes([len(pre)]) + pre, "c")
                 okp1 = self.run_c64(lab, hl["p1"], hl["done"])
                 res, bufn = lab.peek(hl["res"], hl["res"], "c")[0], lab.peek(hl["bufn"], hl["bufn"], "c")[0]
                 print("p1, drive %d: %s, res %d, buffer %d (%s %d bytes at $%02x00)" % (
@@ -647,6 +651,10 @@ class Sil(Srv3):
                 print("short hold, %d units: %s, drive %d pc $%04x" % (short, "done" if okh else "STUCK", dev, pc),
                       file=sys.stderr)
                 self.assertTrue(okh and insil(dev, pc), "a hold under the bound ended drive %d's silence" % dev)
+                if self.PRE.get(dev, b"").startswith(b"U0>M1"):
+                    pa = lab.peek(0x180f, 0x180f, str(dev))[0]
+                    print("drive %d VIA1 port A in the silencer: $%02x" % (dev, pa), file=sys.stderr)
+                    self.assertFalse(pa & 0x20, "drive %d at 2 MHz in its silencer" % dev)
             for i, (dev, _, _) in enumerate(self.DRIVES):
                 self.h9_drive(lab, hl, i, dev)
                 lab.poke(hl["pat"], bytes([(3 + 7 * 300) & 255]), "c")
@@ -663,6 +671,10 @@ class Sil(Srv3):
                 pc = self.pc_of(lab, dev)
                 print("full hold, %d units: drive %d pc $%04x" % (full, dev, pc), file=sys.stderr)
                 self.assertFalse(insil(dev, pc), "drive %d still in its silencer after the exit signal" % dev)
+                if self.PRE.get(dev, b"").startswith(b"U0>M1"):
+                    pa = lab.peek(0x180f, 0x180f, str(dev))[0]
+                    print("drive %d VIA1 port A after the exit: $%02x" % (dev, pa), file=sys.stderr)
+                    self.assertTrue(pa & 0x20, "drive %d not back at 2 MHz after the silencer" % dev)
         finally:
             lab.close()
         want = bytes((3 + 7 * i) & 255 for i in range(300 + 200))
@@ -717,6 +729,27 @@ class SilMix(Sil):
     as a level (the first run, drive 9 first: drive 10's install failed at its M-W), so the glitch-free
     sil81 goes first and sil.s last."""
     DRIVES = ((10, "sil81.s", "1581"), (9, "sil.s", "1541"))
+
+
+class Sil71(Sil):
+    """Sil with a 1571 as drive 9 under sil.s, in the 1541 mode it powers up in (1 MHz): the 1571 is
+    treated as a 1541 with another ROM, and a fast path must still be able to silence it. The control:
+    a 1571 left in its DOS must break the burst too."""
+    DRIVES = ((9, "sil.s", "1571"),)
+
+
+class Sil71Native(Sil71):
+    """Sil71 with the drive put in 1571 mode first ("U0>M1": 2 MHz, as a 128 user or a program may have
+    left it), the case the silencer must handle by its clock: VIA1 port A bit 5 must read clear in the
+    silencer (1 MHz) and set again after the exit. No control (Sil's does not run p1: it would be Sil71's)."""
+    PRE = {9: b"U0>M1"}
+    test_control = None
+
+
+class SilMix71(SilMix):
+    """SilMix with the 1541 replaced by a 1571 (in its 1541 mode) as drive 9 under sil.s, after the 1581
+    as drive 10 under sil81.s."""
+    DRIVES = ((10, "sil81.s", "1581"), (9, "sil.s", "1571"))
 
 
 class Srv4(unittest.TestCase):
@@ -3116,6 +3149,21 @@ class Hook(unittest.TestCase):
         L = r["labels"]
         try:
             for what in ("1581 first", "1581 second"):
+                self.poke(v, L["rst"], b"\xee")
+                rec = self.step(v, L, secs=900)
+                self.assertEqual(rec["rst"], 12, what + ": the drive-type guard (reason %d)" % rec["rst"])
+                self.check_dtb(v, prg, rec, what)
+        finally:
+            v.close()
+
+    def test_drive8_1571(self):
+        """S1 (1571-sizing.md): a 1571 as drive 8, the only drive, in the 1541 mode it powers up in: hty gives
+        rst 12 (its ROM has '7' at $E5C6; rst 12 would also be a failed M-R, which this does not tell apart)
+        and the ROM's LOAD of X is byte-exact, twice."""
+        v, r, prg = self.start("d8_71", extra=("-drive8type", "1571"))
+        L = r["labels"]
+        try:
+            for what in ("1571 first", "1571 second"):
                 self.poke(v, L["rst"], b"\xee")
                 rec = self.step(v, L, secs=900)
                 self.assertEqual(rec["rst"], 12, what + ": the drive-type guard (reason %d)" % rec["rst"])

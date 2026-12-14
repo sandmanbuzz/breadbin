@@ -36,6 +36,12 @@
 ; nothing for about 0.85 s, the drive goes back to its DOS unsilenced (any ATN edge it saw is kept for
 ; the DOS). The job loop and the motor timer are frozen until the exit. VIA1's IER, ACR, T1 latches
 ; and port B are put back.
+; A 1571 (its ROM has '7' at $E5C6, busscan.s; the 1541 family '4'; Krill's loader reads '7' on a 1570
+; too, untested here) may run at 2 MHz (VIA1 PA bit 5, set by "U0>M1" or a 128): every cycle count above
+; assumes 1 MHz, so the silencer drops the clock bit for its run and puts port A back on the way out. PA is
+; read and written at $180F, the no-handshake copy: $1801 would clear the CA1 flag the DOS may still owe a
+; look. T1 left running at the exit then counts at 2 MHz: the DOS's first interval after it is short.
+; Any other ROM is taken to run at 1 MHz: the host sends sil.s only to a drive that reads '4' or '7'.
 ; Lab parameters: TH (T1 high byte, latch low 0), K, N.
 .ifndef TH
 TH = $20                        ; T 8192 cycles, 8.2 ms
@@ -48,6 +54,8 @@ N = 6
 .endif
 PB   = $1800
 PA   = $1801                    ; reading it clears CA1
+PAN  = $180f                    ; port A without the handshake: the 1571's clock bit (5)
+ID   = $e5c6                    ; '7' in a 1571's ROM, '4' in a 1541's
 T1CL = $1804
 T1CH = $1805
 T1LL = $1806
@@ -65,7 +73,14 @@ jw1:    lda $00,x
         dex
         bpl jw1
         sei
-        lda PB
+        lda ID
+        cmp #'7'
+        bne n71                 ; not a 1571: nothing pushed (the exit asks again)
+        lda PAN
+        pha                     ; restored last
+        and #$df
+        sta PAN                 ; 1 MHz
+n71:    lda PB
         pha                     ; restored on exit, in this order
         lda IER
         pha
@@ -165,7 +180,12 @@ ex2:    pla
         sta IER                 ; bit 7 reads back 1: the DOS's set again
         pla
         sta PB
-        plp
+        lda ID
+        cmp #'7'
+        bne x71
+        pla
+        sta PAN                 ; the clock as it was
+x71:    plp
         rts
 silend:
         .assert silend - start <= 256, error, "sil must fit one page"

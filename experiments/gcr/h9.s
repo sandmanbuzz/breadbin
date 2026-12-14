@@ -8,6 +8,7 @@
 ;       buffer, M-E it; the start (hstart.inc). The drive is then silent and the bus belongs to the
 ;       ATN link. With several passive drives, each p1 runs while the earlier ones are silent: only
 ;       traffic the C64 paces (commands, the buffer number the drive holds), fast2.md path step 3.
+;       With pren > 0, p1 first sends preb (pren bytes) on the command channel, opened and closed alone.
 ;   p2: CLK and DATA held, ATN released, for wms x 993 cycles (1.01 ms PAL): the exit signal when long
 ;       enough. With fin 0 it ends there (the test checks that a short hold leaves drive 9 silent);
 ;       else it writes n2 more bytes to file lfa (the pattern from pat), CLOSE lfa, CLOSE lfb; reads
@@ -40,6 +41,21 @@ p1:     ldx #$ff
         sta pat
         lda #1
         sta res
+        lda pren                ; a command first (pren bytes at preb, e.g. "U0>M1"), on its own
+        beq pre9                ; OPEN lfc,dv,15 and CLOSE: before the files, as a user would send it
+        ldx #<preb
+        ldy #>preb
+        jsr SETNAM
+        lda lfc
+        ldx dv
+        ldy #15
+        jsr SETLFS
+        jsr OPEN
+        bcc pre1
+        jmp fail
+pre1:   lda lfc
+        jsr CLOSE
+pre9:
         lda lfa
         ldx dv
         ldy #2
@@ -314,3 +330,5 @@ ini:    .byte 1
 err:    .res 41
 siln:   .byte 0
 silb:   .res 256
+pren:   .byte 0
+preb:   .res 16
