@@ -108,6 +108,16 @@ The one long pole that is not breadbox-side is the **bus-safe, screen-on 1541 li
 | T2 | Split calls R1 to R4 (`repo-split.md` 5) | **R1 answered (owner, 2026-12-13): no scrub, no force-push.** `loader-poc` stays in public history; the forward tree drops it in an early tidy commit among the 0.2 work (nothing post-split uses it: only two doc pointers, `fast-io.md` 320 and `fast2-triage-2026-12-06.md` 34, which the same commit repoints at the history). R2 to R4: **accepted (owner, 2026-12-13)** as the study recommends. Study's recommendations: leave `loader-poc` public, move loader hardware notes with a pointer, prune the 18 old mirror branches at 0.2, vendor by plain copy with a provenance header |
 | T3 | `JIFFY=1` for non-1541/1581 drives | decide when LP0 has numbers |
 
+## Next actions (kept current; a dropped session resumes here)
+
+Owner, 2026-12-15: start the split now; the Dec 20 rule decides what goes in; self-unblock.
+
+1. **Cut blocker: 1581 fault 2** (every block fails the XOR on the FNX). Owner: triage. Either the fix lands, or the 1581 is guarded off (rst 12, the ROM's LOAD) behind cut items 1, 2, 3, 7; the guard-off is an acceptable early cut. Triage's `loader/int` worktree holds uncommitted hook work: it commits it before anything is extracted.
+2. Split prep, no cut needed (this thread): `git-filter-repo` pinned in a virtualenv, its version recorded in `repo-split.md`; the graft plus filter as a block; the extraction dry run again at the current tips (main, `loader/int`, `fmt/fast-format` carried or landed).
+3. **History audit of the extracted loader repo** before any tag: author and committer identities (only the public facet), model identifiers in messages (`fmt/fast-format` has one), every blob in history against the leak patterns. A rewrite needs the owner's word first.
+4. Squash dry run again on current main (tree minus loader paths, parent 270ed1e, byte-identical image, `test-host`).
+5. At the cut: real extraction, its gate (VICE lab tests, one hardware LOAD), signed loader tag; tell the coordinator so triage owns the loader; then the main tidy (loader files out), the backport sizing read, and the backport from the tag.
+
 ## 9. Log
 
 - 2026-12-13: plan opened; threads briefed.
