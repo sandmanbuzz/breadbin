@@ -133,7 +133,7 @@ sys_return:
         pha
         tya                     ; (Y too: the flush uses it)
         pha
-        jsr bflush_due          ; changed blocks reach the disk within about 2 s (blk.s)
+        jsr bflush_due          ; changed blocks reach the disk within about 8.5 s (blk.s)
         pla
         tay
         sei

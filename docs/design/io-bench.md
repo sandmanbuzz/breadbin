@@ -130,7 +130,10 @@ A 1581 with `fast2` and stock ROMs, measured on 04049f2 (directories excluded):
 
 **What is left in `write`** (71 s for 33 blocks):
 - **The wire.** About 0.85 s a block to send it, plus about 0.54 s waiting on the status while the drive writes it. That is a wire lever (a fast write path), not a cache one.
-- **The 2-second write-back timer.** It runs during the copy and writes the bitmap and the inode out again each time: about 20 metadata writes, about 15 s. The timer is the durability contract: after 2 s idle, what was written is on the disk. Holding metadata until `close` or `sync` would save the 15 s, but a power-off would then lose more. **That is the owner's call, not LP3's.**
+- **The 2-second write-back timer.** It runs during the copy and writes the bitmap and the inode out again each time: about 20 metadata writes, about 15 s. The timer is the durability contract: after 2 s idle, what was written is on the disk. Holding metadata until `close` or `sync` would save the 15 s, but a power-off would then lose more.
+  - **Decided (owner, 2026-12-14: lengthen it; the value was left to this work): 512 jiffies, about 8.5 s** (`WB_HI` in `blk.s`). The same `write` cell (1541, JiffyDOS, on 08e6d5d): 2 s 71.3 s; 8.5 s 62.3 s; 17 s 60.2 s; never (WB_HI 255, about 18 min) 60.0 s; `bad` 0 in each. 8.5 s takes 9.0 of the 11.3 s there is to take, at half the loss window of 17 s.
+  - **The window grows only on a busy system.** The scheduler flushes as soon as nothing is runnable, and `close`, `exit`, `sync` and `umount` flush at once. So the 8.5 s bound matters only while something keeps running: a long copy (whose partial file a power-off ruins anyway), or a program writing without closing beside a busy one.
+  - **The stall does not grow.** A flush writes at most the six buffers, whatever the age, and the data class (above) keeps most of them clean.
 
 **Order is unchanged.** Dirty file data still goes out before dirty metadata (`bflush`'s two passes, `victim_flush`). Frees are still flushed before reuse (`fr_pend`). The class changes only which clean buffer is reused.
 

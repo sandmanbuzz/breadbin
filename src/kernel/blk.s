@@ -6,14 +6,14 @@
 ; The buffer cache is write-back (after upstream 6d45c40): bdirty marks a buffer changed, and
 ; it reaches its device when it is evicted, when the system goes idle (sched), on bflush_all
 ; (close of a written file, sync, umount, eject), or at a system call's return once a block
-; has been changed for 2 seconds. A write-back that fails loses its block and leaves wb_err
+; has been changed for about 8.5 s (WB_HI). A write-back that fails loses its block and leaves wb_err
 ; set, which the next bflush_all reports (close, sync) as EIO.
 ; exit is a bflush_all too: a failure turns exit 0 into 1. Known limits (accepted): wb_err is
 ; one flag, so the error goes to whoever asks next (another process's close, or one umount,
-; which then succeeds when tried again); a failed block may carry 2 s of several files'
+; which then succeeds when tried again); a failed block may carry 8.5 s of several files'
 ; changes (a bitmap block: the disk's bitmap then misses allocations its inodes hold), with
 ; no retry here (a refused write fails again; the IEC driver retries a lost one); a power-off
-; or a process making no system calls loses up to 2 s. File data goes out first (b_dirty $80,
+; or a process making no system calls loses up to 8.5 s of a busy system (idle flushes at once). File data goes out first (b_dirty $80,
 ; fs_write), then the blocks that describe it: a power-off may lose the last writes, but an
 ; inode never claims bytes its data block did not get (a 1581 keeps one dirty track, written
 ; back when the head leaves it, so the order the drive is given is the order on the disk).
@@ -21,6 +21,9 @@
 ; whose write fails is dropped, and its inode still goes out: the close reports EIO.
 .include "k.inc"
 .import io_dirty
+.ifndef WB_HI
+WB_HI = 2               ; write-back age in 256-jiffy units: 512 jiffies, about 8.5 s (io-bench.md, LP3)
+.endif
 .ifndef IOSTAT
 IOSTAT = 0              ; make IOSTAT=1: count block reads, retries, failures (default in the Makefile)
 .endif
@@ -545,18 +548,15 @@ bdirty:
         rts
 
 ; bflush_due: at every system call's return. Writes back once a block has been changed
-; for 120 jiffies.
+; for WB_HI*256 jiffies (the high byte of the 16-bit age; cmp borrows for the low byte).
 bflush_due:
         lda dirty_on
         beq bf_r
         lda ticks
-        sec
-        sbc dirty_t
-        tax
+        cmp dirty_t
         lda ticks+1
         sbc dirty_t+1
-        bne bflush
-        cpx #120
+        cmp #WB_HI
         bcc bf_r
 ; bflush: write every changed buffer back (sched, when nothing is ready to run), file data
 ; first. A failure is kept in wb_err for bflush_all to report.
