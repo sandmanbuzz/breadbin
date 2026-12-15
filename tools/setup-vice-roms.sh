@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the C64, 1541 and 1581 ROMs that VICE needs to run the system tests.
+# Fetch the C64, 1541, 1571 and 1581 ROMs that VICE needs to run the system tests.
 #
 # Distro VICE packages ship without ROMs. This downloads the ones VICE itself
 # distributes from its source mirror. They are Commodore firmware: you are
@@ -22,9 +22,14 @@ for f in \
     C64/chargen-901225-01.bin \
     DRIVES/dos1541-325302-01+901229-05.bin \
     DRIVES/dos1541ii-251968-03.bin \
+    DRIVES/dos1571-310654-05.bin \
     DRIVES/dos1581-318045-02.bin
 do
+    # a ROM already there is kept (VICE may be reading it); a new one lands whole or not at all,
+    # so runs that fetch at the same time (tools/ci/run.sh, one per shard) never see a partial file
+    [ -s "$DEST/$f" ] && continue
     echo "fetching $f"
-    curl -fsSL -o "$DEST/$f" "$BASE/$f"
+    curl -fsSL -o "$DEST/$f.$$" "$BASE/$f" || { rm -f "$DEST/$f.$$"; exit 1; }
+    mv "$DEST/$f.$$" "$DEST/$f"
 done
 echo "ROMs installed under $DEST"
