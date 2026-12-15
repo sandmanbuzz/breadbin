@@ -190,7 +190,8 @@ def session(u, a, log, sleep):
         if w:
             import loadtime
             ed = w.edges_since(0)
-            json.dump(ed[:3000], open(os.path.join(os.environ.get("DTB_EDGES_DIR", "."), "edges.json"), "w"))
+            lo, hi = [float(x) for x in os.environ.get("DTB_EDGES_MS", "0,0").split(",")]
+            json.dump(ed[:3000] if not hi else [e for e in ed if lo <= (e[0] - ed[0][0]) / loadtime.MS <= hi], open(os.path.join(os.environ.get("DTB_EDGES_DIR", "."), "edges.json"), "w"))
             r["bursts"] = loadtime.bursts(ed, 4.0) if ed else []
             log("bursts [start ms, len ms, edges, ATN edges, first pc, last pc]: %s" % json.dumps(r["bursts"]))
     finally:
@@ -200,8 +201,17 @@ def session(u, a, log, sleep):
         raise loadkit.Refused("no LOAD result")
     if not a.no_hook:
         lb = hb["labels"]
-        r["rst"] = u.readmem(lb["rst"], 1)[0]   # the hook's last reason (0: it served the LOAD)
-        r["dbg"] = {k: list(u.readmem(lb[k], 2)) for k in ("kst", "bo", "bn", "k8s") if k in lb}
+        u.pause()                               # the hook lives in the RAM under the KERNAL: read it with $01 = RAM
+        old = u.readmem(1, 1)
+        u.writemem(1, bytes([0x35]))
+        try:
+            r["rst"] = u.readmem(lb["rst"], 1)[0]   # the hook's last reason (0: it served the LOAD)
+            r["dbv"] = list(u.readmem(0x3d0, 8)); r["dbx"] = list(u.readmem(0x3d8, 8)); r["gb"] = list(u.readmem(0x3de, 2)); r["blkhead"] = bytes(u.readmem(0x380, 64)).hex(); r["blktail"] = bytes(u.readmem(0x3c0, 16)).hex(); r["rst_cram"] = u.readmem(0xdbe7, 1)[0] & 15
+            r["badblk"] = [x & 15 for x in u.readmem(0xdbe0, 7)]; r["blk"] = [x & 15 for x in u.readmem(0xdbd0, 12)]; r["bus"] = [x & 15 for x in u.readmem(0xdbe5, 2)]   # TEMP: ST lo, n lo   # xor lo, ck lo, hk, nmf, sec lo, xor hi, ck hi
+            r["dbg"] = {k: list(u.readmem(lb[k], 2)) for k in ("kst", "bo", "bn", "k8s") if k in lb}
+        finally:
+            u.writemem(1, old)
+            u.resume()
     r["iload_kept"] = u.readmem(0x0330, 2) == vector
     r["bad_bytes"] = sum(x != (lo + i) >> 8 for lo, hi in SEEN for i, x in enumerate(u.readmem(lo, hi - lo)))
     return r
