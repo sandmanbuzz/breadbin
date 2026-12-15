@@ -866,52 +866,9 @@ The owner gave us every medium on the hardware side. `N0:FAST2,BB` on the FNX-15
 
 JiffyDOS on the FNX, KERNAL `LOAD` of a 79-block file (timed by CIA2's timers counting cycles; JiffyDOS holds IRQs off, so the jiffy clock stops): 38.8 to 42.8 ms a block, 5.8 to 6.4 KB/s, open and directory search included (fast2.md, srv81).
 
-### 2026-12-08, the resident LOAD hook on the physical 1541: gate passed (hardware session)
+### 2026-12-08 to 12-12, the KERNAL fast loader on the physical 1541 (moved)
 
-C64 Ultimate (firmware 1.2.1), JiffyDOS KERNAL and drive ROM, 1 MHz, PAL timing as the kit read it, drive 8 alone on the bus (`tools/hw/busscan.py`), `tools/hw/loadkit.py run --soak 20`, a 177-block file, screen blanked by the hook.
-
-- `loader/int` 1051c8a: 28 of 28 steps. About 5,220 to 5,350 B/s. Every LOAD uploaded the drive code again, because the kit read the error channel after each one.
-- `loader/int` ece0a64 (the same disk image; the kit now skips that read before half the LOADs): 28 of 28, 11 of them on the resident drive side. Fresh 8.60 s (5,225 B/s), repeat 8.25 s (5,450 B/s). The ROM's LOAD of the same file: 18.8 s.
-- VICE with the JiffyDOS ROMs runs the same kit about 10 % faster (7.85 s fresh, 7.50 s repeat). Cause not investigated.
-- With a second drive answering on the bus, 28 of 28 loads were correct through the KERNAL fallback (about 2,400 B/s).
-
-### 2026-12-08, DTB 1.1 on the physical 1541 with the LOAD hook (hardware session)
-
-Same machine and drive as the entry above (JiffyDOS KERNAL and drive ROM, drive 8 alone). `tools/hw/dtbhw.py` (`loader/int` f0c7292): DTB 1.1 unmodified at its defaults, hook and DTB placed by DMA, the disk formatted by the C64 first, one F3 SAVE and one F5 LOAD per session. SAVE is the ROM's in every run.
-
-| System Mode | LOAD | SAVE (ROM) |
-|---|---|---|
-| NTSC-50, hook (two sessions) | 8.5 s, 5,289 B/s, 13x | 48.5 s, 927 B/s |
-| PAL, hook | 8.5 s, 5,289 B/s, 13x | 48.5 s, 927 B/s |
-| NTSC-50, no hook (JiffyDOS) | 11.9 s, 3,778 B/s, 9x | 48.5 s, 927 B/s |
-
-After each LOAD the bytes at `$2000-$9FFF` and `$C000-$CF9B` matched DTB's fill, which had been wiped first (`$A000-$BFFF` is not readable by DMA with BASIC in). The data file was laid out by the JiffyDOS drive's SAVE, so these are not yet comparable with a stock-ROM drive's score.
-
-### 2026-12-09, stock DOS ROM in the physical 1541 (stock and JiffyDOS C64 KERNAL)
-
-The drive's JiffyDOS DOS ROM was swapped back to the stock one (`73 cbm dos v2.6 1541`).
-
-- DTB 1.1, stock KERNAL and stock drive (`tools/hw/dtbhw.py --kernal stock`): hook LOAD 9.0 s, 4,995 B/s (12x), NTSC and PAL, bytes correct; no hook 112.5 s, 400 B/s (DTB's 1x, so the harness agrees with DTB); ROM SAVE about 371 B/s.
-- DTB 1.1, JiffyDOS KERNAL and stock drive, freshly formatted disk: hook LOAD 9.1 s, 4,940 B/s; SAVE 340 B/s.
-- Load kit, JiffyDOS KERNAL and stock drive (`loadkit.py run --soak 20`, 28 steps): PASS, 0 failed steps. Fast LOAD 8.2-8.8 s (5,100-5,450 B/s) cold, warm and after a ROM LOAD (113 s, 397 B/s); the missing-file step falls back cleanly (reason 6, error 62).
-- One unexplained hang: the first run of that kit on this drive hung on step 1 (cold hook LOAD never finished in 1,395 s), and a later attempt failed to install (the ROM's own LOAD of H gave file not found). The disk had been written with the Keymaster nibbler and track 19 repaired with `mcdup.sh`; it had not been read back with the ROM LOAD before the run. After rewriting the same image the same way and checking both files with `stockload.py` (H, and X which takes about 112 s), the short run (8 of 8) and the full run (28 of 28) passed. The emulator run of the same ROM mix passed throughout. Treat it as a bad copy until it repeats; if it does, the thing to learn is why the hook did not fall back.
-- `stockload.py` now takes a first-read wait (for stock-speed loads of big files) and no longer compares `$A000-$BFFF`, which reads back as ROM.
-
-### 2026-12-12, renumbering the 1581 clone in software (fast2 session; `tools/hw/renum81.py`)
-
-The 1581 clone (device 10, `73,(C) 1989 JIFFYDOS 6.0 1581`) and the 1541 (8) both on the bus. `OPEN15,10,15` then `PRINT#15,"U0>"+CHR$(12)` moves the 1581: 10 stops answering and 12 answers. The 1541 goes to 9 by the `M-W` of `$0077/$0078` (`$29/$49`) from 2026-11-02. Both swaps worked in one run (8 and 9 answering). The numbers do **not** survive the Ultimate's machine reset or reboot (the restore at the end of a run): the next scan found 8 and 10 again. So a run renumbers after its last reset, from BASIC through the key buffer, not before the hook is loaded by `run_prg`. Do not send `UI` on a renumbered drive: the program hung there (a `UI` resets a 1581 and probably renumbers it back).
-
-### 2026-12-11, where a hooked LOAD's setup goes (fast2 session)
-
-`tools/hw/loadtime.py` (JiffyDOS KERNAL, stock drive, loader/int at 30ae4ef, debug stream, lock held, 0 lost packets). From the keys to the first data block is about 970 ms, the same for any file, and it is the whole of setup: SRCHNG, then `kboot` (M-R, four 32-byte M-Ws of boot.s's 126 bytes, M-E, by the KERNAL's serial calls: 291 ms, 4,381 edges, 23 ATN edges); `pboot`, the stage-one stream by CLK/DATA with no ATN (132 ms, about 320 bytes at 52 us a bit); `hfst`, srv5's fast stage in seven ATN-clocked chunks (about 275 ms with the gaps); the session check `pss` (about 70 ms); then 146 ms to the first block (the drive's seek to 18 and the directory read), and a second directory-track read 210 ms later (block 0 alone). The two long bursts in a DTB timeline (1,700 ms for 291 ms, 2,000 ms for 132 ms) are `kboot` and `pboot`; the bursts after them are the upload, not DTB. Raw: `build/lt_setup_e67b266.json`.
-
-### 2026-12-11, the burst LOAD on the physical 1541 (fast2 session)
-
-Stock DOS ROM, JiffyDOS KERNAL, NTSC-50, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, seven runs): LOAD 8,028 to 8,174 B/s (5.5 to 5.6 s), SAVE 3,079 B/s, 0 bad bytes; the build before it 6,158 B/s. `tools/hw/saverep.py --seed 2` (d7d67d2's loader): four files of 149 blocks saved over the whole disk and loaded back in 5,023, 5,135, 5,332 and 5,766 ms (7,534 to 6,564 B/s, outer tracks to inner), no byte wrong. At b2a20f5, DTB once each: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50). One earlier run stopped after two files on a REST timeout, not the loader. The design: "The burst" in `docs/design/fast2.md`.
-
-### 2026-12-10, the hook's fast SAVE on the physical 1541 (save session)
-
-Same machine and stock DOS ROM, drive 8 alone, drive A off. DTB 1.1 (`tools/hw/dtbhw.py`, six runs, the disk formatted before each, LOAD's bytes compared after): SAVE 3,038 to 3,122 B/s (14.4 to 14.8 s; the ROM's on this drive: 340 B/s with the JiffyDOS KERNAL), LOAD of the same file 5,167 to 5,289 B/s. `tools/hw/saverep.py` twice: four files of 149 blocks each, saved over the whole disk and loaded back, no byte wrong. From the debug stream (`tools/hw/savetime.py`): 56.5 ms a block, 111 to 115 ms where the track changes, OPEN about 1.55 s and CLOSE 1.76 s (the DOS's). The branch and the figures' history: `docs/design/fast2-save-plan.md`. One "66, illegal track or sector" on the first run, after a format; not seen since `dtbhw` checks the format.
+The loader's hardware sessions (the LOAD hook gate, DTB 1.1 with and without it, the stock DOS ROM in the 1541, the 1581 clone renumbered in software, where a hooked LOAD's setup goes, the burst LOAD, the fast SAVE) moved to the loader repo's `docs/hardware-notes.md` at the split (2026-12-15). The fast2 sessions above stay here: they are facts about the drives that `fast2.km` uses too.
 
 ### 2026-12-08, the Keymaster nibbler wrote an unreadable track 19 (hardware session)
 

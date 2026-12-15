@@ -1,5 +1,7 @@
 # Fast disk I/O
 
+Split (2026-12-15): the KERNAL fast loader's lab (`experiments/gcr/`, `tools/gcr.py` and its tests, `tools/hw/` loader scripts, DTB) moved to the loader repo with its history; paths below that name them are in that repo now. `docs/design/fast2.md` stays here for `fast2.km`.
+
 Status (2026-11-26): built, and tested under VICE only. Sections 17 and 18 describe what is in the tree. Sections 1 to 16 are the research record from the paper stage (2026-10-31); they are kept as history and their "we will" and "not yet" wording is from that date. Companion to "Disk speed" in `docs/roadmap.md`, which holds the measured baseline (standard protocol: about 1.8 ms per byte, 0.55 s per block, boot about 70 blocks).
 
 Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out; 17.1), and `fast.km` (`mod load /lib/km/fast`), a block module for c64fs mounts on a stock 1541 that reads and writes whole blocks with its own drive code (17.2). Not yet proven on a physical drive, and the Ultimate's emulated 1541 has shown fallbacks to the standard path (17.3). Open: which path a JiffyDOS drive should use (18.7), and a faster raw-GCR path (18.9 to 18.11).

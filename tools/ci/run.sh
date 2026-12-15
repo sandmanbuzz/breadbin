@@ -18,7 +18,6 @@
 #      BREADBIN_FAST_POINTS  passed through: the labels tests/fast2_vice.py Fast2Prof traces (BENCH=2)
 #      BREADBIN_FAST_ANCHOR  passed through: its anchor (default bread); BREADBIN_VPROF_SEQ=1 adds the events in order; BREADBIN_VPROF_REGS=1 each event's A/X/Y
 #      BREADBIN_F2_STRESS    passed through: tests/fast2_vice.py Fast2D81 adds N rounds of write then read
-#      DTB_LOADER, DTB_ARGS  passed through to `make dtb` (docs/dtb.md)
 #      BREADBIN_IOBENCH   passed through: the cell tests/iobench_vice.py measures (tools/iobench.py)
 #      BREADBIN_JIFFY_BENCH  passed through: tests/test_jiffy.py runs at real speed and prints the copy time
 #      BREADBIN_VICE_PROFILE     passed through: =1 makes the harness print `vice-profile {json}` at exit (.blocks/vice-prof)
@@ -140,12 +139,8 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_F2_STRESS:-}" ] && set -- -e "BREADBIN_F2_STRESS=$BREADBIN_F2_STRESS" "$@"
 [ -n "${BREADBIN_IOBENCH:-}" ] && set -- -e "BREADBIN_IOBENCH=$BREADBIN_IOBENCH" "$@"
 [ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
-[ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
-# lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through
-for v in $(env | sed -n 's/^\(HOOK_[A-Z0-9_]*\|LDTOOL_[A-Z0-9_]*\)=.*/\1/p'); do eval "set -- -e \"$v=\${$v-}\" \"\$@\""; done
 [ -n "${LAB:-}" ] && set -- -e "LAB=$LAB" "$@"
-[ -n "${DTB_ARGS:-}" ] && set -- -e "DTB_ARGS=$DTB_ARGS" "$@"
-# BREADBIN_CI_OUT=<dir>: a host directory the container may write, at /out (e.g. DTB_ARGS="--keep /out")
+# BREADBIN_CI_OUT=<dir>: a host directory the container may write, at /out
 [ -n "${BREADBIN_CI_OUT:-}" ] && set -- -v "$(cd "$BREADBIN_CI_OUT" && pwd):/out" "$@"
 # The container copies the tree without .git, so the disk's revision stamp is worked out here
 # (the Makefile's BUILDREV rule, run on the host) and passed in; make takes it from the environment.

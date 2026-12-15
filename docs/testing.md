@@ -89,26 +89,9 @@ When you add a test, put it in a shard (`tools/ci/shards.txt`, by cost) and run 
 
 Classes: `tests/test_system.py` has `Boot` (28 tests, split in two halves for the shards), `Persistence`, `REU`, `REURoot` (the REU as root device, no drive: `mkimage.py reu`, `make run-reu-root`), `Cache` (9: warm boot, new disk or label discards, write-through, pristine image after writes), `Pool`, `Modules`, `Exec`, `Drives` (mount and format CBM disks, the module-is-not-a-program case), `Pipes` (tee, tail, sort), `Touch`; `tests/test_console.py`, `tests/test_keyboard.py`, and `tests/test_compiled.py` (`Compiled`: programs written in C, compiled on the host by `tools/cc.py`, assembled and run on the machine), and `tests/test_pvm_machine.py` (`PCode`: bytecode programs linked against the p-code VM's shared library on the host and run on the machine; `SharedVM`: one `/lib/pvm` for every p-code process, freed with the last, wrong library refused; `CompiledC`: C compiled to p-code by `tools/cc.py --pcode`, run on the machine; `Basic`: `/bin/bas`, the compiled BASIC, typed at the shell).
 
-## Disk Transfer Benchmark (DTB)
+## The KERNAL fast loader
 
-The KERNAL-native loader's end-to-end acceptance test is DTB 1.1. It measures
-ordinary KERNAL `LOAD`/`SAVE` of the same 177-block file used by the public
-leaderboard, and the local harness verifies the transferred bytes as well as
-the displayed score. Fetch the benchmark archive (its licence is not stated)
-locally and run the PAL/NTSC VICE regression with:
-
-```sh
-python3 tools/dtb.py fetch
-tools/ci/run.sh dtb
-tools/ci/run.sh dtb DTB_LOADER=.dtb/loader.prg
-# Add explicit throughput floors for a release-gate run:
-tools/ci/run.sh dtb DTB_LOADER=.dtb/loader.prg \
-  DTB_ARGS='--min-load-bps 7000 --min-save-bps 2800'
-```
-
-See [`docs/dtb.md`](dtb.md) for the measurement method, resident-memory
-constraints, loader-install options, reference baselines, and the distinction
-between VICE regression numbers and physical leaderboard results.
+The KERNAL LOAD/SAVE loader, its lab (`experiments/gcr/`) and its benchmark harness (DTB 1.1) moved to their own repo at the split (2026-12-15; `docs/design/transition-0.2.md`). Its tests run there.
 
 ## Which tests for which change
 
@@ -121,7 +104,6 @@ By test name; refine this as we learn what actually catches what.
 | Keyboard (`kbd.s`) | `make test-keyboard` (matrix scan, decode, modifiers, rollover, repeat, RUN/STOP, jiffy clock), plus `test_13`, `test_24`, `test_25` |
 | File layer, pipes, signals (`file.s`) | `test_05`, `test_06`, `test_11`, `test_12`, `test_13` |
 | c64fs (`fs.s`) | `test_06`, `test_07`, `test_10`, `test_16`, `Persistence` |
-| The KERNAL fast loader and SAVE (`experiments/gcr/`: `ld.s`, `srv5.s`, `hookres.s`, `sv.s`) | the classes of `experiments.gcr.test_gcr_write` that fit (`Hook*` the loader in front of the ROM's LOAD, `HookSave*` the SAVE, `Ld*` the loader alone, `Srv5Late*` hours), each on stock ROMs, JiffyDOS and the 1541's older DOS (`BREADBIN_VICE_ARGS="-drive8type 1541"`); then `tools/hw/dtbhw.py`. Under JiffyDOS ROMs the plain ROM `LOAD"$"` hangs now and then in VICE with none of our code in it (6 of 6 machines inside 65 directories): run `HookRes` again |
 | The `fast2` module (`src/mod/fast2.s`) | `LAB=1 tools/ci/run.sh test-only T="tests.fast2_vice"` (a 1581 ROM); it is not on the default disk |
 | Block layer, IEC, CBM DOS, `format`, mounts (`blk.s`, `cbm.s`) | `Drives`, `Persistence`, `REU`, `Cache`, plus a boot |
 | A failed send to a drive (`iec.s` `iec_out_end`/`io_flush`, `blk.s` `iec_open`, `cmd_send`, `iec_write`, `cbm_write`) | `tests.test_iec_fault` (faults injected through the VICE monitor; `FAULT_K=0,1,2,3,last` for the whole matrix, about 45 s a case; `IecRestart`: a half command left in drive 8, and in a drive 9 mounted later, across a C64-only restart; the boot flush faulted once, twice and three times, on its last byte and on its first (three failures: the mount fails loudly, nothing scratched); a real U2 cut off by a C64 reset after `FAULT_K` bytes, default 9; about 120 s; `IecOpenFault`: the "i0" or "#" of the mount's OPEN lost once (a retry), three times (EIO, never the REU root), and at mount 9; `IecRestart.test_flush_listen_missed`, `test_listen_missed_twice`: a LISTEN not taken; `IecFault.test_u2_status_timeout`, `test_u2_unlisten_lost`, `test_epoch_after_failed_first_write`; the spurious-EOI and EOI-then-lost kinds `test_*_eoi`, `test_*_eoi_lost`; `IecDosError`: a write-protected drive 9 and one with read errors, the drive's own error is not retried, about 100 s) |
