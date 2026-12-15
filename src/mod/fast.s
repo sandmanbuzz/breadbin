@@ -1192,6 +1192,7 @@ d_go:   sei
         and #$60
         ora #$01
         sta d_exps              ; the port as send waits: host DATA low, nothing else
+        jsr d_free
         lda #$08
         sta PB                  ; running: CLK low
 @s:     lda PB                  ; the host pulls DATA: seen
@@ -1439,6 +1440,16 @@ d_sync: lda #$ee
         clv
         clc
         rts
+
+; d_free: wait until nobody holds DATA: DATA low is the host's "seen", and another drive on the
+; bus may still hold it from acknowledging our command's ATN (a 1541 lets go only when its DOS
+; gets there). Taken for "seen", the CLK pulse is too short for the host and it gives up.
+d_free: lda PB
+        bmi @q
+        lsr a
+        bcs d_free
+        rts
+@q:     jmp d_quit
 
         .res (CHUNK - ((* - D2) .mod CHUNK)) .mod CHUNK, 0
 d_end2:
