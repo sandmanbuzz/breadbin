@@ -41,9 +41,11 @@ classes and the 8.5 s write-back are on main).
 | O3 | backport not ready when the release run-up needs the answer | **no-go: existing IO** | 0.2 ships `fast.km` + `fast2.km` (renamed) + `JIFFY=1` as today; the backport becomes 0.3's first item in the replan; the loader ships standalone and the README points at it |
 | O4 | backport ready but unsafe anywhere (a bad byte, a hang on a shared bus, a ROM it mis-detects) | **no-go: existing IO** | as O3; the failing case goes to the loader repo's backlog with its evidence; never ship a path that is wrong once (cut criterion 1 applies to the OS as to the hook) |
 
-O2 is the one the owner's rule does not cover by its words. My recommendation, if it happens: take it. It is
-strictly better than O3 for the user (faster reads, nothing slower), keeps least surprise (no regression on any
-device), and leaves the retirement decision to the evidence that is missing (writes). It is the owner's call.
+**Decided (owner, 2026-12-15): O2 is in.** There is no reason left to ship a `JIFFY=0` build, so the floor is
+"`JIFFY=1` kept underneath" (O2) whenever any of the new path ships, and `JIFFY=1` is gone only if the new path is
+the whole default stack. The ambition stays "new path everywhere, slow path only for the unsupported (CMD, 1571
+and the like)"; a coverage path that reaches O2 is taken as soon as it exists. The second drive sits on the
+decision-critical path and goes to a worker as soon as it can (section 7).
 
 ## 4. What is the same in every outcome
 
@@ -72,3 +74,31 @@ B/s in VICE by then, call O3 early rather than late, so the release run-up is ne
    Build and dry-run it against the fake Ultimate; the real run waits for the bench.
 4. **LP2's contract**: what the backport must expect from the kernel when another drive is on the bus; the
    design note is `bus-session.md` (no code until the silencer contract settles).
+
+## 7. Work package: the second 1541 (handed off 2026-12-15)
+
+**Goal.** A 1541 at drive 9 (or 10, 11) reads through the fast path, at or above `JIFFY=1`'s 577 B/s net in
+LP0's `1541/jiffy/*` cells, with 0 bad bytes and the drive's DOS state intact afterwards (its other channels
+still work). Stock-ROM cells must not regress (275 to 297 today).
+
+**What is known.**
+- `fast.km` declines every drive but the boot drive: its probe (`src/mod/fast.s`, `probe`) requires the
+  kernel's `#` channel (secondary 2) to hold drive buffer 2 (`$0500`), and on drive 9 it holds buffer 3
+  (`$A7` slot = 3; `io-bench.md`, "fast.km never serves a second drive"). Its drive code sits in buffers 0
+  and 1 and uses buffer 2 plus the bytes up to `$078A` (`RB2`) for a raw sector, so buffer 3 is not a drop-in.
+- `fast2.km` serves a second drive already (the `1581/*/fast2` cells, 270 carried, 0 fallback), so the kernel
+  side of "fast path on a non-boot drive" works; the gap is the 1541 module's buffer assumption.
+- Why drive 9's `#` gets buffer 3 is not found yet. Find that first: it decides between the two cheap fixes.
+
+**The two cheap fixes to weigh (pick by evidence, not taste).**
+1. Make the kernel's `#` land on buffer 2 everywhere (CBM DOS takes `#2` as a request for that buffer;
+   `s_hash` in `src/kernel/blk.s`), or open it in the order the boot drive does. Kernel bytes: `make size`.
+2. Make the module follow the buffer the probe finds (drive code and raw-sector layout keyed to it). Module
+   bytes only, but the layout around `RB2` has to fit.
+
+**Not in scope.** The loader backport (`srv5`, writes, silencers) and the 1571; this package is the read
+path only, so O2 has its coverage.
+
+**Gate for the package.** LP0 drive-9 cells in VICE, stock and JiffyDOS ROMs (`docs/design/io-bench.md` for
+the runner), `make test-host`, `test-smoke`, and a drive-9 write and readback after a fast read (the DOS
+state check). Hardware waits for the bench (triage holds it).
