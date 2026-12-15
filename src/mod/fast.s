@@ -26,12 +26,14 @@
 ; jmp iec_ch_close that closes a drive's command channel, which frees every buffer in the
 ; drive: our program is gone then). fini puts them back.
 ;
-; Drive memory. The kernel's own "#" channel (secondary 2) owns one drive buffer; install
-; checks that it is buffer 2 ($0500: what a stock 1541 gives the first "#"), and the drive
-; code uses that buffer and its job slot ($02, header $0A/$0B) for the sector. The code
-; lives in buffers 0 and 1 ($0300-$04FF), reserved with "#0" and "#1" on secondaries 4 and
-; 5 so the drive's DOS leaves them alone. One buffer stays free. Only drives whose mount is c64fs are touched:
-; a CBM DOS disk needs the buffers for its files.
+; Drive memory. The kernel's own "#" channel (secondary 2) owns one drive buffer. The probe wants
+; buffer 2 ($0500) or 3: a clean drive gives the first "#" its highest free buffer (3), the boot
+; drive has 3 taken by the LOAD that started the system and gives 2. The drive code uses buffer 2
+; and its job slot ($02, header $0A/$0B) for the sector, so on a drive whose "#" holds 3 the module
+; reserves "#2" itself (secondary 6). The code lives in buffers 0 and 1 ($0300-$04FF), reserved with
+; "#0" and "#1" on secondaries 4 and 5 so the drive's DOS leaves them alone. The raw sectors run on
+; through buffer 3 and 4 (the kernel's channel there keeps no data between blocks). Only drives whose
+; mount is c64fs are touched: a CBM DOS disk needs the buffers for its files.
 ;
 ; One block: "M-E" lo hi op track sector (the drive runs the code once and returns to its
 ; DOS, so every other command still works in between), then
