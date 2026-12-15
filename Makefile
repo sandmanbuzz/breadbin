@@ -13,7 +13,7 @@ LIBSRC  := $(wildcard src/lib/*.s)
 LIBOBJ  := $(BUILD)/lib/breadbin.lib
 ROOTSRC := $(shell find rootfs -type f)
 
-.PHONY: FORCE all clean webdemo test test-host test-smoke test-only test-keyboard test-console size print-buildrev run run-reu run-reu-root dtb
+.PHONY: FORCE all clean webdemo test test-host test-smoke test-only test-keyboard test-console size print-buildrev run run-reu run-reu-root
 .SECONDARY:
 all: $(BUILD)/breadbin.d64
 
@@ -92,11 +92,6 @@ $(BUILD)/breadbin.d64: $(BUILD)/breadbin.prg $(CX) $(ROOTSRC) tools/mkimage.py $
 # the same disk as an REU image (block b at offset b*256, 256 KB): the REU root device
 $(BUILD)/breadbin.reu: $(BUILD)/breadbin.d64 tools/mkimage.py
 	python3 tools/mkimage.py reu $< $@
-
-# CBM Disk Transfer Benchmark in VICE (docs/dtb.md): `python3 tools/dtb.py fetch` once, then
-# tools/ci/run.sh dtb [DTB_LOADER=.dtb/loader.prg] [DTB_ARGS="--std pal"]
-dtb:
-	python3 tools/dtb.py run $(if $(DTB_LOADER),--loader $(DTB_LOADER)) $(DTB_ARGS)
 
 test-host: all
 	python3 -m unittest discover -s tools -p 'test_*.py'

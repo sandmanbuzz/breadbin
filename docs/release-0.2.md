@@ -13,7 +13,7 @@ Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO deci
 - **New commands:** `calc`, `du`, `cut`, `uniq`, `chess`, `tetris`, `eject`/reattach (single-drive swap), `lseek`.
 - **Kernel and filesystem:** c64fs format 2 (v1 dropped), 1581 volumes (`d81.km`), `/dev` inodes in one block, `exec`, a 155-page user pool, boot-only code released to the pool, `fast.km` write path.
 - **Smaller binaries:** library split into per-routine objects (library 29,503 to 26,296 B), pvm 1,992 to 1,789 B, `src/lib` sacred-byte pass.
-- **Test and tooling:** sharded container suite, DTB 1.1 benchmark harness (`make dtb`), `with-lock` pool of 12.
+- **Test and tooling:** sharded container suite, `with-lock` pool of 12.
 
 ## IO
 
