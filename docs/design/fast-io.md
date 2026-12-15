@@ -317,7 +317,7 @@ What it settles: rank 4's transfer scheme (2 bits plus ATN, drive code uploaded 
 
 Recorded in `docs/wip.md` as WP5. Nothing here is to start before the session says it is confident of the bus quirks (the physical-1541 root-mount stall and the rest).
 
-The sub-agent research reports (raw, with VERIFIED/UNVERIFIED marks and URLs) are kept in `docs/design/research/`; the POC scripts are in `experiments/loader-poc/`.
+The sub-agent research reports (raw, with VERIFIED/UNVERIFIED marks and URLs) are kept in `docs/design/research/`; the POC scripts were in `experiments/loader-poc/` (removed in the 0.2 tidy; `git show xperiments/loader-poc/`).
 
 ## 17. What was built (2026-11-16): the JiffyDOS byte protocol in the kernel, and `fast.km`
 

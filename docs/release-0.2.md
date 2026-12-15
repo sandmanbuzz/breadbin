@@ -1,0 +1,33 @@
+# Breadbox 0.2 release notes (draft)
+
+Status: skeleton, started 2026-12-15 by the 0.2 release owner. Not final; nothing here is tagged or pushed. Source of every item is the first-parent merge history since `v0.1` (`git log --merges --first-parent v0.1..main`). Each item needs a figure or a test name before it ships; items marked TODO have none yet. Say plainly which numbers are VICE and which are hardware.
+
+Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO decision. Not in 0.2: the Ultimate-forward work, the research-first space pass (M0-7), the rename.
+
+## Highlights
+
+- **A compiled BASIC and a p-code VM.** The VM is a shared library (`/lib/pvm`, CX formats 2 and 3); `bas` compiles the MS-congruent dialect with strings, `INPUT`, arrays, `SAVE`/`LOAD`, and `BUILD` writes a `.bx` file that `brun` runs. Mini C (`cc.py --pcode`) targets the same VM. TODO: acceptance listings and manual status (`docs/manual/`).
+- **Write-back buffer cache** with `SYS_SYNC` and `/bin/sync`, and the **power-off-after-write fix** (data before metadata, frees before reuse; also on the standard path, so a pre-existing data-loss bug). TODO: confirm the long-pole branch has landed and quote the cp-plus-sync figures.
+- **80-column console** (`con80`, opt-in module, soft 80x25 on the hires bitmap) with `{ | } ~ @` glyphs. Open: the backtick glyph and keyboard chords.
+- **New commands:** `calc`, `du`, `cut`, `uniq`, `chess`, `tetris`, `eject`/reattach (single-drive swap), `lseek`.
+- **Kernel and filesystem:** c64fs format 2 (v1 dropped), 1581 volumes (`d81.km`), `/dev` inodes in one block, `exec`, a 155-page user pool, boot-only code released to the pool, `fast.km` write path.
+- **Smaller binaries:** library split into per-routine objects (library 29,503 to 26,296 B), pvm 1,992 to 1,789 B, `src/lib` sacred-byte pass.
+- **Test and tooling:** sharded container suite, DTB 1.1 benchmark harness (`make dtb`), `with-lock` pool of 12.
+
+## IO
+
+PLACEHOLDER until the 0.2 IO gate decides it (`docs/design/transition-0.2.md` section 5). Do not write figures here before then. Known inputs to quote only after the gate: the OS block path is not the KERNAL loader; the KERNAL loader (`fast2`) ships on its own track.
+
+## Platform notes
+
+- Classic (stock C64, 1541, no REU) boots; Expanded adds the REU block cache; Recommended is an Ultimate with UCI (UCI v1 as a module).
+- Which figures are VICE and which are hardware: TODO, from `docs/hardware-notes.md` at the final tip.
+
+## Known issues and caveats
+
+- TODO from `docs/wip.md` at the final tip (keyboard test watch item, `brk` not built, the `$CF00` page full, tiny high-region room).
+- A physical-1541 IO failure is new evidence against a passed gate; see `docs/design/io-attack-log.md`.
+
+## Gate before a tag
+
+`make test-host`; smoke; the full sharded suite with stock ROMs and the JiffyDOS-ROM subset; the hardware list in `docs/hardware-notes.md`; an owner go for the tag and any push.
