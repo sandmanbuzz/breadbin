@@ -103,7 +103,9 @@ ft_nf:  .res 1          ; blocks that fell back to the standard path (tests/test
 ft_ng:  .res 2          ; blocks carried
 ovl:    .res 4          ; per drive: the write overlay is in the drive (a mode 2 pass wipes it)
 ft_wq:  .res 1          ; reads left (after a write) that take no second sector: the overlay lives
-ft_inval: .res 1        ; a write went the standard way: the drive may hold a stale sector
+ft_inval: .res 4        ; per drive: a block went the standard way: the drive may hold a stale sector, and
+                        ; where its kernel channel owns buffer 3 the standard block overwrote $0600-$06FF,
+                        ; the second raw sector's tail and the write overlay (ft_stale clears ovl too)
 
 .segment "CODE"
 ; init is refused unless the kernel is loading the module (as cbm.km), and when the call
@@ -235,6 +237,17 @@ ft_dead:
         lda #$80
         sta state,x
 ft_rts: rts
+
+; ft_stale: the drive ft_i is about to get a standard block (its channel buffer may be 3: that
+; is $0600-$06FF, where the second raw sector and the write overlay live): the next read
+; drops the held sector, the next write puts the overlay up again.
+ft_stale:
+        ldx ft_i
+        lda #1
+        sta ft_inval,x
+        lda #0
+        sta ovl,x
+        rts
 
 ; ft_done: let go of the bus, and the session's protocol flag back
 ft_done: lda #0
@@ -481,13 +494,16 @@ cksum:  pha
         rts
 
 ; ft_read: in place of iec_read (cur_drv, rq_dev, rq_lo/hi, bp as there)
-ft_read: lda ft_inval           ; a write went the standard way: a sector the drive holds may be
+ft_read: lda cur_drv
+        and #3
+        tax
+        lda ft_inval,x          ; a block went the standard way: a sector the drive holds may be
         beq ft_read1            ; stale. Any request drops it: take one and throw the answer away.
         lda #0
-        sta ft_inval
+        sta ft_inval,x
         jsr ft_read1
 ft_read1: jsr ft_ready
-        bcs @std
+        bcs @plain
         lda #OP_RD
         jsr ft_start
         bcs @std
@@ -515,7 +531,8 @@ ft_read1: jsr ft_ready
         bne @bad
         jmp ft_good
 @bad:   jsr ft_fail
-@std:   jmp iec_read
+@std:   jsr ft_stale
+@plain: jmp iec_read
 @raw:   ldy #0
 @r:     jsr iec_in_byte
         sta rawbuf,y
@@ -734,7 +751,7 @@ g_dt:   .byte $ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$08,$00,$01,$ff,$0c,$04,$05,$f
 ; ft_write: in place of iec_write
 ft_write:
         jsr ft_ready
-        bcs @std
+        bcs @plain
         lda #8
         sta ft_wq
         ldx ft_i
@@ -776,9 +793,8 @@ ft_write:
         sta ft_s1
         jmp ft_good
 @bad:   jsr ft_fail
-@std:   lda #1
-        sta ft_inval
-        jmp iec_write
+@std:   jsr ft_stale
+@plain: jmp iec_write
 
 ; txb: send A to the drive code. Y is preserved; carry set if it was not taken.
 txb:    sty sv_y
