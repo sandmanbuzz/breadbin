@@ -32,3 +32,16 @@ PLACEHOLDER until the 0.2 IO gate decides it (`docs/design/transition-0.2.md` se
 ## Gate before a tag
 
 `make test-host`; smoke; the full sharded suite with stock ROMs and the JiffyDOS-ROM subset; the hardware list in `docs/hardware-notes.md`; an owner go for the tag and any push.
+
+## Triage of `docs/wip.md` open items (2026-12-15)
+
+Ship as is (no 0.2 work): `test_tab_no_match` (green in the 175-of-175 run; watch only, list under known issues), con80 backtick and chords (listed under known issues), exclusivity measurement, `claude-quota` trim, `sharded.sh` cleanup race, physical-disk compare, UCI disk-full and Q9, held `feat/cp2-sh-bss`, wart list (list under known issues), the block-I/O profiler's open split, the 25-minute 1541 image write.
+Do before the tag: `tools/land.sh` independence from the primary clone's location (owner backlog 2026-11-07; the release path lands through it); a wip.md refresh at the final tip so the notes' known-issues list matches it.
+Decide with the owner at the IO gate: banner bump to `breadbox 0.2`, the breadbin/breadbox doc sweep, and `fast.km`/`JIFFY=1` retire-or-keep.
+
+## Next actions (release owner)
+
+1. Land the `land.sh` independence fix, with a test that moves a clone.
+2. Run smoke (`tools/ci/run.sh test-smoke`) on main as the pre-tag baseline.
+3. Draft the `docs/hardware-notes.md` list to run at the final tip; the JiffyDOS-ROM subset and the hardware run are the open milestone gates.
+4. Fill the TODO figures in the notes once the tip is fixed. Hold banner, sweep and IO section for the gate.
