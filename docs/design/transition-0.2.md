@@ -114,7 +114,7 @@ Owner, 2026-12-15: start the split now; the Dec 20 rule decides what goes in; se
 
 1. **Cut blocker: 1581 fault 2** (every block fails the XOR on the FNX). Owner: triage. Either the fix lands, or the 1581 is guarded off (rst 12, the ROM's LOAD) behind cut items 1, 2, 3, 7; the guard-off is an acceptable early cut. Triage's `loader/int` worktree holds uncommitted hook work: it commits it before anything is extracted.
 2. Split prep, no cut needed (this thread): `git-filter-repo` pinned in a virtualenv, its version recorded in `repo-split.md`; the graft plus filter as a block; the extraction dry run again at the current tips (main, `loader/int`, `fmt/fast-format` carried or landed).
-3. **History audit of the extracted loader repo** before any tag: author and committer identities (only the public facet), model identifiers in messages (`fmt/fast-format` has one), every blob in history against the leak patterns. A rewrite needs the owner's word first.
+3. **History audit of the extracted loader repo** before any tag (`hist-audit`). Owner 2026-12-15: strip the model-naming co-author trailers in the extraction (`split-loader --strip_trailers`; the audit is then clean). One more privacy pass right before any push; a force-push is preferred over reconciling origin, so a final rewrite goes there if needed. The owner's leak patterns live in `~/.config/breadbin/leak-scan.patterns` for every worktree.
 4. Squash dry run again on current main (tree minus loader paths, parent 270ed1e, byte-identical image, `test-host`).
 5. At the cut: real extraction, its gate (VICE lab tests, one hardware LOAD), signed loader tag; tell the coordinator so triage owns the loader; then the main tidy (loader files out), the backport sizing read, and the backport from the tag.
 
