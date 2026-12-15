@@ -47,3 +47,25 @@ Decide with the owner at the IO gate: banner bump to `breadbox 0.2`, the breadbi
 2. Run smoke (started 2026-12-15, result in the thread) (`tools/ci/run.sh test-smoke`) on main as the pre-tag baseline.
 3. Draft the `docs/hardware-notes.md` list to run at the final tip; the JiffyDOS-ROM subset and the hardware run are the open milestone gates.
 4. Fill the TODO figures in the notes once the tip is fixed. Hold banner, sweep and IO section for the gate.
+
+## Hardware run sheet for the final tip (draft)
+
+The standing list is `docs/hardware-notes.md`, "Hardware list" (boot, the five `Boot`/console tests, physical 1541 as device 8, `format` on expendable media). Add the 0.2 items, each under `tools/with-lock -r ultimate`, config restored by trap, a label echoed per step:
+
+1. Power-off right after a write (the write-order fix): `cp` a file, kill power before `sync`, remount; the file is absent or complete, never claiming data it lacks. Drive 9 emulated, then the physical 1541.
+2. BASIC: `BUILD` a `.bx`, `brun` it (`Basic.test_hello`, `CompiledC`, `SharedVM`; passed on hardware 2026-11-24).
+3. `con80` (`mod load`/`/etc/con80`) eyes-on, including `{ | } ~ @` glyphs (owner's eyes; hand-drawn).
+4. The write-back cache: `sync`, `cache stat`, and a copy to the 1581 (FNX) with the JiffyDOS drive ROM.
+5. The IO section's rows, only after the gate.
+
+Not hardware-testable by us: a 1571 (VICE only so far).
+
+## Final-tip gates, status
+
+| gate | state |
+|---|---|
+| `make test-host` | 1090 OK on 8b9fc68 (2026-12-15) |
+| smoke | 4 of 4 OK on d8d0530 (2026-12-15) |
+| full sharded suite, stock ROMs | baseline run started on d8d0530 (2026-12-15); a final-tip run is needed after any later code change |
+| JiffyDOS-ROM subset | not run |
+| hardware run sheet | not run |
