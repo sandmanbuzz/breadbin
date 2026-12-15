@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// block
 # name = "hist-audit"
-# summary = "Audit a repo's whole history before publishing it: identities, model ids in messages, leak patterns in every blob."
+# summary = "Audit a whole history before publishing: identities, model ids in messages, leaks in every blob."
 # effects = "exec"
 # example = ["--repo", "../loader-x"]
 # matches = ["log.{1,20}--all.{1,20}%ae", "cat-file.{1,6}--batch"]
