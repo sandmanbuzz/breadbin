@@ -102,3 +102,14 @@ path only, so O2 has its coverage.
 **Gate for the package.** LP0 drive-9 cells in VICE, stock and JiffyDOS ROMs (`docs/design/io-bench.md` for
 the runner), `make test-host`, `test-smoke`, and a drive-9 write and readback after a fast read (the DOS
 state check). Hardware waits for the bench (triage holds it).
+
+**Result (2026-12-15, tip 68e8670; VICE only).** Met. Cause: a clean drive's `#` takes buffer 3; the boot
+drive's took 2 only because the boot LOAD leaves 3 in use. Fix 2 (module follows the buffer): the probe takes 2
+or 3, the module reserves `#2` itself when the kernel holds 3, and any standard-way block drops the drive's
+overlay and zeroes its held key (`ft_stale`), so buffer-3 traffic cannot leave stale drive code or data. Kernel
+bytes unchanged; `fast` 3,473 to 3,550. LP0 drive-9 net B/s, 0 bad: 1541 JiffyDOS 843 (bar 577), stock 907;
+boot drive 828 / 849 (no regression); 1571 at 9 also served (910 / 829). `tests.test_fast.Fast9` (state, forced
+write and read fallbacks), `make test-host`, smoke: OK. Two review rounds (blocked, then pass). Accepted
+limits: drive 9 has no free DOS buffer while the module is installed; the stride predictor is shared across
+drives (speed only). Open: a non-deterministic single fallback on the boot drive (block 319, also in the old
+baseline); the full suite, the JiffyDOS-ROM subset and the hardware leg (item 3 of section 6) are not run.
