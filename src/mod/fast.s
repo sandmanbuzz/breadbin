@@ -1225,13 +1225,14 @@ d_go:   sei
         inc d_nh
         lda #<RB2
         ldx #>RB2
-        jsr d_setp
-        lda #2
-        bne @go
+        bne @r2
 @cap:   lda #<DBUF
         ldx #>DBUF
         jsr d_setp
         lda $020e
+        beq @job
+        lda $1c00               ; raw takes the disk as it turns: with the motor off (the DOS
+        and #$04                ; spun it down) no byte ever comes; the job spins it up
         beq @job
         lda $020a
         sta d_e2
@@ -1261,7 +1262,7 @@ d_go:   sei
 @none:  inc d_nm
 @raw:   lda #<DBUF
         ldx #>DBUF
-        jsr d_setp
+@r2:    jsr d_setp
         lda #2
         bne @go
 @job:   lda #OP_RD
