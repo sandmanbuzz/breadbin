@@ -171,6 +171,10 @@ unreserve:
         ldx #4
         jsr iec_ch_close
         pla
+        pha
+        ldx #6
+        jsr iec_ch_close
+        pla
         ldx #5
         jmp iec_ch_close
 
@@ -858,17 +862,26 @@ probe:  ldx #$fe                ; a 1541? Its ROM ends in the IRQ vector $FE67. 
         ldy #1
         jsr mr
         bcs @no
-        lda mrb                 ; buffer 2, or we stay out
-        cmp #2
+        lda mrb                 ; buffer 2, or 3 (a drive no LOAD has touched gives its highest free
+        cmp #2                  ; buffer to the first "#"): upload takes buffer 2 itself then
+        beq @ok
+        cmp #3
         bne @no
-        clc
+@ok:    clc                     ; (A = the buffer)
         rts
 @no:    sec
         rts
 
 ; upload: reserve buffers 0 and 1 and fill them. Carry set if the drive did not take it
 ; all (the buffers are given back).
-upload: lda #'0'
+upload: cmp #3                  ; the kernel's channel holds buffer 3: ours must be reserved too
+        bne @r0
+        lda #'2'
+        ldx #6
+        jsr reserve
+        bcc @r0
+        jmp up_cl
+@r0:    lda #'0'
         ldx #4
         jsr reserve
         bcc :+
