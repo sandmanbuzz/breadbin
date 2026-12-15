@@ -20,6 +20,33 @@
 ;     loop with a timeout is padded to srv5's period, so the session timeouts are the same in real time.
 .setcpu "6502"
 .include "wait.inc"
+; wj n: wait.inc's wait in fewer bytes for the delays this file uses (same cycles; flags kept): d22 is 22 cycles with its jsr
+.macro wj n
+        .if (n) = 22
+        jsr d22
+        .elseif (n) = 50
+        jsr d22
+        jsr d22
+        nop
+        nop
+        nop
+        .elseif (n) = 15
+        php
+        plp
+        nop
+        nop
+        nop
+        nop
+        .elseif (n) = 13
+        php
+        plp
+        nop
+        nop
+        nop
+        .else
+        wait n
+        .endif
+.endmacro
 .ifndef UW
 UW = 22                         ; 2 + UW + 4 cycles from the flip seen to the sample: 14 us
 .endif
@@ -51,6 +78,7 @@ start:  sei
         lda #0
         sta PB                  ; lines released, ATNA and fast serial off
         sta ck
+        jsr gen
         lda DIRTY               ; the track cache dirty (b7): written back by the controller before it
         bpl s1                  ; leaves the track, but not by a reset (QUIT, the C64's): TRKWRT it now
         ldx CTRK
@@ -59,6 +87,146 @@ start:  sei
         lda #$a2
         jsr job
 s1:     jmp out
+
+.ifdef BURST
+; the send as a burst (srv5 RES's wire, h4 BST's receive): the block d255, d254 .. d0 in two passes of 128 bytes, then
+; secp, ck, hk and a spare (tb), 64 cycles a byte at 2 MHz: four port writes 16 cycles apart (8 us, as the 1541's),
+; no handshake. Each pass starts on the host's ATN edges (T0, +10, +18, +26 us, srv5's g0 at twice the clock: three
+; samples halve the 3.5 us poll jitter to under 0.4 us). ck is folded before the ready (the host's time). X counts
+; the pass, the pass's operand (sl, lm: lo, limit) is set by the glue.
+tb    = VARS + 2                ; spare, hk, ck, secp: the tail pass reads them upward
+ps    = t
+send:   sta sl + 2
+        sta sl2 + 2
+        sta pp + 2
+        sta lb + 2
+        lda ck
+        ldx #0
+pp:     eor BLK,x
+        inx
+        bne pp
+        sta ck
+        stx ps
+        stx lm + 1
+        stx PB                  ; ready
+        ldx #127
+        stx sl + 1
+        stx sl2 + 1
+lb:     ldy BLK + 255
+        lda LO,y
+        ldx #128
+g0:     bit PB                  ; T0
+        bpl g0
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit PB
+        bpl a1
+        nop
+        nop
+a1:     nop
+        nop
+        nop
+        nop
+        bit PB
+        bmi a2
+        bit $00
+a2:     nop
+        nop
+        nop
+        nop
+        bit PB
+        bpl a3
+        nop
+a3:     nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit $00                 ; the first write 74.4 cycles after T0 (srv5's 37.4 us)
+lp:     sta PB
+        asl
+        and #$0f
+        dex
+        nop
+        nop
+        nop
+        sta PB
+        lda HI,y
+sl:     ldy BLK,x
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        lda LO,y
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        dex
+        nop
+        nop
+        nop
+        sta PB
+        lda HI,y
+sl2:    ldy BLK,x
+        nop
+        nop
+        sta PB
+        asl
+        and #$0f
+        nop
+        nop
+        nop
+        nop
+        sta PB
+        lda LO,y
+        nop
+        nop
+        nop
+        nop
+lm:     cpx #0
+        bne lp
+        ldx ps
+        bne s23
+        inc ps
+        ldx #127
+        lda #0
+        sta sl + 1
+        sta sl2 + 1
+        lda #$ff
+        sta lm + 1
+        bne s9                  ; always
+s23:    dex
+        bne sdn
+        inc ps
+        ldy secp
+        ldx #3
+        lda #<tb
+        sta sl + 1
+        sta sl2 + 1
+        lda #>tb
+        sta sl + 2
+        sta sl2 + 2
+s9:     lda LO,y
+        jmp g0
+sdn:    lda #$08
+        sta PB                  ; busy
+        rts
+.assert >lp = >(lm + 3), error, "srv81: the burst loop must not cross a page"
+.else
 
 ; the send: one record. Ready (CLK released), the wake (an assert), then per byte four flips.
 send:   sta sl + 2              ; A: the block's page; ck folds in its bytes
@@ -131,17 +299,18 @@ r4:     bit PB
         sta PB
         rts
 
+.endif
 ; rcv (W2): CMDN bytes to cmdb, 4 flips a byte, (DATA, CLK) pairs, n1 from the first two, n2 the last two
 rcv:    ldy #<-CMDN
 f1:     bit PB
         bpl f1                  ; asserted
-        wait UW
+        wj UW
         lda PB
         and #$05
         sta t
 f2:     bit PB
         bmi f2
-        wait UW
+        wj UW
         lda PB
         and #$05
         asl
@@ -149,13 +318,13 @@ f2:     bit PB
         tax                     ; n1
 f3:     bit PB
         bpl f3
-        wait UW
+        wj UW
         lda PB
         and #$05
         sta t
 f4:     bit PB
         bmi f4
-        wait UW
+        wj UW
         lda PB
         and #$05
         asl
@@ -182,13 +351,18 @@ cx:     eor cmdb,x
         bne bad
         lda op
         bne c3
-        jmp ($fffc)             ; QUIT: the drive's reset
+        jmp q0
 c3:     lsr
         bcc bad                 ; write: not yet
+        .ifdef BURST
+        beq bad                 ; READ: the lab's (the hook loads by name)
+        .else
         beq rd
+        .endif
         cmp #1
         bne bad
         jmp ld3                 ; op 3: LOAD, the name in want (nwant 1-16)
+        .ifndef BURST
 rd:     ldy nwant               ; READ: nwant 1-21, trk 1-80
         dey
         cpy #WANT_MAX
@@ -233,6 +407,7 @@ rs:     ldx #0
         dec nwant
         bne rl
         jmp idle
+        .endif
 bad:    lda #0                  ; a bad command: ck 0, hk 0
         sta hk
         beq cz                  ; always
@@ -326,8 +501,8 @@ dp6:    lda $ff04,y
         lda #$ff
         sta ltk                 ; the chain's first track is not the directory's (40): the cache is no help
         sta side
-        lda #0
-        sta nc
+        lda #2
+        sta nc                  ; (counts up from 2: the wrap is the 254th block)
 lc:     lda nt
         beq ldn                 ; the chain ends before a block (a file of no blocks)
         cmp #81
@@ -359,7 +534,7 @@ lp2:    lda $ff00,y
         lda nt
         beq lde                 ; the last block
         inc nc
-        bne lc                  ; 255 blocks at most (a longer chain: no end, the host takes the ROM's LOAD)
+        bne lc                  ; 254 blocks at most, the $FF record the 255th (a longer chain: no end, the host takes the ROM's LOAD)
 lde:    lda #0
         sta hk
         jmp cz                  ; the $FF record, ck 0, hk 0
@@ -412,7 +587,7 @@ ie1:    lda PB
         and #$85
         cmp #$05
         bne ix1
-        wait 15
+        wj 15
         dey
         bne ie1
         dex
@@ -441,11 +616,11 @@ oc:     lda PB
 ow:     lda PB
         and #$04
         beq idle                ; the host let CLK go
-        wait 13
+        wj 13
         dey
         bne ow
         beq out                 ; not within 3.3 ms: DATA released, motor off
-oq:     wait 50
+oq:     wj 50
         txa
         beq o1
         dex
@@ -465,7 +640,7 @@ i3:     and #$05
         cmp #$05
         bne i2
         jmp iex
-i2:     wait 22
+i2:     wj 22
         dex
         bne i1
         dey
@@ -477,25 +652,74 @@ i2:     wait 22
 hi:     .repeat 16, n
         .byte n << 4
         .endrepeat
-t:      .byte 0
-sp0:    .byte 0
-ix:     .byte 0
-secp:   .byte 0
-ck:     .byte 0
-hk:     .byte 0
-ctk:    .byte 0             ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
-ltk:    .byte 0             ; the chain's next T/S, the blocks sent
-ds:     .byte 0
-off:    .byte 0
-nt:     .byte 0
-ns:     .byte 0
-nc:     .byte 0
-side:   .byte 0             ; the side the last job read into the cache this command ($FF: none)
-cmdb:
+VARS  = $0800              ; variables: not in the image (the upload and the pokes stop at the code)
+t     = VARS + 0
+sp0   = VARS + 1
+ix    = VARS + 2
+hk    = VARS + 3                ; (tb: spare ix, hk, ck, secp upward: the burst's tail pass)
+ck    = VARS + 4
+secp  = VARS + 5
+ctk   = VARS + 6  ; LOAD: the track getb reads, the cached one (ltk), the directory's sector, its entry,
+ltk   = VARS + 7  ; the chain's next T/S, the blocks sent
+ds    = VARS + 8
+off   = VARS + 9
+nt    = VARS + 10
+ns    = VARS + 11
+nc    = VARS + 12
+side  = VARS + 13  ; the side the last job read into the cache this command ($FF: none)
+cmdb  = VARS + 14
 op    = cmdb
 trk   = cmdb + 1
 nwant = cmdb + 3
 want  = cmdb + 4
-        .res CMDN
+gen:    tax                     ; LO[x] = t16[x & 15], HI[x] = t16[x >> 4]: made here, not uploaded (tabs81 is the check)
+gt:     txa
+        and #15
+        tay
+        lda t16,y
+        sta LO,x
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        lda t16,y
+        sta HI,x
+        inx
+        bne gt
+        rts
+q0:     lda trk
+        beq qrs
+        lda #40                 ; QUIT, trk 1: the DOS's BAM (buffers 7 and 8: $0A00, $0B00 = our table and BLK) read back, the disk's
+        sta $19                 ; track 40 sectors 1, 2 (the 1581's BAM is those two blocks as they are)
+        sta JOBT
+        lda #1
+        sta $1a
+        lda #2
+        sta JOBS
+        lda #$80
+        sta $09
+        ldx #7
+        jsr STROBE
+        lda #$80
+        jsr job
+        lda #$10                ; QUIT, trk 1: back to the DOS, which M-E came from (its stack, PB: the ATN acknowledge
+                                ; enable on, as the idle DOS has it ($4001 reads $50), the ATN interrupt)
+        sta PB
+        lda ICR                 ; the ATN edges seen meanwhile
+        lda #$90
+        sta ICR
+        ldx sp0
+        txs
+        cli
+        rts
+qrs:    jmp ($fffc)             ; QUIT, trk 0: the drive's reset
+d22:    php                     ; 22 cycles with the jsr: wj's delay, flags kept
+        bit $00
+        plp
+        rts
 end:
-.assert end <= LO, error, "srv81: code runs into LO"
+.assert end <= $073a, error, "srv81: past $073a (the lab showed the DOS wedges on pokes above it; the old image ended at $0734)"
+; the send's nibble table: 15 xor the nibble's bits reversed (the lines rd_perm(U) pulls, per flip)
+t16:    .byte $0f,$07,$0d,$05,$0b,$03,$09,$01,$0e,$06,$0c,$04,$0a,$02,$08,$00

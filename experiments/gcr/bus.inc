@@ -10,7 +10,7 @@ hbus:   ldy #4
 hu1:    sty bo
         cpy #8
         beq hu2
-        lda #8
+        lda #80
         sta hbt
 hu4:    lda bo
         kcall LISTEN

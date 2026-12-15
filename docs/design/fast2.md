@@ -1498,3 +1498,59 @@ The owner plans a best-effort screen-on alternate for the package, below the bla
 **C, not worth building:** FLD or a shortened screen (the display moves or goes, so the point is lost); a burst with a retry on a bad line (25 a frame, so nearly every block is hit).
 
 **Either way:** raster splits and music stop, since LOAD runs with IRQs off; SAVE needs its raster guard back (before 5b17dd3: 2,512 against 3,058 B/s in VICE, JiffyDOS ROMs). Make it an assembly define with two `H` files: the tables and the send differ, and there is no reason to carry both resident.
+
+## 1581 LOAD on hardware: the hook against the ROM path (2026-12-13)
+
+Measured on the 1581 clone (device 8 after a software renumber), DTB's 44,956 bytes, JiffyDOS C64, 1541 off the bus,
+`tools/hw/dtbhw.py --drive81 --no-1541 --trace` (the IEC bursts of the LOAD from the debug stream):
+
+| path | LOAD | first block | blocks (177) | track/side changes |
+|---|---|---|---|---|
+| ROM (hook fell back) | 5,838 B/s, 7.7 s | 1.2 s | 36.7 ms each | inside the ROM's pace |
+| hook, boot stream PBD 18 | 4,451 B/s, 10.1 s | 2.9 s | 27.2 ms pitch (19.2 wire + 8) | 8 x ~0.27 s |
+| hook, boot stream PBD 10 | 4,635 B/s, 9.7 s | 2.5 s | same | same |
+
+Hardware findings the VICE tests do not show: PBD 2 and a motor-on write (`lda $4000 / and #$fb / sta $4000` in
+boot81) each make the hook fall back to the ROM LOAD (no "up" within hsup's 1.1 s). PBD 10 and 18 engage. A run with
+the clone off the bus or at the wrong number also looks like a fallback; check the device first.
+
+Where the 9.7 s go: 1.3 s boot stream and handshake, 1.2 s directory, spin-up and first track, 4.8 s wire,
+1.4 s of 8 ms per block between blocks, 2.1 s of side and track changes (one revolution of 200 ms plus the step).
+
+### Plan B (primary): beat the ROM path with what is there
+1. Per-block pitch (8 ms of 27.2): find what the host and drive do between a block's last byte and the next block's
+   first; it is shared with the 1541 hook, so a win there lands on both. Check whether the host's copy/chain work
+   can overlap the drive's next send, and whether the drive's `ck`/`hk` tail can shrink.
+2. First-block wait (1.2 s after the stream): start the motor early by a way that survives hardware (the DOS's
+   own routine with DSTATE set, not a port-A read-modify-write; test on hardware only), and issue the directory
+   job's seek while the stream is still running if the drive allows it.
+3. Stream length: PBD between 4 and 10, one hardware run each (2 fails).
+4. Gate: the hook is used on a 1581 only if it beats the ROM path on hardware (5,838 B/s); otherwise the mixed-bus
+   hook (S4) leaves the 1581 to the ROM LOAD.
+
+### Plan A (fallback, only if B is not enough): read-ahead with direct WD1770 driving
+The ROM job is synchronous (`BRK` through $FF54 waits for the job) and the controller's cache holds one side. Shape:
+1. Drive the 1770 from srv81 itself: seek, then read-track into a second 20-page side buffer, polling the status
+   between blocks of the wire, never inside a bit window.
+2. Two side buffers (2 x 5 KB) do not fit under the $073a limit with the code: the buffers go in the DOS's idle
+   RAM ($1000-$1FFF is free on the 1581 apart from the job queue; verify on hardware), the code stays small.
+3. Order the next side's read for the revolution the wire is on: the side change then costs the step alone
+   (about 3 ms a track plus the side select), not a revolution plus the step. Best case: 2.1 s becomes about 0.3 s.
+4. Risks: the 1770's DRQ needs service at 2 MHz inside the wire's polls; the ROM's IRQ and our `sei`; the clone's
+   FDC emulation timing. Prove the track read in the Srv81 lab (VICE has no 1770 timing, so hardware only).
+Best case with A and B: about 6,100 B/s; the 6,600 floor needs the per-block pitch cut as well.
+
+### Burst on the 1581 (2026-12-13, hardware)
+The burst send runs on the 1581 clone: 133 cycles per two bytes at 2 MHz, which matches the NTSC host's timing. The
+data phase of a track side is about 10.2 ms a block (20 blocks per 204 ms, 240 ATN edges), with about 280 ms of
+side change between sides; the 177 blocks of DTB's file take about 5.2 s of wire, so about 6,900 B/s end to end
+if the hook finishes cleanly.
+Two faults stand between that and a pass of the gate (5,838 B/s, 5 runs, no fallback):
+1. The hook declined at the start (rst 11): the bus probe gave up after 8 retries on a drive that answers ST 3 while
+   it decides. The retry count is 80 now (3 of 3 runs engaged).
+2. The LOAD ends with rst 8 and the ROM reloads the whole file (13.7 s, slower than the ROM's 7.7 s). The stream
+   completes; the failing check is after it (fhk not 0 or 2, or the last block never seen), not a bad block.
+   Not read out yet: the fallback exits go to the ROM's LOAD without a debug copy.
+Reading the trace: a hook burst has the PC in $E0xx-$E6xx; the ROM path shows PC fb09 with no ATN edges. REST
+readmem sees the CPU's view, so hook variables under the KERNAL ROM read wrong: debug into low RAM ($03D0), not
+the labels. If fault 2 is not found by 2026-12-20, the 1581 path is guarded off (rst 12, the ROM LOAD).
