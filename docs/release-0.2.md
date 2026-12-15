@@ -67,5 +67,5 @@ Not hardware-testable by us: a 1571 (VICE only so far).
 | `make test-host` | 1090 OK on 8b9fc68 (2026-12-15) |
 | smoke | 4 of 4 OK on d8d0530 (2026-12-15) |
 | full sharded suite, stock ROMs | 181 of 181 PASS, wall 1,404 s, on d8d0530 (2026-12-15; code identical to 9914f5a); a final-tip run is needed after any later code change |
-| JiffyDOS-ROM subset | not run |
+| JiffyDOS-ROM full sharded run | 181 of 181 PASS, wall 1,051 s, on 6acda27 (2026-12-15; docs-only difference from d8d0530); the drive ROMs were JiffyDOS 1541-II, the KERNAL JiffyDOS C64 |
 | hardware run sheet | not run |
