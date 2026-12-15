@@ -16,9 +16,6 @@ hu4:    lda bo
         kcall LISTEN
         kcall UNLSN
         lda $90
-        sta $dbe5               ; TEMP debug: the last ST
-        ldx bo
-        stx $dbe6               ; and n
         ldx #0
         stx $90
         cmp #$80

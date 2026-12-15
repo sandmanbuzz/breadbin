@@ -45,9 +45,7 @@ hm1:    dex
         lda $0263,x
         cmp #8
         bne hm1
-hpv:    ldx rst                 ; TEMP debug
-        stx $dbe7
-        ldx hmd                 ; V: the original ILOAD or ISAVE (X the mode)
+hpv:    ldx hmd                 ; V: the original ILOAD or ISAVE (X the mode)
         bit hv
         rts
 hm2:    ldy #0                  ; the name into pat ($A0 after it): no drive, no type or mode (':' ','), no
@@ -618,22 +616,7 @@ k81k:   lda pat - 1,x
         lda zp + 1
         sta $af
         jmp rq81
-k81z:   pha                     ; TEMP debug
-        lda fhk
-        sta dbv
-        lda lst81
-        sta dbv + 1
-        lda b81
-        sta dbv + 2
-        lda res
-        sta dbv + 3
-        lda f81
-        sta dbv + 4
-        lda nblk
-        sta dbv + 5
-        pla
-        jmp fback
-dbv = $03d0
+k81z:   jmp fback
 ; the upload's pieces: code ($0300); the tables LO/HI the drive makes
 s8d:    .byte 9
 s8n:    .byte S81C
@@ -782,20 +765,7 @@ hfb1:    jsr hrest
         sec
         clv
         jmp hout
-hpass:  lda $01                 ; TEMP debug
-        pha
-        lda #$35
-        sta $01
-        lda rst
-        sta $dbe7
-        ldx #5
-hpdb:   lda dbv,x
-        sta $dbd0,x
-        dex
-        bpl hpdb
-        pla
-        sta $01
-        lda hsa                 ; the original ILOAD reads the secondary address again
+hpass:  lda hsa                 ; the original ILOAD reads the secondary address again
         sta $b9
         lda #0
         sta $90
@@ -806,13 +776,6 @@ hout:   php
         pha
         stx bo
         sty bn
-        lda rst                 ; TEMP debug
-        sta $dbe7
-        ldx #5
-hodb:   lda dbv,x
-        sta $dbd0,x
-        dex
-        bpl hodb
         lda hd11
         sta $d011
         lda hd15

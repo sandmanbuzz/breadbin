@@ -1093,9 +1093,9 @@ acc81:
         stx fhk
         r81
 a817:   lda #7
+        .byte $2c
+a818:   lda #8
         sta b81
-        jmp a819
-a818:   jmp dbgx                ; TEMP debug
 a819:   lda secw
         r81
 a81a:   lda b81
@@ -1136,8 +1136,7 @@ a81c:   lda BLK + 3
         x81
         sta zp
         inc f81
-a81d:   inc $03de
-        stx st81
+a81d:   stx st81
         lda BLK
         x81
         beq a81e
@@ -1186,38 +1185,6 @@ a81h:   lda BLK,x
         inc zp + 1
 a81r:   lda secw
         r81
-dbn:    sta $03d8,x             ; TEMP debug: A into RAM $03D8+X
-        inx
-        rts
-dbgx:   ldy #0                  ; TEMP debug
-        tya
-a81x:   eor BLK,y
-        iny
-        bne a81x
-        ldx #0
-        jsr dbn
-        lda ckw
-        jsr dbn
-        lda hkw
-        jsr dbn
-        lda secw
-        jsr dbn
-        lda zp + 1
-        jsr dbn
-        lda nmf
-        jsr dbn
-        ldy #63
-dbc1:   lda BLK,y
-        sta $0380,y
-        dey
-        bpl dbc1
-        ldy #15
-dbc2:   lda BLK + 240,y
-        sta $03c0,y
-        dey
-        bpl dbc2
-        inc $03df
-        jmp a819
 .endif
 
 .ifndef H81
