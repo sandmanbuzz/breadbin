@@ -9,8 +9,9 @@ TOD_H  = $dc0b
 .segment "CODE"
         lda #1
         jsr argn
-        bcs show
-        sta lp1
+        bcc @set1
+        jmp show
+@set1:  sta lp1
         stx lp1+1
         ldy #0
         jsr bcd2
@@ -49,7 +50,16 @@ TOD_H  = $dc0b
         bne @h
         lda #$12            ; 00 -> 12 am
 @h:     cld
+        sta tmp
         sta TOD_H           ; writing hours stops the clock
+        lda TOD_H           ; the 6526 flips AM/PM when 12 is written (6526A does not): read back,
+        ldx TOD_10          ; (unlatch) and write the other way if the bit is not what we wrote
+        eor tmp
+        bpl @hok
+        lda tmp
+        eor #$80
+        sta TOD_H
+@hok:
         lda mm
         sta TOD_M
         lda ss
