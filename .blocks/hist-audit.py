@@ -7,8 +7,8 @@
 # matches = ["log.{1,20}--all.{1,20}%ae", "cat-file.{1,6}--batch"]
 #
 # [returns]
-# keys = ["commits", "identities", "bad_identities", "msg_hits", "msg_count", "blob_hits", "blob_count", "blobs_scanned", "clean"]
-# doc = "bad_identities are author/committer identities not matching --allow (all of them, at most 10); msg_hits up to 10 {commit, kind, text}; blob_hits up to 10 {path, kind, text}; the counts are totals; patterns are leak-scan's generic kinds plus the gitignored .blocks/leak-scan.patterns; binary blobs are skipped"
+# keys = ["patterns", "commits", "identities", "bad_identities", "msg_hits", "msg_count", "blob_hits", "blob_count", "blobs_scanned", "clean"]
+# doc = "bad_identities are author/committer identities not matching --allow (all of them, at most 10); msg_hits up to 10 {commit, kind, text}; blob_hits up to 10 {path, kind, text}; the counts are totals; patterns are leak-scan's generic kinds plus the owner's patterns file found as leak-scan finds it; patterns says which set ran; binary blobs are skipped"
 #
 # [params]
 # repo = { type = "str", default = ".", help = "Repo whose history (all refs) is audited" }
@@ -20,6 +20,7 @@
 # ///
 """Everything a published history would expose, checked once: who, what messages say, every blob ever."""
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -38,12 +39,12 @@ MODEL = ("model-id", r"(?i)\bclaude[- ](opus|sonnet|haiku|fable)\b|\bclaude-(opu
 
 
 def kinds():
-    try:
-        rows = open(os.path.join(HERE, "leak-scan.patterns")).read().splitlines()
-    except OSError:
-        rows = []
-    own = [tuple(r.split("\t", 1)) for r in rows if r.strip() and not r.startswith("#") and "\t" in r]
-    return [(k, re.compile(p)) for k, p in GENERIC + own]
+    """leak-scan's own lookup of the owner's patterns, so the two blocks cannot drift."""
+    spec = importlib.util.spec_from_file_location("leak_scan", os.path.join(HERE, "leak-scan.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    own = mod.local_kinds()
+    return [(k, re.compile(p)) for k, p in GENERIC + own], bool(own)
 
 
 def git(*cmd, repo):
@@ -65,7 +66,7 @@ def main():
     ap.add_argument("--allow", default=r"^sandmanbuzz <344811358[+]sandmanbuzz@users[.]noreply[.]github[.]com>$")
     a = ap.parse_args()
     try:
-        ks = kinds()
+        ks, owned = kinds()
         ok = re.compile(a.allow)
         ids = set(git("log", "--all", "--format=%an <%ae>%n%cn <%ce>", repo=a.repo).decode().splitlines())
         bad = sorted(i for i in ids if i and not ok.search(i))
@@ -101,7 +102,7 @@ def main():
         print(json.dumps({"error": str(getattr(err, "stderr", b"") or err)[:300]}))
         sys.exit(1)
     print(json.dumps({
-        "commits": int(git("rev-list", "--all", "--count", repo=a.repo)), "identities": len(ids),
+        "patterns": "owner" if owned else "generic only", "commits": int(git("rev-list", "--all", "--count", repo=a.repo)), "identities": len(ids),
         "bad_identities": bad[:MAX], "msg_count": len(mh), "msg_hits": mh[:MAX],
         "blob_count": len(bh), "blob_hits": bh[:MAX], "blobs_scanned": n,
         "clean": not (bad or mh or bh),

@@ -17,6 +17,7 @@
 # start = { type = "str", default = "", help = "Override the loader's start commit" }
 # paths = { type = "str", default = "", help = "File of filter-repo --paths-from-file lines; empty uses the list in this block" }
 # filter_repo = { type = "str", default = "git-filter-repo", help = "git-filter-repo executable (pin its version: hashes depend on it)" }
+# strip_trailers = { type = "bool", default = false, help = "Drop `Co-Authored-By: Claude ...` lines from messages (owner 2026-12-15: yes for the loader release)" }
 # sign = { type = "bool", default = false, help = "Sign the root commit (the real extraction; the dry run leaves it unsigned)" }
 #
 # [provenance]
@@ -58,6 +59,11 @@ tools/ci/
 tools/with-lock
 tools/setup-vice-roms.sh
 """
+# Owner 2026-12-15: drop the model-naming co-author trailer lines from the published history.
+STRIP = r"""
+import re
+return re.sub(rb"(?im)^co-authored-by: claude[^\n]*\n?", b"", message).rstrip(b"\n") + b"\n"
+"""
 ROOT_MSG = "test harness snapshot from breadbox (as of the loader's start)"
 
 
@@ -77,6 +83,7 @@ def main():
     ap.add_argument("--paths", default="")
     ap.add_argument("--filter_repo", default="git-filter-repo")
     ap.add_argument("--sign", action="store_true")
+    ap.add_argument("--strip_trailers", action="store_true")
     a = ap.parse_args()
     refs = a.refs.split()
     out = os.path.abspath(a.out)
@@ -104,7 +111,8 @@ def main():
             git("replace", "--graft", c, *new, cwd=out)
         with tempfile.NamedTemporaryFile("w", suffix=".paths", delete=False) as f:
             f.write(open(a.paths).read() if a.paths else PATHS)
-        r = subprocess.run([a.filter_repo, "--force", "--quiet", "--paths-from-file", f.name, "--refs", *refs],
+        cb = ["--message-callback", STRIP] if a.strip_trailers else []
+        r = subprocess.run([a.filter_repo, "--force", "--quiet", "--paths-from-file", f.name, *cb, "--refs", *refs],
                            cwd=out, capture_output=True, text=True)
         os.unlink(f.name)
         if r.returncode:

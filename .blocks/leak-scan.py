@@ -8,7 +8,7 @@
 #
 # [returns]
 # keys = ["clean", "count", "hits", "truncated"]
-# doc = "hits is up to 10 {file, line, kind, text}; kind is home-path, tmp-path, ipv4, local-host, or a kind named in the gitignored .blocks/leak-scan.patterns (the owner's names, paths, mail domains); text is cut to 80 chars; only added lines are scanned. --head empty means the working tree (staged and unstaged) against --base"
+# doc = "hits is up to 10 {file, line, kind, text}; kind is home-path, tmp-path, ipv4, local-host, or a kind from the owner's patterns file ($BREADBIN_LEAK_PATTERNS, ~/.config/breadbin/leak-scan.patterns, or the gitignored .blocks/leak-scan.patterns; patterns says which set ran); text is cut to 80 chars; only added lines are scanned. --head empty means the working tree (staged and unstaged) against --base"
 #
 # [params]
 # base = { type = "str", default = "main", help = "Ref the change is measured against" }
@@ -31,22 +31,28 @@ import sys
 
 MAX_HITS = 10
 # Generic patterns only. Names, home paths and mail domains of the person running the scan go in
-# .blocks/leak-scan.patterns (gitignored, never committed): one `kind<TAB>regex` per line, `#` comments.
+# a patterns file outside the repo (see LOCALS; never committed): one `kind<TAB>regex` per line, `#` comments.
 KINDS = [
     ("home-path", r"[/]Users[/][A-Za-z]|[/]private[/]"),
     ("tmp-path", r"[/]tmp[/]claude|[/]var[/]folders[/]"),
     ("ipv4", r"\b(10|192[.]168|172[.](1[6-9]|2[0-9]|3[01]))[.][0-9]{1,3}[.][0-9]{1,3}([.][0-9]{1,3})?\b"),
     ("local-host", r"[A-Za-z0-9-][.]local\b"),
 ]
-LOCAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-scan.patterns")
+# First found wins: $BREADBIN_LEAK_PATTERNS, the shared per-user copy every worktree sees, the in-tree file.
+LOCALS = [os.environ.get("BREADBIN_LEAK_PATTERNS", ""),
+          os.path.expanduser("~/.config/breadbin/leak-scan.patterns"),
+          os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak-scan.patterns")]
 
 
 def local_kinds():
-    try:
-        rows = open(LOCAL).read().splitlines()
-    except OSError:
-        return []
-    return [tuple(r.split("\t", 1)) for r in rows if r.strip() and not r.startswith("#") and "\t" in r]
+    """The owner's kinds, or [] when no patterns file exists (the scan is then generic only)."""
+    for path in filter(None, LOCALS):
+        try:
+            rows = open(path).read().splitlines()
+        except OSError:
+            continue
+        return [tuple(r.split("\t", 1)) for r in rows if r.strip() and not r.startswith("#") and "\t" in r]
+    return []
 
 
 def added_lines(base, head):
@@ -70,7 +76,8 @@ def main():
     ap.add_argument("--head", default="HEAD")
     args = ap.parse_args()
     try:
-        hits, kinds = [], KINDS + local_kinds()
+        own = local_kinds()
+        hits, kinds = [], KINDS + own
         for path, line, text in added_lines(args.base, args.head):
             for kind, pat in kinds:
                 if re.search(pat, text):
@@ -79,7 +86,7 @@ def main():
     except (subprocess.CalledProcessError, OSError) as err:
         print(json.dumps({"error": str(getattr(err, "stderr", "") or err).strip()}))
         sys.exit(1)
-    print(json.dumps({"clean": not hits, "count": len(hits), "hits": hits[:MAX_HITS], "truncated": len(hits) > MAX_HITS}))
+    print(json.dumps({"patterns": "owner" if own else "generic only", "clean": not hits, "count": len(hits), "hits": hits[:MAX_HITS], "truncated": len(hits) > MAX_HITS}))
 
 
 if __name__ == "__main__":
