@@ -103,9 +103,6 @@ ft_nf:  .res 1          ; blocks that fell back to the standard path (tests/test
 ft_ng:  .res 2          ; blocks carried
 ovl:    .res 4          ; per drive: the write overlay is in the drive (a mode 2 pass wipes it)
 ft_wq:  .res 1          ; reads left (after a write) that take no second sector: the overlay lives
-ft_inval: .res 4        ; per drive: a block went the standard way: the drive may hold a stale sector, and
-                        ; where its kernel channel owns buffer 3 the standard block overwrote $0600-$06FF,
-                        ; the second raw sector's tail and the write overlay (ft_stale clears ovl too)
 
 .segment "CODE"
 ; init is refused unless the kernel is loading the module (as cbm.km), and when the call
@@ -238,16 +235,31 @@ ft_dead:
         sta state,x
 ft_rts: rts
 
-; ft_stale: the drive ft_i is about to get a standard block (its channel buffer may be 3: that
-; is $0600-$06FF, where the second raw sector and the write overlay live): the next read
-; drops the held sector, the next write puts the overlay up again.
+; ft_stale: the drive ft_i is about to get a standard block. Its channel buffer may be 3 ($0600-$06FF,
+; where the held second sector and the write overlay live), and a write may change the held sector:
+; the overlay is gone (the next write puts it up again) and the drive's held key d_kt is zeroed (M-W).
 ft_stale:
         ldx ft_i
-        lda #1
-        sta ft_inval,x
         lda #0
         sta ovl,x
-        rts
+        lda state,x
+        bmi @r                  ; (a drive given up is not asked)
+        lda #0
+        sta cmdbuf+6
+        lda #<d_kt
+        sta cmdbuf+3
+        lda #>d_kt
+        sta cmdbuf+4
+        lda #1
+        sta cmdbuf+5
+        lda #'W'
+        jsr mhead
+        lda #7
+        sta cmdlen
+        jsr cmd_send
+        bcc @r
+        jmp ft_dead
+@r:     rts
 
 ; ft_done: let go of the bus, and the session's protocol flag back
 ft_done: lda #0
@@ -494,15 +506,7 @@ cksum:  pha
         rts
 
 ; ft_read: in place of iec_read (cur_drv, rq_dev, rq_lo/hi, bp as there)
-ft_read: lda cur_drv
-        and #3
-        tax
-        lda ft_inval,x          ; a block went the standard way: a sector the drive holds may be
-        beq ft_read1            ; stale. Any request drops it: take one and throw the answer away.
-        lda #0
-        sta ft_inval,x
-        jsr ft_read1
-ft_read1: jsr ft_ready
+ft_read:        jsr ft_ready
         bcs @plain
         lda #OP_RD
         jsr ft_start
