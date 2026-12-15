@@ -12,11 +12,14 @@
 #      BREADBIN_CI_EXCLUSIVE  set to 1 to hold every VICE slot (wall-clock measurements)
 #      BREADBIN_CI_JIFFY  host dir with JiffyDOS-C64.bin and JiffyDOS_1541-II.bin: mounted
 #                         read-only and passed to VICE as the KERNAL and the 1541 ROMs
+#                         (JiffyDOS_1571.bin and JiffyDOS_1581.bin too, when the dir has them)
 #      BREADBIN_VICE_ARGS extra VICE options for the whole run (passed through)
 #      BREADBIN_FAST_BENCH   passed through: tests/test_fast.py likewise, with the module and without
 #      BREADBIN_FAST_POINTS  passed through: the labels tests/fast2_vice.py Fast2Prof traces (BENCH=2)
+#      BREADBIN_FAST_ANCHOR  passed through: its anchor (default bread); BREADBIN_VPROF_SEQ=1 adds the events in order; BREADBIN_VPROF_REGS=1 each event's A/X/Y
 #      BREADBIN_F2_STRESS    passed through: tests/fast2_vice.py Fast2D81 adds N rounds of write then read
 #      DTB_LOADER, DTB_ARGS  passed through to `make dtb` (docs/dtb.md)
+#      BREADBIN_IOBENCH   passed through: the cell tests/iobench_vice.py measures (tools/iobench.py)
 #      BREADBIN_JIFFY_BENCH  passed through: tests/test_jiffy.py runs at real speed and prints the copy time
 #      BREADBIN_VICE_PROFILE     passed through: =1 makes the harness print `vice-profile {json}` at exit (.blocks/vice-prof)
 #      BREADBIN_VICE_PRINT_ARGS  passed through: the harness prints the VICE command line (tools/vicetest.py)
@@ -100,6 +103,12 @@ if [ -n "$jiffy" ]; then
         drive)  viceargs="-dos1541 /jiffy/JiffyDOS_1541-II.bin -dos1541II /jiffy/JiffyDOS_1541-II.bin $viceargs" ;;
         *) echo "run.sh: BREADBIN_CI_JIFFY_PARTS must be both, kernel or drive" >&2; exit 2 ;;
     esac
+    # optional JiffyDOS ROMs for other drive types, used when the directory has them (tests/iobench_vice.py)
+    case "${BREADBIN_CI_JIFFY_PARTS:-both}" in kernel) ;; *)
+        for t in 1571 1581; do
+            if [ -f "$jiffy/JiffyDOS_$t.bin" ]; then viceargs="-dos$t /jiffy/JiffyDOS_$t.bin $viceargs"; fi
+        done ;;
+    esac
 fi
 # A run that starts VICE takes its own slot (tools/with-lock: up to 12 at once,
 # BREADBIN_VICE_SLOTS; a work unit takes at most six); BREADBIN_CI_EXCLUSIVE=1 takes them all, for runs whose wall-clock
@@ -125,7 +134,11 @@ set -- "$img" "$@"
 [ -n "${BREADBIN_JIFFY_BENCH:-}" ] && set -- -e "BREADBIN_JIFFY_BENCH=$BREADBIN_JIFFY_BENCH" "$@"
 [ -n "${BREADBIN_FAST_BENCH:-}" ] && set -- -e "BREADBIN_FAST_BENCH=$BREADBIN_FAST_BENCH" "$@"
 [ -n "${BREADBIN_FAST_POINTS:-}" ] && set -- -e "BREADBIN_FAST_POINTS=$BREADBIN_FAST_POINTS" "$@"
+[ -n "${BREADBIN_FAST_ANCHOR:-}" ] && set -- -e "BREADBIN_FAST_ANCHOR=$BREADBIN_FAST_ANCHOR" "$@"
+[ -n "${BREADBIN_VPROF_SEQ:-}" ] && set -- -e "BREADBIN_VPROF_SEQ=$BREADBIN_VPROF_SEQ" "$@"
+[ -n "${BREADBIN_VPROF_REGS:-}" ] && set -- -e "BREADBIN_VPROF_REGS=$BREADBIN_VPROF_REGS" "$@"
 [ -n "${BREADBIN_F2_STRESS:-}" ] && set -- -e "BREADBIN_F2_STRESS=$BREADBIN_F2_STRESS" "$@"
+[ -n "${BREADBIN_IOBENCH:-}" ] && set -- -e "BREADBIN_IOBENCH=$BREADBIN_IOBENCH" "$@"
 [ -n "${BREADBIN_MATRIX:-}" ] && set -- -e "BREADBIN_MATRIX=$BREADBIN_MATRIX" "$@"
 [ -n "${DTB_LOADER:-}" ] && set -- -e "DTB_LOADER=$DTB_LOADER" "$@"
 # lab knobs (experiments/gcr): every HOOK_* and LDTOOL_* variable passes through

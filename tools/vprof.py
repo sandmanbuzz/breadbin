@@ -25,12 +25,26 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 PAL_HZ = 985248
 
 # "#1 (Trace  exec ed07)  105/$069,  28/$1c" then ".C:ed07  EE 64 E6  INC $E664 - A:08 X:00 Y:00 SP:eb ..-....C  114031099"
-EVENT = re.compile(r"\(Trace\s+exec ([0-9a-f]{4})\)[^\n]*\n\.C:[0-9a-f]{4}[^\n]*?\s(\d+)\s*(?:\n|$)")
+# A drive's ("tr 9:0500") reads ".9:0500 ...", its count on the computer's scale (a 1581's d_ck to d_ck, a
+# block, matched the host's rx to rng): host and drive points mix in one run.
+EVENT = re.compile(r"\(Trace\s+exec ([0-9a-f]{4})\)[^\n]*\n\.(C|\d+):[0-9a-f]{4}[^\n]*?\s(\d+)\s*(?:\n|$)")
 
 
-def parse_trace(text):
-    """[(cycle, address)] for every tracepoint hit in the monitor's output, in order."""
-    return [(int(m.group(2)), int(m.group(1), 16)) for m in EVENT.finditer(text)]
+REGS = re.compile(r"A:([0-9a-f]{2}) X:([0-9a-f]{2}) Y:([0-9a-f]{2})")
+
+
+def parse_trace(text, regs=False):
+    """[(cycle, address)] for every tracepoint hit in the monitor's output, in order; a drive's
+    address is "9:0500" (its cycle on its own clock), the computer's an int. regs: each hit also
+    carries "A/X/Y" as hex (a block number, say, when the point is a call that takes one)."""
+    out = []
+    for m in EVENT.finditer(text):
+        e = (int(m.group(3)), int(m.group(1), 16) if m.group(2) == "C" else f"{m.group(2)}:{m.group(1)}")
+        if regs:
+            r = REGS.search(m.group(0))
+            e += ("/".join(r.groups()) if r else "?",)
+        out.append(e)
+    return out
 
 
 def load_labels(path):
@@ -42,6 +56,9 @@ def load_labels(path):
 def resolve(spec, base_of, root=ROOT):
     """(address, label) for `LABEL`, `MODULE:LABEL`, either with +N. base_of(module) is its load address."""
     off = 0
+    m = re.fullmatch(r"(\d+):([0-9a-fA-F]{4})", spec)   # a drive's address: 9:0500
+    if m:
+        return f"{m.group(1)}:{m.group(2).lower()}", spec
     if "+" in spec:
         spec, n = spec.rsplit("+", 1)
         off = int(n, 0)
@@ -115,7 +132,7 @@ def profile(image, command, points, anchor=None, setup=(), timeout=900, root=ROO
             return out
         v._cmd = tee
         for addr in dict.fromkeys(seen):
-            v._cmd(f"tr {addr:04x}")
+            v._cmd(f"tr {addr}" if isinstance(addr, str) else f"tr {addr:04x}")
         v._cmd("x")
         p0 = peek(v, base_of) if peek else None
         c0 = _cycles(v)
@@ -123,10 +140,15 @@ def profile(image, command, points, anchor=None, setup=(), timeout=900, root=ROO
         wall = (_cycles(v) - c0) / PAL_HZ
         v._cmd("", wait=1.0)
         p1 = peek(v, base_of) if peek else None
-        events = [e for e in parse_trace("".join(raw)) if e[1] in names]
+        regs = bool(os.environ.get("BREADBIN_VPROF_REGS"))
+        full = [e for e in parse_trace("".join(raw), regs) if e[1] in names]
+        events = [e[:2] for e in full]
         out = phases(events, names, anchor)
         out.update({"image": os.path.basename(image), "command": command, "wall_s": round(wall, 2),
                     "events": len(events)})
+        if os.environ.get("BREADBIN_VPROF_SEQ"):      # the events in order (+ms since the last), for a short run
+            out["seq"] = " ".join(f"{names[e[1]]}{'[' + e[2] + ']' if regs else ''}+{round((e[0] - p[0]) / PAL_HZ * 1000, 1)}"
+                                  for e, p in zip(full, full[:1] + full[:-1]))   # ms since the last event
         if peek:
             out["peek"] = [p0, p1]
         return out

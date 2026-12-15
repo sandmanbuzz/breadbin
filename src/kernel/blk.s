@@ -6,16 +6,24 @@
 ; The buffer cache is write-back (after upstream 6d45c40): bdirty marks a buffer changed, and
 ; it reaches its device when it is evicted, when the system goes idle (sched), on bflush_all
 ; (close of a written file, sync, umount, eject), or at a system call's return once a block
-; has been changed for 2 seconds. A write-back that fails loses its block and leaves wb_err
+; has been changed for about 8.5 s (WB_HI). A write-back that fails loses its block and leaves wb_err
 ; set, which the next bflush_all reports (close, sync) as EIO.
 ; exit is a bflush_all too: a failure turns exit 0 into 1. Known limits (accepted): wb_err is
 ; one flag, so the error goes to whoever asks next (another process's close, or one umount,
-; which then succeeds when tried again); a failed block may carry 2 s of several files'
+; which then succeeds when tried again); a failed block may carry 8.5 s of several files'
 ; changes (a bitmap block: the disk's bitmap then misses allocations its inodes hold), with
 ; no retry here (a refused write fails again; the IEC driver retries a lost one); a power-off
-; or a process making no system calls loses up to 2 s; nothing orders writes between blocks.
+; or a process making no system calls loses up to 8.5 s of a busy system (idle flushes at once). File data goes out first (b_dirty $80,
+; fs_write), then the blocks that describe it: a power-off may lose the last writes, but an
+; inode never claims bytes its data block did not get (a 1581 keeps one dirty track, written
+; back when the head leaves it, so the order the drive is given is the order on the disk).
+; Freed blocks need the other order: balloc flushes before reusing one (fs.s). A data block
+; whose write fails is dropped, and its inode still goes out: the close reports EIO.
 .include "k.inc"
 .import io_dirty
+.ifndef WB_HI
+WB_HI = 2               ; write-back age in 256-jiffy units: 512 jiffies, about 8.5 s (io-bench.md, LP3)
+.endif
 .ifndef IOSTAT
 IOSTAT = 0              ; make IOSTAT=1: count block reads, retries, failures (default in the Makefile)
 .endif
@@ -65,11 +73,16 @@ b_dev:   .res NBUF
 b_lo:    .res NBUF
 b_hi:    .res NBUF
 b_age:   .res NBUF
-b_dirty: .res NBUF       ; changed since it was read or written
+b_cls:   .res NBUF       ; $80: file data (the victim before any other block), 0: metadata
+b_dn:    .res 1         ; the class of the next buffer touched: its block request sets it, b_touch takes it
+vc_d:    .res 1         ; cache_victim's best so far: distance, class
+vc_c:    .res 1
+b_dirty: .res NBUF       ; changed since it was read or written: 1, or $80 for file data
 dirty_on: .res 1         ; some buffer is changed, since jiffy dirty_t
 dirty_t: .res 2
 wb_err:  .res 1          ; a write-back failed since the last bflush_all
 fl_x:    .res 1
+fl_m:    .res 1          ; bf_pass: the b_dirty bits it writes back
 b_clock: .res 1
 b_idx:   .res 1
 rq_dev:  .res 1
@@ -379,7 +392,9 @@ buf_idx_ptr:
         rts
 
 ; bread: A = dev, X/Y = block lo/hi -> X = buffer index, bp = data.
-; carry set on I/O error (A = EIO).
+; carry set on I/O error (A = EIO). A caller reading file data stores $80 in b_dn first: the
+; buffer is then a victim before any metadata (cache_victim), so a stream of data (a program's
+; load, a copy) recycles its own buffers and leaves the inode, directory and bitmap blocks.
 bread:
         jsr cache_find
         bcs @miss
@@ -451,8 +466,10 @@ ep_chk:
         beq @ok
         lda ep_done
         bne @ok
-        lda b_clock             ; keep this buffer from being the victim of the superblock read
-        sta b_age,x
+        lda b_clock             ; keep this buffer from being the victim of the superblock read:
+        sta b_age,x             ; the newest, and not file data (cache_victim takes data first)
+        lda #0
+        sta b_cls,x
         stx ep_x
         jsr cache_epoch
         ldx ep_x
@@ -503,17 +520,23 @@ bwrite:
 bwrite_io := @io
 
 ; bdirty: X = buffer index. Mark it changed: it is written back later. Carry set and A = EIO
-; (the buffer dropped) if the change may not be made (ep_chk).
+; (the buffer dropped) if the change may not be made (ep_chk). bdirty_d: the same for file
+; data, which bflush writes first.
+bdirty_d:
+        lda #$80
+        .byte $2c           ; (bit: skips the next lda)
 bdirty:
+        lda #1
+        pha
         jsr ep_chk
+        pla
         bcc @m
         lda #0              ; refused: dropped, as a failed bwrite drops it
         sta b_valid,x
         sta b_dirty,x
         lda #EIO
         rts
-@m:     lda #1
-        sta b_dirty,x
+@m:     sta b_dirty,x
         lda dirty_on
         bne @r
         inc dirty_on
@@ -525,24 +548,36 @@ bdirty:
         rts
 
 ; bflush_due: at every system call's return. Writes back once a block has been changed
-; for 120 jiffies.
+; for WB_HI*256 jiffies (the high byte of the 16-bit age; cmp borrows for the low byte). A block
+; dirty past 65,536 jiffies (18 min with no idle) reads as younger until the high byte wraps
+; back to WB_HI: accepted. Jiffies are 60 Hz on PAL and NTSC (the timer the KERNAL set at reset).
 bflush_due:
         lda dirty_on
         beq bf_r
         lda ticks
-        sec
-        sbc dirty_t
-        tax
+        cmp dirty_t
         lda ticks+1
         sbc dirty_t+1
-        bne bflush
-        cpx #120
+        cmp #WB_HI
         bcc bf_r
-; bflush: write every changed buffer back (sched, when nothing is ready to run). A failure
-; is kept in wb_err for bflush_all to report.
+; bflush: write every changed buffer back (sched, when nothing is ready to run), file data
+; first. A failure is kept in wb_err for bflush_all to report.
 bflush:
+        lda #$80
+        jsr bf_pass
+        lda #$ff
+        jsr bf_pass
+        inx
+        stx dirty_on
+bf_r:   rts
+
+; bf_pass: write back the buffers whose b_dirty has a bit of A. X = $FF after. Not reentrant
+; (fl_m, fl_x): its bwrite cannot evict, since a dirty buffer has passed ep_chk already.
+bf_pass:
+        sta fl_m
         ldx #NBUF-1
 @l:     lda b_dirty,x
+        and fl_m
         beq @n
         stx fl_x
         jsr bwrite
@@ -551,9 +586,7 @@ bflush:
 @k:     ldx fl_x
 @n:     dex
         bpl @l
-        inx
-        stx dirty_on
-bf_r:   rts
+        rts
 
 ; bflush_all: bflush, then carry set (A = EIO) if a write-back failed since the last call.
 ; sync() is this.
@@ -602,8 +635,7 @@ cache_find:
         lda b_hi,x
         cmp rq_hi
         bne @n
-        lda b_clock
-        sta b_age,x
+        jsr b_touch
         jsr buf_idx_ptr
         clc
         rts
@@ -620,17 +652,26 @@ cache_victim:
         beq @got
         dex
         bpl @inv
-        ; LRU: largest (clock - age)
+        ; file data before metadata, then least recently used: largest (class, clock - age)
         lda #0
-        sta tmp0
+        sta vc_d
+        sta vc_c
         ldx #NBUF-1
         stx b_idx
-@l:     lda b_clock
+@l:     lda b_cls,x
+        cmp vc_c
+        php                 ; C clear: metadata against data found; Z clear: the other way
+        lda b_clock
         sec
         sbc b_age,x
-        cmp tmp0
+        plp
         bcc @n
-        sta tmp0
+        bne @t
+        cmp vc_d
+        bcc @n
+@t:     sta vc_d
+        lda b_cls,x
+        sta vc_c
         stx b_idx
 @n:     dex
         bpl @l
@@ -647,13 +688,23 @@ cache_victim:
         sta b_lo,x
         lda rq_hi
         sta b_hi,x
-        lda b_clock
-        sta b_age,x
+        jsr b_touch
         jmp buf_idx_ptr
 
-; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first.
-; Keeps the request (rq_dev, rq_lo, rq_hi, trk) and tmp0-tmp3 for the bread or bget_buf
-; under way. A failure loses the block (wb_err).
+; b_touch: X = buffer index: used now, in the class of b_dn (which it takes). Keeps X.
+b_touch:
+        lda b_clock
+        sta b_age,x
+        lda b_dn
+        sta b_cls,x
+        lda #0
+        sta b_dn
+        rts
+
+; victim_flush: X = b_idx = a changed buffer about to be reused: write it back first, after
+; the file data when it is not data itself (bflush's order). Keeps the request (rq_dev,
+; rq_lo, rq_hi, trk) and tmp0-tmp3 for the bread or bget_buf under way. A failure loses the
+; block (wb_err).
 victim_flush:
         ldy #3
 @s:     lda rq_dev,y
@@ -662,7 +713,15 @@ victim_flush:
         pha
         dey
         bpl @s
-        jsr bwrite
+        lda b_dirty,x
+        bmi @w
+        txa
+        pha
+        lda #$80
+        jsr bf_pass
+        pla
+        tax
+@w:     jsr bwrite
         bcc @k
         sta wb_err
 @k:     ldy #0

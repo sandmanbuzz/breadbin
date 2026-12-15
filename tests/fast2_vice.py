@@ -175,14 +175,16 @@ class Fast2Prof(unittest.TestCase):
         st = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))["state"]   # state[4], f2_i, f2_ng, f2_nf
         img9, _ = make_d81()
         f = "s" if os.environ["BREADBIN_FAST_BENCH"] == "2s" else "as"    # s: one block, written in the setup
-        r = profile(IMAGE, f"cp /mnt/{f} /dev/null",
-                    os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read fast2:f2_read fast2:ready fast2:install fast2:one fast2:rx").split(), "bread",
+        pts = os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read fast2:f2_read fast2:ready fast2:install fast2:one fast2:rx").split()
+        r = profile(IMAGE, f"cp /mnt/{f} /dev/null", pts,
+                    os.environ.get("BREADBIN_FAST_ANCHOR", "bread"),
                     setup=["mod load /lib/km/d81", "mount 9 /mnt", "zeros 1 >/mnt/s", "mod load /lib/km/fast2",
                            f"cp /mnt/{f} /dev/null"],
                     extra=["-drive9type", "1581", "-9", img9],
                     peek=lambda v, b: list(v.mem(b("fast2") + st, b("fast2") + st + 8)))
         print("\n" + json.dumps(r, indent=1), file=sys.stderr)
-        self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
+        if "fast2:rx" in pts:
+            self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
 
 
 @unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH", "")[:1] == "3", "BREADBIN_FAST_BENCH=3 (3:N, N blocks in /z): fast2_hw in VICE")
