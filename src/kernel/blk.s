@@ -548,7 +548,9 @@ bdirty:
         rts
 
 ; bflush_due: at every system call's return. Writes back once a block has been changed
-; for WB_HI*256 jiffies (the high byte of the 16-bit age; cmp borrows for the low byte).
+; for WB_HI*256 jiffies (the high byte of the 16-bit age; cmp borrows for the low byte). A block
+; dirty past 65,536 jiffies (18 min with no idle) reads as younger until the high byte wraps
+; back to WB_HI: accepted. Jiffies are 60 Hz on PAL and NTSC (the timer the KERNAL set at reset).
 bflush_due:
         lda dirty_on
         beq bf_r
