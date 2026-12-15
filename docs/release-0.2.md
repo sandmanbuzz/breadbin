@@ -26,6 +26,8 @@ PLACEHOLDER until the 0.2 IO gate decides it (`docs/design/transition-0.2.md` se
 
 ## Known issues and caveats
 
+- **Deliberate break from 0.1: c64fs v1 is dropped.** Disks formatted by 0.1 are not readable by 0.2 (format 2 only, upstream's). State this first in the final notes and give the migration path (copy files off with 0.1, or through CBM DOS/UCI). Regression sweep 2026-12-15 (v0.1 to main): no command, `rootfs/bin` program or retired-stock behavior was removed; every stock-behavior retirement predates 0.1.
+
 - TODO from `docs/wip.md` at the final tip (keyboard test watch item, `brk` not built, the `$CF00` page full, tiny high-region room).
 - A physical-1541 IO failure is new evidence against a passed gate; see `docs/design/io-attack-log.md`.
 
