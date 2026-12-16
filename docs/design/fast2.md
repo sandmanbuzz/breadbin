@@ -159,34 +159,34 @@ fast-io.md's "tolerates other drives on the bus" (section 12) is therefore half 
    - **Hardware (`busscan.s`, `margin.py --scan`, "All Connected"):** device 8, the physical JiffyDOS 1541: `$E5C6` `$34`, `$A6E9` `$80`. Device 9, the Ultimate's drive A: `$34`, `$80`. Device 10, the FNX-1591: `$FF`, `$38`. The signatures tell all three apart. The owner's FNX-1591 is on the bus all the time, so without the 1581 silencer this machine would never get the ATN link. The FNX-1591 is a faithful 1581 running a pure JiffyDOS ROM (owner): it is treated as a 1581 everywhere.
    - **`sil81.s` (61 bytes at first, 93 after the start fixes below), built.** It uses the same `#` buffer upload, `M-E`, start handshake and exit signal as `sil.s`, so the host side is shared. Its port B layout is the 1541's (DATA in 0, out 1, CLK in 2, out 3, ATNA enable 4, ATN 7); jobs are at `$02`-`$0A`, and the DOS's IRQ turns the CIA's FLAG (ATN) edge into a pending-ATN bit in its RAM.
      - The silencer: wait for the jobs, `sei`, ATNA enable off, then sample port B every 15 cycles (7.5 µs at 2 MHz).
-     - The exit: `DH` x 256 samples in a row with CLK and DATA held and ATN released (`DH` 14 since 3481fa7: 26.9 ms, inside `sil.s`'s (K-1) T' to K T' at its defaults, 25.4 to 33.9 ms; it was 13). Then read the ICR, which drops the burst's FLAG edges and at most one controller tick, put port B back, and `RTS`.
+     - The exit: `DH` x 256 samples in a row with CLK and DATA held and ATN released (`DH` 14 since 02928c4: 26.9 ms, inside `sil.s`'s (K-1) T' to K T' at its defaults, 25.4 to 33.9 ms; it was 13). Then read the ICR, which drops the burst's FLAG edges and at most one controller tick, put port B back, and `RTS`.
      - Protocol rule, as for `sil.s`: no hold of both lines with ATN released lasts 25.4 ms, the exit signal lasts more than 42 ms (K T' + T of `sil.s`), and no ATN during the exit signal.
-   - **VICE (`Sil81`, drive 9 a 1581, on 3af0227):**
+   - **VICE (`Sil81`, drive 9 a 1581, on c1c5a3b):**
      - Control, the 1581 left in its DOS: every block arrives wrong (19 of 19).
      - Silenced: byte-exact on tracks 19 and 31, screen on and with 8 sprites, 3.03-4.06 revolutions a track. Drive 9 is in `sil81` after the bursts and after a 14 ms hold, and back in the DOS idle loop after a 38 ms exit signal.
      - The open write file is finished and reads back whole, and the error channel says `00`.
-   - **Hardware (`margin.py --sil81 10 --gaps 15`, on f6ddedf, NTSC-50 clock (PAL timing), physical JiffyDOS 1541 as device 8, external bus):**
+   - **Hardware (`margin.py --sil81 10 --gaps 15`, on 8bf1a62, NTSC-50 clock (PAL timing), physical JiffyDOS 1541 as device 8, external bus):**
      - Two runs, 0 bad samples of 16,384 each.
      - After the exit signal the FNX-1591's error channel says `00, OK,00,00`, and the `#` channel opened before the silence still reads. A reset drive would answer `73` and would have lost the channel.
      - Control, the FNX-1591 left in its DOS: 5,310 bad of 16,384 (4,085 on assert, 1,225 on release).
      - Config restored after each run.
-   - **Review (hater gate on the step 3 code) and what was done (3481fa7):**
+   - **Review (hater gate on the step 3 code) and what was done (02928c4):**
      - Both silencers now wait for CLK released before they hold DATA ("up"): a level another drive left, such as a busy server, is no answer. Each wait times out (about 0.85 s on `sil.s`, 0.43 s on `sil81.s`), and the drive goes back to its DOS unsilenced. Both are position independent, with inline loops.
      - The host side is one routine, `hstart.inc` (`h9.s`, `mprobe.s`): DATA released first (the DOS let go), then up confirmed in 4 samples 21 or 22 cycles apart, so the 13-cycle DATA glitch of an already silenced 1541 is never taken for up; then CLK held, DATA released, CLK released. Multi-second timeouts, carry set on failure.
      - `busscan.s` sends `M-R` only to devices 8 to 30 and keeps the STATUS of each device's reads: a read with more than EOI set identifies nothing (`margin.py --scan` names the kind: 1541, 1581 or other).
-   - **Two passive drives on one bus (VICE, `SilMix`, on 1167261 plus the h9 changes, 49114a8):** drive 10 a 1581 under `sil81`, then drive 9 a 1541 under `sil.s`, both silent across the bursts from drive 8 (tracks 19 and 31, screen on and with sprites), both kept by a 15 ms hold, both given back by one 63 ms exit signal. Both write files finish and read back whole (500 bytes), both error channels `00`. Near the edge (407241b, the hater's case): a 22-unit hold (about 23.4 ms, under both bounds, 25.5 ms for `sil.s` and 26.9 ms for `sil81`) leaves both drives in their silencers, and the exit signal still gives both back. `Sil` (22 units) and `Sil81` (23 units) pass the same way.
+   - **Two passive drives on one bus (VICE, `SilMix`, on 551434b plus the h9 changes, 8c4e85a):** drive 10 a 1581 under `sil81`, then drive 9 a 1541 under `sil.s`, both silent across the bursts from drive 8 (tracks 19 and 31, screen on and with sprites), both kept by a 15 ms hold, both given back by one 63 ms exit signal. Both write files finish and read back whole (500 bytes), both error channels `00`. Near the edge (7f07bf3, the hater's case): a 22-unit hold (about 23.4 ms, under both bounds, 25.5 ms for `sil.s` and 26.9 ms for `sil81`) leaves both drives in their silencers, and the exit signal still gives both back. `Sil` (22 units) and `Sil81` (23 units) pass the same way.
    - **The install order is a rule.** The first `SilMix` run silenced the 1541 first: the 1581's install then failed at its `M-W`. `sil.s` pulls DATA for 13 cycles once a quiet period, and ordinary IEC reads DATA as a level, so **no ordinary IEC to any drive while a `sil.s` is silenced**. Silencers without that glitch (`sil81`) go first, `sil.s` last. Under `sil81` only ordinary IEC with short holds is allowed: commands the C64 sends, and bytes the drive answers from RAM (the error channel, a buffer number). A talker waiting for the disk holds CLK while the C64's acknowledge holds DATA, ATN released: that is `sil81`'s exit signal once it lasts 26.9 ms, so no file reads or writes to any drive while a `sil81` is silenced either (hater, 2026-11-27). With two or more passive 1541s only one can be last: the fallback is the CLK/DATA window. (Not built, for later: one `M-E` heard by all the 1541s at once, which needs the same buffer number on each.)
-   - **Hardware, mixed (`margin.py --sil81 10 --sil41 9`, All Connected; on 785a8ca and 03c2120):** the physical 1541 (device 8) active, the FNX-1591 under `sil81` and the Ultimate's drive A (device 9) under `sil.s`. Both drives are always given back: error channels `00`, and an 8-byte marker in a second open `#` channel of the FNX-1591 reads back whole after `B-P`. The probe, though, was not clean: runs fell into modes of 0, 16 (one sample a pattern pass, at the same place in every pass, a different place each run) or thousands of bad samples, at any G from 15 to 23, plus the odd run stopped at step 3 (res 3: the `M-E` or the start handshake) or at step 5 (res 5: the error channel after the probe). The same happened the other way round (drive A active, the physical 1541 under `sil.s`).
-   - **The cause was the probe breaking the install-order rule,** not the silencers, the drives or the bus. `mprobe` installed the silencers first and then uploaded `mping` and the pattern by `M-W` to the active drive: about 40 commands of ordinary IEC with a `sil.s` silenced. A pattern byte bent in the upload gives the same wrong sample in every pass (the 16s); a bent piece of code gives thousands; a bent command stops the run. Every failing setup had a `sil.s` live during the upload, every clean one had none (drive A off the bus or disabled, or `sil81` alone). Before the reorder 33 of 56 such runs failed (the logs of 785a8ca and 03c2120, G = 15 to 23); with the upload moved ahead of the silencers (only `M-E` after them), 0 bad in 16 of 16 runs: 4 each at G = 15 and 23 in both setups above (724ebbc).
+   - **Hardware, mixed (`margin.py --sil81 10 --sil41 9`, All Connected; on 2d9a73b and 1ab758d):** the physical 1541 (device 8) active, the FNX-1591 under `sil81` and the Ultimate's drive A (device 9) under `sil.s`. Both drives are always given back: error channels `00`, and an 8-byte marker in a second open `#` channel of the FNX-1591 reads back whole after `B-P`. The probe, though, was not clean: runs fell into modes of 0, 16 (one sample a pattern pass, at the same place in every pass, a different place each run) or thousands of bad samples, at any G from 15 to 23, plus the odd run stopped at step 3 (res 3: the `M-E` or the start handshake) or at step 5 (res 5: the error channel after the probe). The same happened the other way round (drive A active, the physical 1541 under `sil.s`).
+   - **The cause was the probe breaking the install-order rule,** not the silencers, the drives or the bus. `mprobe` installed the silencers first and then uploaded `mping` and the pattern by `M-W` to the active drive: about 40 commands of ordinary IEC with a `sil.s` silenced. A pattern byte bent in the upload gives the same wrong sample in every pass (the 16s); a bent piece of code gives thousands; a bent command stops the run. Every failing setup had a `sil.s` live during the upload, every clean one had none (drive A off the bus or disabled, or `sil81` alone). Before the reorder 33 of 56 such runs failed (the logs of 2d9a73b and 1ab758d, G = 15 to 23); with the upload moved ahead of the silencers (only `M-E` after them), 0 bad in 16 of 16 runs: 4 each at G = 15 and 23 in both setups above (6411c1d).
      - **The same again from a cold start** (owner, 2026-11-27: the Ultimate, the 1541 and the FNX-1591 powered off and on): 0 bad in 16 of 16, both error channels `00` and the marker whole in every run. Before the power cycle `run_prg` of a trivial program took about 10.4 s, so the machine had not been at a known baseline; afterwards 1.8 s, and 2.4 s after the 32 runs. One run in between was lost to a REST `readmem` that did not answer within 60 s (the `res` poll after the 25 s sleep); REST answered at once afterwards and the rerun was clean.
-     - **Shown directly (d179912):** after the run the C64 reads the active drive's $0500-$06FF back by `M-R` (the silencers gone) and `margin.py` compares it with what was sent. Config A at G = 15, 8 runs each. The old order (`--late`): 3 of 8 uploads came back bent. The 32-bad run had pattern byte 45 bent ($61 read $E3), and its bad samples sat at flips 180 and 181, byte 45's. The 7,536-bad run had mping's code byte $052B bent ($4A read $CA), with the same where-signature as before. The third bent byte was in the unused padding after mping, and that run was clean. The current order: 0 bent bytes in 8 of 8, 0 bad. Every run found the C64 done at its first poll, so no `readmem` halted it during IEC.
-     - An earlier reading of the same data blamed drive A's clock on the joined bus (03c2120). A shifted-pattern check had already ruled out a drive running ahead or behind (the 7,536-bad run matches best unshifted); the reorder settles it.
+     - **Shown directly (9e17a5e):** after the run the C64 reads the active drive's $0500-$06FF back by `M-R` (the silencers gone) and `margin.py` compares it with what was sent. Config A at G = 15, 8 runs each. The old order (`--late`): 3 of 8 uploads came back bent. The 32-bad run had pattern byte 45 bent ($61 read $E3), and its bad samples sat at flips 180 and 181, byte 45's. The 7,536-bad run had mping's code byte $052B bent ($4A read $CA), with the same where-signature as before. The third bent byte was in the unused padding after mping, and that run was clean. The current order: 0 bent bytes in 8 of 8, 0 bad. Every run found the C64 done at its first poll, so no `readmem` halted it during IEC.
+     - An earlier reading of the same data blamed drive A's clock on the joined bus (1ab758d). A shifted-pattern check had already ruled out a drive running ahead or behind (the 7,536-bad run matches best unshifted); the reorder settles it.
      - Still true of drive A alone ("C64U <-> Internal"): 0 bad at G = 14 to 19, about 1,050 at G = 13, the same flips in every pass. Its edge is a G below the physical 1541's, well inside the accepted gap of 15.
      - The earlier `sil81`-only rerun (about 6,800 bad) had drive A on the bus, active and unsilenced, answering the flips too; it was not a regression.
    - **For the module:**
      - Upload the active drive's server before silencing anyone.
      - The server's `M-E` is still ordinary IEC under a silenced `sil.s`. `sil.s` restarts its timer on every ATN release edge, so a glitch lands only in a data phase longer than T (8.2 ms) after the last one. The 5 bytes of an `M-E` are well inside that, about 40 bytes of `M-W` are not, which fits where the bent bytes were. Not measured; the res 3 stops before the reorder are as likely a bent mping (no start handshake) as a bent `M-E`. Safer still: start the server before the silencers and have it wait for a signal no silencer start resembles.
-     - Every way out of a session must send the exit signal before any ordinary IEC: an error, RUN/STOP-RESTORE, a module unload. Once silenced, neither silencer has a timeout, and ordinary IEC under a live `sil.s` bends bytes, so an error path that skips the exit signal corrupts the next write. Alternative: a dead-man timeout in the silencers. The lab's `mprobe` now sends it on every failure (d179912; no failure has happened since to show it).
+     - Every way out of a session must send the exit signal before any ordinary IEC: an error, RUN/STOP-RESTORE, a module unload. Once silenced, neither silencer has a timeout, and ordinary IEC under a live `sil.s` bends bytes, so an error path that skips the exit signal corrupts the next write. Alternative: a dead-man timeout in the silencers. The lab's `mprobe` now sends it on every failure (9e17a5e; no failure has happened since to show it).
      - Not shown on hardware: that `sil.s` leaves the 1541's open channels intact. The only check there is its error channel (`00`); the `#`-channel marker is read back on the 1581 only. On VICE, `SilMix` writes and reads back whole files through it.
 
 ## Path step 1 measured: the ATN link on one drive (2026-11-26)
@@ -208,7 +208,7 @@ The sector byte enters the loop inline. A `JSR` at that point pushes its return 
 - 155 cycles per two bytes (77.5 a byte) without bad lines, about 20.3 ms for 258 bytes.
 - No raster guard and no sprite check.
 
-**Results.** VICE, the same tracks as `Srv2`, on 446ddd8 (361 s). Every block is byte-exact with the checksum right, in all three modes. Each cell is ms a block / revolutions a track:
+**Results.** VICE, the same tracks as `Srv2`, on f9a1a48 (361 s). Every block is byte-exact with the checksum right, in all three modes. Each cell is ms a block / revolutions a track:
 
 | track (sectors) | CLK/DATA 2 bytes, screen on (`Srv2`) | ATN, screen on | ATN, on + 8 sprites | ATN, blanked |
 |---|---|---|---|---|
@@ -225,7 +225,7 @@ With the screen on, every zone saves one revolution a track over the CLK/DATA li
 
 Getting the send to about 70 cycles a byte (−2.0 ms, 18.3 ms) should bring zones 1 and 2 to 3 revolutions with the screen on, sprites allowed. Zone 3 would fit blanked at 70 but sits on the edge with the screen on (bad lines bring 18.3 to about 19.4 ms), so it wants less than 70 or a different read order.
 
-**How firm these are.** Each cell is one run. Revolutions are measured from the start, so they include a random wait of up to one sector for the first header. Differences of a tenth of a revolution (2.99 against 3.13) are noise; the one-revolution steps are not. A second run on a6f7476 (the checksum gap at 30) reproduced every cell within that noise; on track 19, screen on and on + sprites swapped (3.94 and 4.13). `Srv2` in the same run: 3.99 to 5.16 screen on.
+**How firm these are.** Each cell is one run. Revolutions are measured from the start, so they include a random wait of up to one sector for the first header. Differences of a tenth of a revolution (2.99 against 3.13) are noise; the one-revolution steps are not. A second run on 9c63b01 (the checksum gap at 30) reproduced every cell within that noise; on track 19, screen on and on + sprites swapped (3.94 and 4.13). `Srv2` in the same run: 3.99 to 5.16 screen on.
 
 The levers on the host:
 - Have `rd` emit wire-order bytes, so the host needs no `U` lookup (−6 a byte).
@@ -265,7 +265,7 @@ The levers on the host:
   - Every protocol hold with both lines held must be shorter than (K-1) T'.
   - The exit signal must be longer than K T'.
   - The host must not assert ATN during the exit signal: an assert just after the last sample is lost, because its CA1 flag is cleared on the way out.
-  - The lab defaults, `TH=$20` and K = 4, give 25.4 to 33.9 ms. The host holds 63 ms, and a hold just under the bound must leave the drive silenced: 15 ms at first, 22 units (about 23.4 ms with the screen on, 92% of the bound) since 407241b. The only protocol hold with both lines held inside a session is its start: the host holds DATA while the active drive holds CLK busy, for 2.3 ms (`rxs3.s`, `dl`). Ordinary IEC under a silencer adds holds of its own (path step 3, the install order).
+  - The lab defaults, `TH=$20` and K = 4, give 25.4 to 33.9 ms. The host holds 63 ms, and a hold just under the bound must leave the drive silenced: 15 ms at first, 22 units (about 23.4 ms with the screen on, 92% of the bound) since 7f07bf3. The only protocol hold with both lines held inside a session is its start: the host holds DATA while the active drive holds CLK busy, for 2.3 ms (`rxs3.s`, `dl`). Ordinary IEC under a silencer adds holds of its own (path step 3, the install order).
 - **Corrections from review.** The first version claimed K × T to (K+1) × T. It also claimed "a burst cannot show both held", which is false because of the 2.3 ms start. Separate holds could also add up to K, because only a non-counting timeout reset the count.
 - **Why only a timed level.** Under a host stall, burst data can leave any CLK/DATA level on the bus, so no level alone is safe.
 
@@ -295,7 +295,7 @@ The levers on the host:
   - **SilStress.** The same: 3.95 to 4.00 revolutions on track 19 and 2.99 to 3.01 on track 31. The PC is `$0353` after the bursts and after the 3 ms hold, and `$EC17` after the 11 ms one. 500 bytes match.
   - **Srv3, no drive 9.** 2.98 to 4.06 revolutions over tracks 1, 19, 25 and 31, as before the wake: the wake's 70 cycles a block do not show.
   - **The control.** All 19 blocks bad, as designed.
-- **The first version on f290df8, 257 s.** Every block byte-exact, error channel `00`, 500 bytes back; the control (57c1f09) had 19 bad blocks. The review then blocked it (below).
+- **The first version on 42692c2, 257 s.** Every block byte-exact, error channel `00`, 500 bytes back; the control (6f922ea) had 19 bad blocks. The review then blocked it (below).
 
 **Not tested yet.**
 - **Margin.** The silencer's latency against the host's read gap. A sweep of the host gap down from 14 with drive 9 on would show how much the silencer costs against the active drive alone. The wake's 84 could be swept down the same way.
@@ -308,7 +308,7 @@ The levers on the host:
 - **T1's phase.** Each run has one phase of T1 against the bursts. The stress period moves it about; a sweep would cover it.
 - **The DOS's VIA1 use.** The silencer assumes VIA1's T1 and the parallel port A (read to clear CA1) are unused by the DOS. True for the stock ROM in VICE; not yet checked against JiffyDOS.
 
-**Review (hater gate on 074abe6) and what was done.**
+**Review (hater gate on 063e9db) and what was done.**
 1. Blind timeout path, late first edge after quiet. Fixed: the wake rule (host side) and its bound of 65.
 2. The DATA glitch could start the active drive falsely and deadlock the host. Fixed: the 8-sample start in `srv.s`. The doc's "about 10" was 13.
 3. The exit window arithmetic. Fixed.
@@ -375,7 +375,7 @@ The levers on the host:
 - **PAL at G = 14 is clean on this setup, with no measured margin.** That is what Krill runs with ("the drive needs max. 14 cycles to respond"); his `NTSC_COMPATIBILITY` build makes the reads indexed, one cycle later, and is a build option, not detected.
 - **NTSC needs G = 15** at least.
 
-**Review (hater gate on d129378) and what it changes.**
+**Review (hater gate on b8ab53a) and what it changes.**
 1. One host: the C64U's FPGA on its external IEC buffers. ATN is asserted by turning PA3 into an input, so the line under the 7406 rises through the CIA's pull-up; a real 6526 may be slower there. The Classic tier (a real C64) was not measured. Brought to the owner.
 2. The probe flips every 49 cycles, so the drive always waits fresh in its poll. `rxs3.s` flips every 18 to 23, and at NTSC one late answer can push the drive's next poll past the next flip: lateness can chain by up to about 0.9 µs. So the rule is in µs: a read at least 14.2 µs after its flip (14 cycles PAL, 15 NTSC) **and** every flip-to-flip gap at least the drive's preparation plus 10 drive cycles in µs (one more host cycle at NTSC wherever a gap sits at that bound). To be checked inside `rxs3.s` (not tested).
 3. Undercount and DATA's rise: fixed above.
@@ -402,7 +402,7 @@ So detection must measure the machine, never read a setting. On the C64U line co
 **What follows.**
 - The kernel's clock bit (the owner's rule): measured at boot as cycles a frame (race-free), in boot-only code, one resident byte. A peer session is looking at the same detection.
 - **The read gap is 15 on both clocks (owner, 2026-11-27).** The real C64 is unavailable for the foreseeable future; 15 is inside the robust window on both clocks, and the use case should not cut the margin thin. If it works in VICE and on the Ultimate, no future problem is bought today. `rxs3.s` does it as Krill's NTSC build does: every `$DD00` read is indexed off X, which holds the next flip, so it crosses a page and costs a cycle (the dummy read hits `$DC00`). Every flip gap grows by the same cycle, which covers review item 2. Same size, opcodes only. With 15 everywhere the module does not need the clock bit for this loop.
-  - **VICE (PAL), the read at 15** (on e04ba87 plus this change, 2026-11-27):
+  - **VICE (PAL), the read at 15** (on 0a18c70 plus this change, 2026-11-27):
     - Srv3: every block byte-exact over tracks 1, 19, 25 and 31, screen on, with sprites and blanked, 3.00 to 4.06 revolutions (2.98 to 4.06 at 14). The cycle does not show: the track is bound by the disk, not the link. 591 s.
     - Sil: the control has 19 bad blocks as designed; silenced, byte-exact, 3.00 to 4.11 revolutions. 359 s.
     - SilStress: byte-exact, 3.03 to 4.09 revolutions. 265 s.
@@ -462,10 +462,10 @@ Items 0, 2 and 3 of the list below, in the lab: a bootstrap, and a server that o
 - **The drive reports where it is.** The `$FF` record's checksum byte is the track of the last header seen (the host unperms it like every byte), or the wanted track if it saw none. A header of another track ends the command at once, with that `$FF` record: about a sector of time, not 199 syncs.
 - **The host keeps the offset** (`Seeker` in `test_gcr_write.py`): off = physical track − the drive's count, and the command carries t − off. It learns a new offset only from two consecutive `$FF` records that agree (a − t is the offset's error whatever t was), so one misread header track moves nothing. A count outside 1..42, or a second command in a row that sees no header (0), means a recalibration. It accepts a block only with both checksums right; a rejected one stays wanted. At most 8 commands a request. `get` is ok only for a complete answer (every wanted block, or the head on t with every header seen); a give-up is not ok and returns the good blocks so far, which a `$FF` record reading 0 never throws away. A command failing the drive's XOR also reads 0: a link fault costs a recalibration, nothing worse.
 - **A recalibration aims at track 9 whatever the target**, reads sector 0 there with off reset to 0, and stays at 9 until the offset is confirmed. From the stop the error is a few tracks at most and tracks 1-17 are one zone, so the density sent is right and the headers are real. Near the stop no header is trusted: on the physical drive the stale ones there say exactly what the real ones would. (`SeekerUnit` caught the first version going to track 1 on an unconfirmed offset and taking the stale headers.) A head between two tracks reads one of them or nothing: both are plain answers.
-- **Hater findings on the first version (5404a26), all fixed:** a stale data checksum in a bad command's `$FF` record (now `RDP0`); one misread header track setting the offset (now two agreeing records, clamped to 1..42); the header checksum not compared (now the 259th byte); a recal at max(t, 9) using t's density (now 9); "no header" and "on the track" both reading as t (now 0); learnt tracks checked only against themselves (`hw4` now has the DOS read them after QUIT); a fabricated `$FF` block (gone: `get` returns good blocks only).
+- **Hater findings on the first version (1822cce), all fixed:** a stale data checksum in a bad command's `$FF` record (now `RDP0`); one misread header track setting the offset (now two agreeing records, clamped to 1..42); the header checksum not compared (now the 259th byte); a recal at max(t, 9) using t's density (now 9); "no header" and "on the track" both reading as t (now 0); learnt tracks checked only against themselves (`hw4` now has the DOS read them after QUIT); a fabricated `$FF` block (gone: `get` returns good blocks only).
 - **Measured:** VICE `Srv4`, `Srv4Odd` and `SeekerUnit` green (9 tests, 413 s: every block's header checksum right; a bad command after a `$FF` record and after blocks reads 0; an all-zero frame gets the `$FF` record; offset −2 confirmed and corrected in 3 commands; recal-for-1 in 2). Physical 1541: `hw4` default path and `--seq 2,17,19,1r,2,17,1,35,1r,2,18,25r,31`, 0 failures; every recalibration reads 7 twice at 9, learns −2 and lands on the target; the DOS read every learnt block (tracks 2, 17, 35, 18) back identical. Drive A: default path and a sequence, 0 failures, offset 0. Stream 0 gaps in every run. `srv4` is 837 bytes.
-- **After the second hater pass (fc454fb):** the DOS verification covered 75 of 78 learnt blocks (now every one: 78 of 78 identical); the disk ID now comes from the DOS's header ID by M-R, not the BAM text; `get` no longer reports a give-up as ok; blocks before a `$FF` record reading 0 are kept; MAXCMD 8. Then the range check (857 bytes) and the idle timeout (858). VICE 11 tests green on each; physical and drive A `hw4` default paths (four out-of-range frames, a read after 3 s idle) 0 failures, the physical sequence 0 failures, stream 0 gaps.
-- **After the third hater pass (c855aba):** a session start that failed in `idle` (CLK alone for under 8 polls, or a host lost between holding CLK and letting it go) fell into `out` with the motor on, and `out` has no timeout: it now goes to `out` through its motor-off entry. The idle timeout entered `out` needing 64 quiet polls, so a session start racing it was refused: it now enters with the quiet count done (idle was quiet for 1.5 s). `h4`'s `sst` leaked its return address on a failure. 863 bytes. VICE 11 tests green (531 s), with new asserts: the motor off after the timeout, and a host lost mid-start (CLK held, never let go): the drive in `out`, motor off, DATA released, then a read. Physical `hw4` default path 0 failures. Rebutted: the host believing it is in a session while the drive timed out at `ow` needs a host stalled over 3.3 ms inside `sst` with interrupts off; the next command fails (res 1) and the one after recovers through `out`. A slow CLK rise read as CLK alone right after a send: the bus's RC is a few µs against idle's first poll at about 8 µs, and a misread costs the session, which the next `sst` reopens.
+- **After the second hater pass (e583404):** the DOS verification covered 75 of 78 learnt blocks (now every one: 78 of 78 identical); the disk ID now comes from the DOS's header ID by M-R, not the BAM text; `get` no longer reports a give-up as ok; blocks before a `$FF` record reading 0 are kept; MAXCMD 8. Then the range check (857 bytes) and the idle timeout (858). VICE 11 tests green on each; physical and drive A `hw4` default paths (four out-of-range frames, a read after 3 s idle) 0 failures, the physical sequence 0 failures, stream 0 gaps.
+- **After the third hater pass (ae61047):** a session start that failed in `idle` (CLK alone for under 8 polls, or a host lost between holding CLK and letting it go) fell into `out` with the motor on, and `out` has no timeout: it now goes to `out` through its motor-off entry. The idle timeout entered `out` needing 64 quiet polls, so a session start racing it was refused: it now enters with the quiet count done (idle was quiet for 1.5 s). `h4`'s `sst` leaked its return address on a failure. 863 bytes. VICE 11 tests green (531 s), with new asserts: the motor off after the timeout, and a host lost mid-start (CLK held, never let go): the drive in `out`, motor off, DATA released, then a read. Physical `hw4` default path 0 failures. Rebutted: the host believing it is in a session while the drive timed out at `ow` needs a host stalled over 3.3 ms inside `sst` with interrupts off; the next command fails (res 1) and the one after recovers through `out`. A slow CLK rise read as CLK alone right after a send: the bus's RC is a few µs against idle's first poll at about 8 µs, and a misread costs the session, which the next `sst` reopens.
 - **Item 4, the fallback's path (`hw4 --cycles N`):** QUIT, the DOS back (its error channel, the learnt blocks read by the DOS), the DOS reads the boot track, `srv4` boots again, the sequence again. Physical 1541, 3 cycles of `--seq 2,17,19,1r,2,35,1r,18,25r,31`: 0 failures, the later cycles' blocks identical to the first's (which the DOS verified), stream 0 gaps, no drive reset. Drive A, 3 cycles: 0 failures. A failed `get` in the module takes the same path: QUIT, the DOS's U1, a boot when it next wants speed.
 - **For the module:** the offset is per drive and per session; the module keeps it host-side (1 byte), the drive stays dumb. `ph1` stays: it is the phase, the offset is the track.
 
@@ -773,9 +773,9 @@ Every read-back right (sum 40163 on both paths); hf41: 654 blocks through fast2,
 
 ## With the write-back cache (2026-12-06)
 
-The kernel's write-back block cache (`feat/writeback`, a port of upstream 6d45c40 with an epoch guard and a flush at exit; merged into this branch at 47c2467) changes the write numbers above for both paths: a dirty block is written once, on eviction, idle, close of a written file, exit, `sync` or umount, so c64fs's bitmap and inode blocks stop going to the disk on every data block. `fast2.km` itself is unchanged (3,174 bytes).
+The kernel's write-back block cache (`feat/writeback`, a port of upstream 6d45c40 with an epoch guard and a flush at exit; merged into this branch at 37edc6c) changes the write numbers above for both paths: a dirty block is written once, on eviction, idle, close of a written file, exit, `sync` or umount, so c64fs's bitmap and inode blocks stop going to the disk on every data block. `fast2.km` itself is unchanged (3,174 bytes).
 
-**Hardware** (the same rig and kernel build as above; `tests/fast2_hw.py --wr --stream`, 136-block `/z`, `--reps 2`, tip 814562f; wire times):
+**Hardware** (the same rig and kernel build as above; `tests/fast2_hw.py --wr --stream`, 136-block `/z`, `--reps 2`, tip e9abc85; wire times):
 
 | | std (kernel, JiffyDOS) | fast2 |
 |---|---|---|
@@ -791,12 +791,12 @@ Against the 40-block table: a block rewritten costs 0.58 s on std (3.5 s before)
 
 | build | reads | emulated s |
 |---|---|---|
-| before the merge (1203f97) | 43 | 34.6, 34.6, 34.7 |
-| after it (47c2467) | 47 | 38.8, 38.4, 38.6 |
+| before the merge (b5e3ff0) | 43 | 34.6, 34.6, 34.7 |
+| after it (37edc6c) | 47 | 38.8, 38.4, 38.6 |
 | before it, plus a `/bin/sync` | 47 | 38.9, 38.6 |
 | after it, the idle loop's `bflush` a `nop` | 47 | 39.0, 38.8 |
 | the same, and without `/bin/sync` | 43 | 34.6, 34.5 |
-| main (30ae4ef) | 47 | 38.6, 38.9, 38.7 |
+| main (dc87032) | 47 | 38.6, 38.9, 38.7 |
 | main with the fix | 43 | 34.6, 34.5 |
 
 (The bench before this timed `clear` too, about 6 s in every build.) The fix is in `tools/mkimage.py`: `/dev` and its nodes start on an inode block of their own. The kernel is unchanged; a disk already in use keeps its layout. The profile's thousands of `bflush` hits are the idle loop at the prompt with nothing changed.
@@ -860,7 +860,7 @@ The host tests (`ChainUnit`, against `chainload.FakeDrive`, a rotation model) co
 - A loop on one track, and one across tracks, fail.
 - A track shared with another file is learnt.
 
-**Measured.** VICE PAL, stock ROMs, screen on (`ChainK*` on c1d699c, 210 to 218 s each, three at once).
+**Measured.** VICE PAL, stock ROMs, screen on (`ChainK*` on 5d64b43, 210 to 218 s each, three at once).
 - Timing: emulated cycles by the monitor's stopwatch, from h4's `prd` (the session start, the command) to a breakpoint at `dn`, summed over the commands.
 - The emulator stands still between commands, so the host's planning counts as nothing (about 21 `dos_next` steps a track: a few thousand cycles on the 6502, at most a slot).
 - The drive is booted once (DOS read of 18, boot, the streams, a session; not timed).
@@ -919,7 +919,7 @@ Lane A's algorithm ported into lane B's loader: `experiments/gcr/ld.s` now finds
 - *The interleave is learnt on every track,* the last K first if it fits, else the smallest that takes the DOS from the first block to the second. (Since 2026-12-11 6 and 10, with their wrap rules, are tried before the smallest: the burst section.) Learnt once (lane A's model), a nearly full first track hides it: in `LdK4` X starts at 17/17 with 17/0-16 taken, so 17 → 18 fits K 1, and every later track was mispredicted (115 commands, about 43 s). `chainload.py` has the same change and a host test (`test_full_first_track_hides_the_interleave`).
 - *The fallback* grows: 6 the directory (not found, not a closed PRG, broken), 7 the load address below `$0400` or the directory's count past the resident part, 8 a broken chain (a loop, a link off the disk, more blocks on a track than sectors). 4 is now 6 commands without the walk moving. The KERNAL's `LOAD` runs from a trampoline at `$033C` (the cassette buffer), so a file too big for the fast path may overwrite the resident part; `$0801`/`$0802` are zeroed first and RUN follows only if a program landed at `$0801` (else READY).
 
-**Measured** (VICE in the container, stock ROMs, warp, screen on; emulated seconds from CIA 2's cycle count; every byte compared after the fast load and again after the KERNAL's `LOAD`; c050e3c):
+**Measured** (VICE in the container, stock ROMs, warp, screen on; emulated seconds from CIA 2's cycle count; every byte compared after the fast load and again after the KERNAL's `LOAD`; 4554bc0):
 
 | | X 120, K 10, tracks 17-12, PAL | the same, NTSC | X 177, K 10, tracks 24-33, PAL | X 120, K 3 | X 120, K 4, 2-block directory, `?` | X 120, K 5, starts on B's track 17 |
 |---|---|---|---|---|---|---|
@@ -953,7 +953,7 @@ Lane A's algorithm ported into lane B's loader: `experiments/gcr/ld.s` now finds
 - VICE: `LdRescue` (ld.s's `RSCT` fault: on track 17, shared with B, every other record marked rescued and one sector once labelled as another): 16 rescued blocks placed, 11 rejected, memory exact. `Ld.test_run` now fills the RAM from above LD and X to `RBASE` with `$EE` and checks it after. `LdName`: X stored as `X<A0>,8,1`, a decoy `X` after it; the bench's KERNAL `LOAD"X"` loads the same bytes as LD (the old LD took the decoy: 30 blocks, not 40). `LdHigh`: X at `$3000`, no RUN, BASIC's end pointers as `LOAD` sets them.
 - *The fallback's ends say what happened:* a KERNAL `LOAD` error prints its BASIC error (`?FILE NOT FOUND  ERROR`, `LdMissing` checks the screen; the old LD stopped at a bare READY), and a DOS that never comes back prints `?DEVICE NOT PRESENT  ERROR`.
 
-On the fixed tip (68a7e9b; VICE, stock ROMs, PAL unless said): `Ld` file 5.51 s, 45.9 ms a block, 5,511 B/s, total 9.40 s; NTSC 49.3 ms, total 9.83 s; `LdZones` 43.9 ms, total 12.43 s; `LdK3` 46.5 ms; `LdK4` 60.7 ms, total 11.78 s; `LdK5` 63.8 ms, total 11.51 s; `LdName` (40 blocks) 49.1 ms. Every Ld class passes (`Ld`, `LdNtsc`, `LdZones`, `LdK3`, `LdK4`, `LdK5`, `LdRescue`, `LdName`, `LdHigh`, `LdBig`, `LdMissing`).
+On the fixed tip (a9f5dde; VICE, stock ROMs, PAL unless said): `Ld` file 5.51 s, 45.9 ms a block, 5,511 B/s, total 9.40 s; NTSC 49.3 ms, total 9.83 s; `LdZones` 43.9 ms, total 12.43 s; `LdK3` 46.5 ms; `LdK4` 60.7 ms, total 11.78 s; `LdK5` 63.8 ms, total 11.51 s; `LdName` (40 blocks) 49.1 ms. Every Ld class passes (`Ld`, `LdNtsc`, `LdZones`, `LdK3`, `LdK4`, `LdK5`, `LdRescue`, `LdName`, `LdHigh`, `LdBig`, `LdMissing`).
 
 What stands: a rescued foreign block whose link stays on its track and names the sector predicted next, on a mispredicted shared track, followed by a foreign chain that ends exactly at N − 1, would still load a wrong program; it needs the drive's window to be wrong and two coincidences. The identity of a rescued block is the drive's (fast2.md "R measured").
 
@@ -994,7 +994,7 @@ What stands: a rescued foreign block whose link stays on its track and names the
 **Measured** (VICE in the container, warp, screen on, 120-block X on tracks 12-17, the same file and the same LD2 in both cases).
 - **Timing:** the monitor's stopwatch, from BASIC's call of the KERNAL's `LOAD` (`$FFD5`, the autostart's `LOAD"*",8,1`) to X's store to `$03FC` after RUN. LD2's own times (boot, read, QUIT) are lane B's and lane C's and are the same in both columns.
 - **Every case was checked:** LD2 is LD byte for byte; at LD2's entry (`$080D`) the memory from `$0801` is LD2's bytes; the stage's fallback flag is 0; the memory equals the file; LD's fallback reason is 0; no block was rejected.
-- **Runs** at a5576ce (LD2 28 blocks): `LdBoot` and `LdBootNtsc` on stock ROMs and in both `BREADBIN_CI_JIFFY` modes; `LdBootDrean` (PAL-N) on stock ROMs.
+- **Runs** at 0c2d3e2 (LD2 28 blocks): `LdBoot` and `LdBootNtsc` on stock ROMs and in both `BREADBIN_CI_JIFFY` modes; `LdBootDrean` (PAL-N) on stock ROMs.
 
 | ROMs | LOAD to the stage's start | checks, M-W, M-E | LD2's 28 blocks | LOAD to X running | LD alone (the KERNAL's LOAD of LD) | |
 |---|---|---|---|---|---|---|
@@ -1008,7 +1008,7 @@ What stands: a rescued foreign block whose link stays on its track and names the
 
 The 2-block stage before the review's fixes (456 bytes, no checks) did 17.23 s on stock PAL; the checks cost 0.60 s (a third block's KERNAL LOAD 0.45 s, the frame measure, the `M-R` and the longer `M-W` 0.12 s). Before lane C (LD2 23 blocks) the 2-block stage did 16.07 s against 25.16 s. On the stock KERNAL the stage turns about 19.3 s of KERNAL loading (LD's start) into 8.2 s: 3.5 for its own 3 blocks (most of that is the directory search), 0.36 for the checks and the upload, 4.4 for LD2.
 
-**The paths, each run once under VICE (PAL, stock ROMs, at a5576ce):**
+**The paths, each run once under VICE (PAL, stock ROMs, at 0c2d3e2):**
 - `LdBootIdle`: RUN 5.3 s after the stage's LOAD (a delay loop entered at the stage's start), so the drive's motor is off: the fast path (flag 0), 0.9 s slower (the spin-up). With the earlier 0.72 s wait for every byte, this case would time out during the spin-up, and the KERNAL's LOAD would then meet a drive part about to send (the review's first blocker; argued from the timings, not run against the old stage).
 - `LdBootBadCk` (CK built wrong): the whole fast transfer, then the fallback (flag 1); X loads, 35.8 s.
 - `LdBootSig` (the expected ROM bytes built wrong): the fallback before any `M-W` (flag 1); X loads, 31.2 s.
@@ -1045,7 +1045,7 @@ The 2-block stage before the review's fixes (456 bytes, no checks) did 17.23 s o
   - Smoke (lab files only; `make test-host` passed).
   - The NTSC margin under any condition other than VICE's.
 
-**The review** (a hostile reviewer on the stage at 49bb8e5; each finding fixed, rebutted or left to the owner):
+**The review** (a hostile reviewer on the stage at aad6c21; each finding fixed, rebutted or left to the owner):
 - **Fixed:** the hang when RUN comes after the motor stopped (the 8.8 s link wait; `LdBootIdle`); a runaway or a corrupt chain (LD2B blocks on both sides, the last link 0, the XOR; `LdBootBadCk`); PAL-N taken for PAL by `$02A6` (the frame measure; `LdBootDrean`); delivery unchecked (the XOR, and the tests compare LD2 at its entry); a non-1541 ROM at device 8 (the `M-R` signature; `LdBootSig`); a device other than 8 and the jumpers (`$BA`, the drive part's check); `CHKOUT`/`CHKIN` errors ignored; the `M-W` loop's limit (`DRVN` ≤ 224 asserted); `$0800` not zeroed on the fallback; this section's figures (IRQ period, overwritten bytes, timeouts).
 - **Left as risks** (above): an NMI during the transfer, the interleave margin of one sector, a drive part left in its send loop.
 - **For the owner:** the email to Michael Steil that fastboot1541's licence asks for; whether to ship the stage at all, given that it loses under a JiffyDOS KERNAL.
@@ -1062,9 +1062,9 @@ The 2-block stage before the review's fixes (456 bytes, no checks) did 17.23 s o
 
 | lever (each row adds to the one above) | Ld read (zone 3) | LdZones read (zones 2-0) | command to first record |
 |---|---|---|---|
-| baseline (c695aca) | 5.707 s, 5,323 B/s | 7.594 s, 5,907 B/s | first 467 / 626 ms, later about 100 |
-| motor-bit fix + motor at boot (pre-step off: 0fcee71 with `mkcmd` asking none) | 5.380 s, 5,646 B/s (−5.7%) | 7.289 s, 6,154 B/s (−4.0%) | first 142 / 309 ms, later 92 / 98-104 |
-| + pre-step (0fcee71) | 5.167 s, 5,880 B/s (−4.0%) | 6.789 s, 6,608 B/s (−6.9%) | later 30-33 (zone 3) / 38-40 |
+| baseline (47d5ebc) | 5.707 s, 5,323 B/s | 7.594 s, 5,907 B/s | first 467 / 626 ms, later about 100 |
+| motor-bit fix + motor at boot (pre-step off: ac32f06 with `mkcmd` asking none) | 5.380 s, 5,646 B/s (−5.7%) | 7.289 s, 6,154 B/s (−4.0%) | first 142 / 309 ms, later 92 / 98-104 |
+| + pre-step (ac32f06) | 5.167 s, 5,880 B/s (−4.0%) | 6.789 s, 6,608 B/s (−6.9%) | later 30-33 (zone 3) / 38-40 |
 | all, against baseline | −9.5% | −10.6% | |
 
 Each cell is one run; the same tips measured again agree within about 30 ms (5.117 to 5.167 s, 6.767 to 6.789 s). The steady rate within a track did not move (38-40 ms a block in zone 3 at 4 revolutions, 31.8-35.5 in zones 2-0 at 3). Total boot to RUN, 120 blocks: 9.06 s before, 8.63 s now; boot 2.23 to 2.31 s (the larger stream).
@@ -1077,7 +1077,7 @@ Each cell is one run; the same tips measured again agree within about 30 ms (5.1
 **Review (hater, 2026-12-06) and what was done.**
 - *The motor runs on when no session starts* (boot.s stalls: the stream lost, `test_no_session`): rebutted, with a caveat. The drive is then in boot.s with interrupts off, which only a drive reset ends (the loader ends at READY, "the drive needs a reset", above); before this change the motor was in whatever state the DOS left at `M-E`, which after `LOAD"LD"` and the `M-R`/`M-W` is likely still running. Not measured. A timeout in boot.s's receive would add to its poll loop, which the host's blind bit timing cannot afford. For the owner.
 - *Init in idle takes ATN as a command* for up to 1.5 s after the stream: accepted as a contract. ld raises no ATN between the stream and the session; a host that does (a silencer, another device) must do it before the boot.
-- *The direction guessed by the DOS's rule*: fixed (0fcee71), `mkcmd` reads the chain.
+- *The direction guessed by the DOS's rule*: fixed (ac32f06), `mkcmd` reads the chain.
 - *The gain is the deleted settle, measured where settling is free*: true, below.
 - *A retry after a rejected block seeks back*: cost only (the drive steps when it has read every wanted block, before the host checks them).
 - *Another track's data under a good header from an unsettled head*: as before, the loader's link and load-address checks and the XOR are what catch it, not srv5.
@@ -1146,7 +1146,7 @@ If the DOS does not come back, the answer is DEVICE NOT PRESENT (C set, A 5).
 
 The drive keeps nothing between LOADs: each LOAD starts a session and QUITs. This is a measured choice; see "Where the time goes" below.
 
-**Measured** (a83d595):
+**Measured** (5f7850b):
 - VICE in the container, stock ROMs, warp, screen on.
 - Time is CIA 2's 32-bit count from just before `JSR $FFD5` to its return, in emulated seconds.
 - X has DTB's shape: a 44,958-byte PRG at `$2000` ending at `$CF9B`, 177 blocks, seeded random. It is laid out by the DOS's rule at K 10 on tracks 17 to 9 (zone 3), which is where a SAVE to a fresh disk puts it.
@@ -1173,7 +1173,7 @@ The hook is 8.3× the ROM's `LOAD` on both standards. The NTSC second load's fil
 - `$01` at `$37` and ST at `$40`;
 - the jiffy clock moving after the return.
 
-**DTB v1.1's own score** (the `test/dtb-benchmark` harness, unreviewed, used read-only on 5357296, the same code as a83d595; VICE without warp, stock ROMs; DTB's SAVE is the stock one):
+**DTB v1.1's own score** (the `test/dtb-benchmark` harness, unreviewed, used read-only on 52c1eff, the same code as 5f7850b; VICE without warp, stock ROMs; DTB's SAVE is the stock one):
 
 | | load | B/s | ratio | score | verified |
 |---|---|---|---|---|---|
@@ -1264,9 +1264,9 @@ The installer is the PRG at `$0801` (SYS `$080D`). It sets RAM `$FFFA`/`$FFFB` o
 - A second device on the bus.
 - RUN/STOP and RESTORE.
 - Other files, zones and sizes than X.
-- Smoke: lab files only, the kernel and its image are unchanged. `make test-host` passed on a83d595. The Ld classes passed on 33d04c6 (lane C's merge), not again on a83d595; the changes since touch `ld.s` only under `HOOK`.
+- Smoke: lab files only, the kernel and its image are unchanged. `make test-host` passed on 5f7850b. The Ld classes passed on e5b8a04 (lane C's merge), not again on 5f7850b; the changes since touch `ld.s` only under `HOOK`.
 
-**DTB 1.1 on the merged tree (1f73c38).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 10.1 s, 4,451 B/s, 11.13x (lane F alone: 3,842, 9.61x). NTSC: LOAD 10.8 s, 4,163 B/s, 10.4x (alone: 4,201, 10.5x). Load and save verified byte for byte; SAVE is the stock ROM (about 1x). Not hardware.
+**DTB 1.1 on the merged tree (ce26db4).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 10.1 s, 4,451 B/s, 11.13x (lane F alone: 3,842, 9.61x). NTSC: LOAD 10.8 s, 4,163 B/s, 10.4x (alone: 4,201, 10.5x). Load and save verified byte for byte; SAVE is the stock ROM (about 1x). Not hardware.
 
 ## Fixed cost (lane G, 2026-12-07)
 
@@ -1298,7 +1298,7 @@ Lane F's LOAD spent about 5 s of 12.6 outside the file: the `I0`, the slow strea
 
 | tree | PAL first | PAL second | NTSC first | NTSC second |
 |---|---|---|---|---|
-| lane F merged (2753e50) | 12.613 s | 12.759 s | 12.422 s | 12.552 s |
+| lane F merged (fbbc624) | 12.613 s | 12.759 s | 12.422 s | 12.552 s |
 | item 1: QUIT 1.12 s → 0.25 s | 11.661 s | 11.958 s | 11.469 s | 11.744 s |
 | item 2: stream+session 2.12 s → 0.63 s | 9.980 s | 10.350 s | 9.962 s | 10.351 s |
 | item 3: `I0`+`M-W`+`M-E` 1.45/1.82 s → 0.27 s | 9.185 s | 9.375 s | 9.179 s | 9.167 s |
@@ -1309,7 +1309,7 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 - The directory, including srv5's motor spin-up and the seek to 18: 0.47 to 0.67 s.
 - QUIT: 0.26 s.
 
-**DTB 1.1 (4102dc2).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 7.7 s, 5,838 B/s, 14.6x (lane F merged: 4,451, 11.13x). NTSC: 5,838 B/s, 14.6x (4,163, 10.4x). Load and save are verified; SAVE is stock. Again on d1ea07f (quit5 with its check): the same, 5,838 B/s, 14.6x, PAL and NTSC; `Hook.test_dtb` there 9.122/9.367 s PAL and 9.112/9.359 s NTSC (the check adds about 7 ms to QUIT).
+**DTB 1.1 (50b7278).** VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each. PAL: LOAD 7.7 s, 5,838 B/s, 14.6x (lane F merged: 4,451, 11.13x). NTSC: 5,838 B/s, 14.6x (4,163, 10.4x). Load and save are verified; SAVE is stock. Again on 7df2309 (quit5 with its check): the same, 5,838 B/s, 14.6x, PAL and NTSC; `Hook.test_dtb` there 9.122/9.367 s PAL and 9.112/9.359 s NTSC (the check adds about 7 ms to QUIT).
 
 **Only hardware can answer:**
 - Whether the real drive's reset path from `$EAEA` settles as VICE's does. The DOS must answer `dwait` within its retries, and the error channel must say `73` and then `00`.
@@ -1372,11 +1372,11 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 
 **The standalone loader** gets the same probe (`LdDrive9`). Its `boot.s` test of `$1800` (the jumpers and ATN) stays as the second line of defence.
 
-**Measured** (VICE, `Hook.test_dtb`/`HookNtsc.test_dtb`, two LOADs of the 177-block DTB file; lane G's figures from d1ea07f):
+**Measured** (VICE, `Hook.test_dtb`/`HookNtsc.test_dtb`, two LOADs of the 177-block DTB file; lane G's figures from 7df2309):
 
 | tree | PAL first | PAL second | NTSC first | NTSC second | `I0`+`M-W`+`M-E` (PAL) |
 |---|---|---|---|---|---|
-| lane G (d1ea07f) | 9.122 s | 9.367 s | 9.112 s | 9.359 s | 0.27 s |
+| lane G (7df2309) | 9.122 s | 9.367 s | 9.112 s | 9.359 s | 0.27 s |
 | lane H (the probe) | 9.195 s | 9.459 s | 9.207 s | 9.470 s | 0.365 s |
 
 **DTB 1.1** (VICE, default ROMs, `ldtool --hook`, `--allow-stock-save`, one run each): 5,764 B/s, 14.41x, PAL and NTSC (lane G: 5,838 B/s, 14.6x). LOAD 7.8 s; load and save verified, SAVE stock. The difference is the probe.
@@ -1391,7 +1391,7 @@ The file itself is still 7.55 s (5,953 B/s). The rest is now about 1.6 s:
 **Review (hostile, by the author).**
 1. *A device switched on, or plugged in, after the probe.* Open. It answers the session's ATN edges: the old failure (DEVICE NOT PRESENT, drive 8 out of its DOS). The window is one LOAD, about 9 s.
 2. *The retry hides a present device.* Rebutted by the protocol. A device n that is present is addressed by the `LISTEN`, so it holds DATA while the KERNAL holds CLK before `UNLSN`'s byte (ST never `$80`) and takes the byte (ST 0). A slow n gives `$03` at worst, and after 8 tries that counts as present. Runs: `test_drive9`, `test_drive9_1581`, `test_drive11` and `test_printer` give rst 11 on every LOAD, PAL and NTSC.
-3. *The retry was found by accident.* Fixed. The first version (1d74c43) took any ST without bit 7 as present. It fell back on a bus with drive 8 alone: `Ld.test_bench`, `Ld.test_no_session`, `LdZones`, `LdMissing`, `LdK5.test_bench`, `LdName.test_run` and the second LOAD of `HookNtsc.test_dtb` failed, all with rst 11. A diagnostic build showed device 17 with ST `$03` right after autostart. With the retry, all 69 tests above pass on 81d0823.
+3. *The retry was found by accident.* Fixed. The first version (23d5e09) took any ST without bit 7 as present. It fell back on a bus with drive 8 alone: `Ld.test_bench`, `Ld.test_no_session`, `LdZones`, `LdMissing`, `LdK5.test_bench`, `LdName.test_run` and the second LOAD of `HookNtsc.test_dtb` failed, all with rst 11. A diagnostic build showed device 17 with ST `$03` right after autostart. With the retry, all 69 tests above pass on 875e2a9.
 4. *On hardware, a busy drive 8 could give `$03` longer than 8 tries.* Open, but it fails safe: the stock LOAD, slow. Only hardware can show how often this happens.
 5. *The probe talks to every device.* Rebutted: `LISTEN` and `UNLSN` carry no data and no secondary address. The other drive's error channel reads `73` (its power-on message, still unread) and then `00`, so it was not disturbed.
 6. *0.1 s on every LOAD.* Accepted: DTB 5,838 to 5,764 B/s. Probing only 9 to 11 would save most of it, but a printer at 4 and a drive at 12 or above would then break the bus. Correctness first.
@@ -1443,7 +1443,7 @@ Every LOAD is compared byte for byte with the pattern, and the memory around it 
 
 ## The burst: LOAD at 8 kB/s (2026-12-11)
 
-Built in the lab tree (28b193b to d7d67d2). LOAD's read phase only; SAVE, the directory and the reads that want raw GCR still use the old send.
+Built in the lab tree (1a8d298 to b0ee948). LOAD's read phase only; SAVE, the directory and the reads that want raw GCR still use the old send.
 
 **Why the floor was where it was.** A block's data takes 8.5 ms to pass the head, and the next wanted header comes whole sectors later, so a track costs a whole number of revolutions. The old send took 18.5 ms a block (72 drive cycles a byte: ATN handshake for every bit pair) and so 3 revolutions in every zone, 6,158 B/s in DTB. Nothing that leaves the send above 9.9 ms moves that in zone 3 (tracks 1-17); anything below does, by a third. Shaving the setup could not reach 7 kB/s alone: about 1.3 s of a 7.3 s LOAD, most of it the drive's motor, seek and upload.
 
@@ -1472,7 +1472,7 @@ The fourth file lies on tracks 25 to 35, where a revolution holds 17 or 18 block
 
 **What is left.** The setup, about 1.3 s: 18/0 and 18/1 in one pass (210 ms), block 0 read alone (150 ms), the upload (550 ms). In the send nothing: zone 3 in one revolution would need interleave 1 and a block sent in the 1.0 ms between two sectors.
 
-At b2a20f5: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50), SAVE 3,038 to 3,079, 0 bad bytes.
+At e681f82: 8,174 B/s (JiffyDOS KERNAL, NTSC-50), 8,028 (PAL), 8,325 (stock KERNAL, NTSC-50), SAVE 3,038 to 3,079, 0 bad bytes.
 
 **Not measured:** the NTSC clock and a JiffyDOS drive ROM on hardware with this build (both pass in VICE); other makes of 1541.
 
@@ -1487,7 +1487,7 @@ The owner plans a best-effort screen-on alternate for the package, below the bla
 | 1, 25-30 (11.1) | 13.1 | 24.2 |
 | 0, 31-35 (11.8) | 14.4 | 26.2 |
 
-**A: the old loop, 7c07662's.** The host paces each bit pair by an ATN flip, so a bad line or a sprite only makes it late, never wrong. Take that tree and leave `hm9`'s `$d011`/`$d015` writes out (and `hout`'s). Its 18.5 ms send grows past 19.4 with bad lines, so zone 3 goes to 4 revolutions: the file phase was 7.55 s screen on against 6.55 blanked (ca6dbb0, VICE), so about 5,400 B/s in DTB on the drive *est.* (6,158 blanked). It does not shrink far: 15 of a pair's 19 cycles are the drive's poll and answer, and Krill's loop sits at the same 72 to 75 a byte. On the current tree it is srv5's `RES` send and `SND_KR` back under a define, with `BST` off.
+**A: the old loop, 2fb9d81's.** The host paces each bit pair by an ATN flip, so a bad line or a sprite only makes it late, never wrong. Take that tree and leave `hm9`'s `$d011`/`$d015` writes out (and `hout`'s). Its 18.5 ms send grows past 19.4 with bad lines, so zone 3 goes to 4 revolutions: the file phase was 7.55 s screen on against 6.55 blanked (b6f8d03, VICE), so about 5,400 B/s in DTB on the drive *est.* (6,158 blanked). It does not shrink far: 15 of a pair's 19 cycles are the drive's poll and answer, and Krill's loop sits at the same 72 to 75 a byte. On the current tree it is srv5's `RES` send and `SND_KR` back under a define, with `BST` off.
 
 **B: the burst between bad lines. Recommended.** The burst needs about 33 cycles a byte that nothing steals; between two bad lines there are 441 (PAL: 8 lines of 63, less the 63 of the bad one).
 - *Eight bytes a window, 32 windows and the last four bytes.* Sync (about 45) + 8 × 33 = 310 of the 441. The drive's code barely changes: `sgo`'s pass becomes 8 bytes (`ldy #2`) and the passes 32. It waits at `g0` for the host's edge as long as it must.
@@ -1499,7 +1499,7 @@ The owner plans a best-effort screen-on alternate for the package, below the bla
 
 **C, not worth building:** FLD or a shortened screen (the display moves or goes, so the point is lost); a burst with a retry on a bad line (25 a frame, so nearly every block is hit).
 
-**Either way:** raster splits and music stop, since LOAD runs with IRQs off; SAVE needs its raster guard back (before 5b17dd3: 2,512 against 3,058 B/s in VICE, JiffyDOS ROMs). Make it an assembly define with two `H` files: the tables and the send differ, and there is no reason to carry both resident.
+**Either way:** raster splits and music stop, since LOAD runs with IRQs off; SAVE needs its raster guard back (before 9d6d76b: 2,512 against 3,058 B/s in VICE, JiffyDOS ROMs). Make it an assembly define with two `H` files: the tables and the send differ, and there is no reason to carry both resident.
 
 ## 1581 LOAD on hardware: the hook against the ROM path (2026-12-13)
 

@@ -1,6 +1,6 @@
 # 1571 support: feasibility and sizing (2026-12-13)
 
-Study first (no code changed, nothing run); the silencer pass and the VICE results at the end came after the owner's call. Base: local `main` at b3533ad (the hook with the S0 guard `hty`, `fast2-1581-plan.md`), `plan-0.2.md` on `claude/project-thread-ux5ova` (59dffc3), `src/mod/fast.s`, `fast2.s`, `d81.s`, `experiments/gcr/srv5.s`, `hookres.s`, and Krill's loader 1.94 (`ref/krill-loader-v194`, BSD-3, whose `drivecode1571.s` and `install.s` support the 1570, 1571 and 1571CR, single- and double-sided). No `repo-split.md` exists on any local branch; the split is taken as stated in the brief (the loader in its own repo, 0.2 possibly without it).
+Study first (no code changed, nothing run); the silencer pass and the VICE results at the end came after the owner's call. Base: local `main` at ef8949d (the hook with the S0 guard `hty`, `fast2-1581-plan.md`), `plan-0.2.md` on `claude/project-thread-ux5ova` (59dffc3), `src/mod/fast.s`, `fast2.s`, `d81.s`, `experiments/gcr/srv5.s`, `hookres.s`, and Krill's loader 1.94 (`ref/krill-loader-v194`, BSD-3, whose `drivecode1571.s` and `install.s` support the 1570, 1571 and 1571CR, single- and double-sided). No `repo-split.md` exists on any local branch; the split is taken as stated in the brief (the loader in its own repo, 0.2 possibly without it).
 
 A *unit* below is one focused thread-day including its VICE gate. Hardware time is counted separately because it needs the lock and, for a 1571, the owner's hands (see "Bench").
 

@@ -46,7 +46,7 @@ The host then reads `/c` out of the image and compares it with `big`. `bad` is t
 - `k retry/fail` is the kernel's (`IOSTAT=1`).
 - `jif` is 1 when the kernel used the JiffyDOS protocol on drive 9's reads.
 
-## The baseline (d45a243; the `1571/jiffy` and `1581/jiffy` rows c4cc9ef, the same kernel and module sources; VICE PAL, emulated s)
+## The baseline (24ccb09; the `1571/jiffy` and `1581/jiffy` rows f6b52ba, the same kernel and module sources; VICE PAL, emulated s)
 
 | cell (drive/ROM/kernel/module) | null | walk | read | write | readback | read B/s | net B/s | carried | fell back | k retry/fail | jif | bad |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -111,7 +111,7 @@ A copy therefore recycles one or two buffers. The bitmap, the inode blocks and t
 
 1541 on drive 9, JiffyDOS ROMs, `JIFFY=1` kernel. Each cell is seconds / blocks read on drive 9.
 
-| op | before (28a1dda) | after (1584341) |
+| op | before (cabee5d) | after (1584341) |
 |---|---|---|
 | null | 4.12 / 13 | 3.80 / 10 |
 | walk | 11.24 / 29 | 8.88 / 23 |
@@ -131,7 +131,7 @@ A 1581 with `fast2` and stock ROMs, measured on 04049f2 (directories excluded):
 **What is left in `write`** (71 s for 33 blocks):
 - **The wire.** About 0.85 s a block to send it, plus about 0.54 s waiting on the status while the drive writes it. That is a wire lever (a fast write path), not a cache one.
 - **The write-back timer (2 s when measured).** It runs during the copy and writes the bitmap and the inode out again each time: about 20 metadata writes, about 15 s. The timer bounds what a power-off loses on a busy system (an idle system flushes at once). Holding metadata until `close` or `sync` would save the 15 s, but a power-off would then lose more.
-  - **Decided (owner, 2026-12-14: lengthen it; the value was left to this work): 512 jiffies, about 8.5 s** (`WB_HI` in `blk.s`). The same `write` cell (1541, JiffyDOS, on 08e6d5d): 2 s 71.3 s; 8.5 s 62.3 s; 17 s 60.2 s; never (WB_HI 255, about 18 min) 60.0 s; `bad` 0 in each. 8.5 s takes 9.0 of the 11.3 s there is to take, at half the loss window of 17 s.
+  - **Decided (owner, 2026-12-14: lengthen it; the value was left to this work): 512 jiffies, about 8.5 s** (`WB_HI` in `blk.s`). The same `write` cell (1541, JiffyDOS, on 69bdb5c): 2 s 71.3 s; 8.5 s 62.3 s; 17 s 60.2 s; never (WB_HI 255, about 18 min) 60.0 s; `bad` 0 in each. 8.5 s takes 9.0 of the 11.3 s there is to take, at half the loss window of 17 s.
   - **The window grows only on a busy system.** The scheduler flushes as soon as nothing is runnable, and `close`, `exit`, `sync` and `umount` flush at once. So the 8.5 s bound matters only while something keeps running: a long copy (whose partial file a power-off ruins anyway), or a program writing without closing beside a busy one.
   - **The stall does not grow.** A flush writes at most the six buffers, whatever the age, and the data class (above) keeps most of them clean.
 
@@ -143,7 +143,7 @@ A 1581 with `fast2` and stock ROMs, measured on 04049f2 (directories excluded):
 
 Size: the room below `$CF00` is 874 bytes on 1584341 (908 with the dropped bias version).
 
-## LP5: where the boot-drive floor goes (2026-12-14, f216894)
+## LP5: where the boot-drive floor goes (2026-12-14, 0e05be1)
 
 **Result: the floor is block reads and nothing else.** The null op (`cat /mnt/e`, cold after the mount, drive 9 a 1541, no REU) was profiled under `vprof` at real speed with a tracepoint on every block request (device and block in the registers), every bus read, exec, name lookup, inode read and process exit (`OpProf` in `tests/iobench_vice.py`). Exec, the name lookups and the inode reads together take under 0.1 s of CPU. Everything else is the drive answering one block at a time.
 
@@ -185,10 +185,10 @@ The next measurement is lever 2: it is cheap, it needs no module, and the same p
 | The READ job of a side the cache already holds | 6 | 0.1 to 2 ms | ~0 |
 
 - **The cold reads (1.8 s) are the disk.** The stock path pays the same spin-up, seek and revolution.
-- **The batch overhead is the only lever left: about 60 ms a batch, 0.55 s a file.** A drive program that stays resident and serves the next block when the host asks, with no new M-E, would turn about 3.3 s into about 2.8 s. That is roughly 3.9 kB/s net. It needs drive code space: the DW page has 0 bytes free and the DB page has 11. A bigger host store with fewer, longer batches is the cheaper half. Starting at the full batch (8 blocks) instead of doubling gave 8 batches against 9, 2.03 s against 2.09 s (847244d).
-- **Skipping the READ job on a cached side saves nothing** (tried in 2008e90 and backed out in 01cf91c). The 1581 ROM's job already hits its cache. An earlier average of "about 180 ms in the drive per batch" was the three cold reads spread over nine batches.
+- **The batch overhead is the only lever left: about 60 ms a batch, 0.55 s a file.** A drive program that stays resident and serves the next block when the host asks, with no new M-E, would turn about 3.3 s into about 2.8 s. That is roughly 3.9 kB/s net. It needs drive code space: the DW page has 0 bytes free and the DB page has 11. A bigger host store with fewer, longer batches is the cheaper half. Starting at the full batch (8 blocks) instead of doubling gave 8 batches against 9, 2.03 s against 2.09 s (f9e5488).
+- **Skipping the READ job on a cached side saves nothing** (tried in 3076e79 and backed out in 828e534). The 1581 ROM's job already hits its cache. An earlier average of "about 180 ms in the drive per batch" was the three cold reads spread over nine batches.
 - **How it was measured:** `tools/vprof.py` now takes drive points (`9:0500`), and on VICE they count on the computer's scale. Use `BREADBIN_FAST_POINTS="fast2:one fast2:ahead 9:0500 9:0527 9:0531 9:0543 9:05eb" BREADBIN_FAST_ANCHOR=9:0500 BREADBIN_VPROF_SEQ=1 BREADBIN_FAST_BENCH=2 LAB=1 tools/ci/run.sh test-only T=tests.fast2_vice.Fast2Prof`. `seq` lists each event with the milliseconds since the one before. The drive addresses come from `build/mod/fast2.lbl`: DGO, d_job, d_jf, d_ck and d_x.
 
 **What still dominates a command is the boot drive, not the 1581.** In the same profile, 15.0 of the 19.7 s were 15 block reads from the stock boot drive, and fast2's whole file took about 3.3 s. The gap the owner named, where a second device on the bus moots the loader, runs the other way too: the 1581 is fast, and every command still waits on the 1541 it loads from.
 
-**Unrelated, found on the way:** `tests.fast2_vice.Fast2D81.test_power_off_after_write` fails on 847244d too. The file reads back as `x\0` against `''`, `x` or `x\n`. That is fast2's own test and lab code, and it is not caused by LP1.
+**Unrelated, found on the way:** `tests.fast2_vice.Fast2D81.test_power_off_after_write` fails on f9e5488 too. The file reads back as `x\0` against `''`, `x` or `x\n`. That is fast2's own test and lab code, and it is not caused by LP1.

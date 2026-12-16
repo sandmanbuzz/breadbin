@@ -45,7 +45,7 @@ So a session pays only for a long stream on one device. Proposed policy:
 The silencers are chosen per device kind (`busscan.s`: `$E5C6` `'4'`/`'7'` the 1541 family, `$A6E9` `'8'` a 1581). The ATN link is used only if every other present device has a silencer that returns to the DOS, and at most one of them is a `sil.s` (the install-order rule). Otherwise the window.
 
 - **When:** at module load, at each `mount`, and again after a failed session start or repeated checksum failures. The kernel has no other signal that the bus changed (a drive switched on). A drive that appears unprobed answers ATN and breaks the session's first block: the link's checksum catches it, and the fallback (re-probe, then the window) handles it.
-- **The 157x:** the probe refuses a 1571 left at 2 MHz unless its silencer holds it at 1 MHz (`sil.s` on main does this and restores the clock). `fast.km`'s own probe refuses one (25ecfc9).
+- **The 157x:** the probe refuses a 1571 left at 2 MHz unless its silencer holds it at 1 MHz (`sil.s` on main does this and restores the clock). `fast.km`'s own probe refuses one (df30131).
 
 ## Bytes
 
