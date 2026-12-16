@@ -113,3 +113,17 @@ write and read fallbacks), `make test-host`, smoke: OK. Two review rounds (block
 limits: drive 9 has no free DOS buffer while the module is installed; the stride predictor is shared across
 drives (speed only). Open: a non-deterministic single fallback on the boot drive (block 319, also in the old
 baseline); the full suite, the JiffyDOS-ROM subset and the hardware leg (item 3 of section 6) are not run.
+
+**Correction (2026-12-15, later).** "Met" above was premature: the full suite at 4f2efd0 (184 tests, 1,725 s) was
+red in `Fast9`, and two bugs in the drive code showed with a second 1541 on the bus.
+1. **Write start taken for a handshake.** `d_go` pulled CLK, then took DATA low as the host's "seen"; a second
+   drive still held DATA from acknowledging the command's ATN, so the CLK pulse was too short for the host,
+   which marked the drive dead (about half the runs). Fix: `d_free` waits for DATA to be free (ATN leaves).
+   Evidence: a breakpoint on the `ft_dead` sites hit in about half of the runs before, 0 of 8 after.
+2. **Raw read with the motor off.** A raw-capture read (`d_cap`) waits on byte-ready with no escape; after the DOS
+   has spun the motor down, SYNC reads present and no byte ever comes, so the drive hangs and wedges the bus
+   (the remount hang, and likely the earlier `test_fallback_then_write` hang on `sync`). Fix: with `$1C00` bit 2
+   clear the read takes the DOS job, which spins the motor up. Evidence: a remount probe hung in several of
+   about 24 iterations before, 0 of 18 after.
+Both in VICE only: `Fast9` x2, `tests.test_fast` (6), `make test-host`, smoke OK; full suite rerun pending;
+hardware pending (the bench run stalls on the REST, under investigation).
