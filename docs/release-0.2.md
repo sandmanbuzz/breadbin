@@ -70,8 +70,8 @@ Not hardware-testable by us: a 1571 (VICE only so far).
 
 | gate | state |
 |---|---|
-| `make test-host` | 1090 OK on 8dbfa38 (2026-12-15) |
-| smoke | 4 of 4 OK on 7f18ad7 (2026-12-15) |
-| full sharded suite, stock ROMs | 181 of 181 PASS, wall 1,404 s, on 7f18ad7 (2026-12-15; code identical to b6c4593); a final-tip run is needed after any later code change |
-| JiffyDOS-ROM full sharded run | 181 of 181 PASS, wall 1,051 s, on 6042822 (2026-12-15; docs-only difference from 7f18ad7); the drive ROMs were JiffyDOS 1541-II, the KERNAL JiffyDOS C64 |
+| `make test-host` | 1049 OK (4 skipped) on the tip a7abc92 (2026-12-16; the loader tests left with the split, 1090 before) |
+| smoke | 4 of 4 OK on the tip (2026-12-16, transition thread, before the history rewrite; same tree as a7abc92) |
+| full sharded suite, stock ROMs | 184 of 184 PASS, wall 1,657 s, run on 9ac4a77 (2026-12-16); a7abc92 is the same tree after the trailer strip, so it covers it exactly. A rerun is needed after any later code change |
+| JiffyDOS-ROM full sharded run | 184 of 184 PASS, wall 1,246 s, run on 9ac4a77 (2026-12-16; same tree as a7abc92); drive ROMs JiffyDOS 1541-II, KERNAL JiffyDOS C64 |
 | hardware run sheet | not run |
