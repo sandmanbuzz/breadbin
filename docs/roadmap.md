@@ -94,7 +94,7 @@ Enablers, done when an epic needs them, not for their own sake.
 - **A space pass, research first** (owner intent, 2026-11-16): demoscene-grade, measured before and after, the pool staying at 155 pages; `docs/design/size-spike.md` has the findings so far.
 - **`brk`** (S12, `docs/design/s12-brk.md`): programs grow at run time. Wanted by `as` and by the compilers.
 - **Stock-1541 speed:** make `fast` (built and verified under VICE) work on the bench's physical 1541, which refuses it at the buffer probe (`docs/design/fast-io.md` 17.2-17.3, where the fallbacks on the emulated drive are also open), then the fast reader at boot (M0-8), and the stream primitive (M0-6) for `exec` and overlays.
-- **A `flushd` equivalent** (backlog, owner 2026-12-06): the write-back cache (b0c4032) flushes on idle, eviction, close, exit, `sync` and umount, so pulling the power can lose the last 2 s of writes (about 8.5 s on a busy system since 2026-12-14, `io-bench.md` LP3), and nothing orders writes. Estimate the cost of a periodic flusher first (bytes, and what it does to I/O timing), then decide.
+- **A `flushd` equivalent** (backlog, owner 2026-12-06): the write-back cache (b5d43eb) flushes on idle, eviction, close, exit, `sync` and umount, so pulling the power can lose the last 2 s of writes (about 8.5 s on a busy system since 2026-12-14, `io-bench.md` LP3), and nothing orders writes. Estimate the cost of a periodic flusher first (bytes, and what it does to I/O timing), then decide.
 - **The block driver table** (S5) and REU sizing past 8 MB, when the large-REU ideas (`docs/design/large-reu.md`) are scheduled.
 
 ## Platform tiers

@@ -7,7 +7,7 @@ Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO deci
 ## Highlights
 
 - **A compiled BASIC and a p-code VM.** The VM is a shared library (`/lib/pvm`, CX formats 2 and 3); `bas` compiles the MS-congruent dialect with strings, `INPUT`, arrays, `SAVE`/`LOAD`, and `BUILD` writes a `.bx` file that `brun` runs. Mini C (`cc.py --pcode`) targets the same VM. TODO: acceptance listings and manual status (`docs/manual/`).
-- **Write-back buffer cache** with `SYS_SYNC` and `/bin/sync`, and the **power-off-after-write fix** (data before metadata, frees before reuse; also on the standard path, so a pre-existing data-loss bug). Landed (f2a01c9; full sharded suite 181 of 181 on fb2dc3e). A power-off right after a write no longer leaves a file claiming data it never got: writes go out data before metadata, a freed block is written before it is reused, the cache evicts file data before metadata, and the write-back delay went from 2 s to about 8.5 s. `cp` of 33 blocks plus `sync` went from 119 s to 62 s on a 1541 with JiffyDOS. VICE only; the JiffyDOS-ROM subset and hardware were not run for it.
+- **Write-back buffer cache** with `SYS_SYNC` and `/bin/sync`, and the **power-off-after-write fix** (data before metadata, frees before reuse; also on the standard path, so a pre-existing data-loss bug). Landed (e1c97b1; full sharded suite 181 of 181 on 8425513). A power-off right after a write no longer leaves a file claiming data it never got: writes go out data before metadata, a freed block is written before it is reused, the cache evicts file data before metadata, and the write-back delay went from 2 s to about 8.5 s. `cp` of 33 blocks plus `sync` went from 119 s to 62 s on a 1541 with JiffyDOS. VICE only; the JiffyDOS-ROM subset and hardware were not run for it.
 - **80-column console** (`con80`, opt-in module, soft 80x25 on the hires bitmap) with `{ | } ~ @` glyphs. Open: the backtick glyph and keyboard chords.
 - **1571:** a 1571 on the bus is held at 1 MHz and silenced while the fast path runs, and its clock is restored afterwards; `fast.km` refuses a 1571 running at 2 MHz. VICE only.
 - **New commands:** `calc`, `du`, `cut`, `uniq`, `chess`, `tetris`, `eject`/reattach (single-drive swap), `lseek`.
@@ -70,8 +70,8 @@ Not hardware-testable by us: a 1571 (VICE only so far).
 
 | gate | state |
 |---|---|
-| `make test-host` | 1090 OK on 8b9fc68 (2026-12-15) |
-| smoke | 4 of 4 OK on d8d0530 (2026-12-15) |
-| full sharded suite, stock ROMs | 181 of 181 PASS, wall 1,404 s, on d8d0530 (2026-12-15; code identical to 9914f5a); a final-tip run is needed after any later code change |
-| JiffyDOS-ROM full sharded run | 181 of 181 PASS, wall 1,051 s, on 6acda27 (2026-12-15; docs-only difference from d8d0530); the drive ROMs were JiffyDOS 1541-II, the KERNAL JiffyDOS C64 |
+| `make test-host` | 1090 OK on 8dbfa38 (2026-12-15) |
+| smoke | 4 of 4 OK on 7f18ad7 (2026-12-15) |
+| full sharded suite, stock ROMs | 181 of 181 PASS, wall 1,404 s, on 7f18ad7 (2026-12-15; code identical to b6c4593); a final-tip run is needed after any later code change |
+| JiffyDOS-ROM full sharded run | 181 of 181 PASS, wall 1,051 s, on 6042822 (2026-12-15; docs-only difference from 7f18ad7); the drive ROMs were JiffyDOS 1541-II, the KERNAL JiffyDOS C64 |
 | hardware run sheet | not run |

@@ -103,7 +103,7 @@ path only, so O2 has its coverage.
 the runner), `make test-host`, `test-smoke`, and a drive-9 write and readback after a fast read (the DOS
 state check). Hardware waits for the bench (triage holds it).
 
-**Result (2026-12-15, tip 68e8670; VICE only).** Met. Cause: a clean drive's `#` takes buffer 3; the boot
+**Result (2026-12-15, tip 70d2fab; VICE only).** Met. Cause: a clean drive's `#` takes buffer 3; the boot
 drive's took 2 only because the boot LOAD leaves 3 in use. Fix 2 (module follows the buffer): the probe takes 2
 or 3, the module reserves `#2` itself when the kernel holds 3, and any standard-way block drops the drive's
 overlay and zeroes its held key (`ft_stale`), so buffer-3 traffic cannot leave stale drive code or data. Kernel
@@ -114,7 +114,7 @@ limits: drive 9 has no free DOS buffer while the module is installed; the stride
 drives (speed only). Open: a non-deterministic single fallback on the boot drive (block 319, also in the old
 baseline); the full suite, the JiffyDOS-ROM subset and the hardware leg (item 3 of section 6) are not run.
 
-**Correction (2026-12-15, later).** "Met" above was premature: the full suite at 4f2efd0 (184 tests, 1,725 s) was
+**Correction (2026-12-15, later).** "Met" above was premature: the full suite at 6ec92b7 (184 tests, 1,725 s) was
 red in `Fast9`, and two bugs in the drive code showed with a second 1541 on the bus.
 1. **Write start taken for a handshake.** `d_go` pulled CLK, then took DATA low as the host's "seen"; a second
    drive still held DATA from acknowledging the command's ATN, so the CLK pulse was too short for the host,
@@ -128,7 +128,7 @@ red in `Fast9`, and two bugs in the drive code showed with a second 1541 on the 
 Both in VICE only: `Fast9` x2, `tests.test_fast` (6), `make test-host`, smoke OK; full suite rerun pending;
 hardware pending (the bench run stalls on the REST, under investigation).
 
-**Update (2026-12-15, evening).** Full suite at 1ec5650 (fast.s as at 70e094c): 184 tests, 1,711 s sharded, all
+**Update (2026-12-15, evening).** Full suite at 227afbf (fast.s as at e3e817e): 184 tests, 1,711 s sharded, all
 shards green. The remount probe: 0 hangs in 42 iterations after fix 2. An adversarial review passed both fixes, with
 one caveat: on real hardware a stopped disk would make `d_cap` time out rather than hang, so fix 2 is not evidence
 of a hardware hang. D2 now has no free bytes.
@@ -139,8 +139,8 @@ of a hardware hang. D2 now has no free bytes.
 with `JiffyDOS_1541-II.bin` (read off `/v1/drives` afterwards; the bench does not touch drive ROMs). Cell `1541`
 is the physical 1541, renumbered to 9 in software. Each cell is timed by the debug stream (true seconds), and the
 stream is opened per cell: one stream held across the whole bench wedged the Ultimate's HTTP server about 316 s in.
-Runs 2 and 4 died there, while runs 5 (`--no-stream`) and 6 got past it. Run 6 ran bc13c23, with the 30 s timeout
-and the readmem retry still in. Neither fired, and both were then reverted (800cd55). Every check held in all
+Runs 2 and 4 died there, while runs 5 (`--no-stream`) and 6 got past it. Run 6 ran dd7d3b8, with the 30 s timeout
+and the readmem retry still in. Neither fired, and both were then reverted (ac0b258). Every check held in all
 40 cells, fast carried on both drives, there were no stream gaps, and the config was restored.
 
 Run 6, seconds per op (rep 0 / rep 1):
