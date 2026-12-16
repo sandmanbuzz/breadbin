@@ -4,7 +4,7 @@ A small Unix-like operating system for the Commodore 64.
 
 This is the README of **Breadbox**, a variant of [Breadbin](https://github.com/kpatr1981/breadbin), the upstream project by Konstantinos Patronas (kpatronas@gmail.com). Breadbox and this repository are ours. Where something is unchanged from upstream, we call it breadbin. The boot banner reads "breadbox 0.2 / based on breadbin by kpatronas@gmail.com".
 
-- The name is temporary and may be renamed. The version number restarts at 0.1 on purpose and makes no claim of tracking upstream's numbering.
+- The name is temporary and may be renamed. The version number restarted at 0.1 on purpose (this is 0.2) and makes no claim of tracking upstream's numbering.
 - How and why this fork differs from upstream: [docs/why-this-fork.md](docs/why-this-fork.md).
 - File and command names keep the old name for now: `build/breadbin.d64`, the `BREADBIN` boot file, `include/breadbin.inc`.
 
