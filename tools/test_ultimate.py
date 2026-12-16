@@ -496,33 +496,6 @@ class Target(Base):
         self.assertFalse(t.bus_idle())
         self.assertEqual(t.gate_races, 0)
 
-    def test_a_timed_out_read_is_asked_again(self):
-        from ultimate import UltimateError
-        t = self.target()
-        real, calls = self.u.readmem, []
-
-        def flaky(a, n):
-            calls.append(a)
-            if len(calls) < 3:
-                raise UltimateError("GET /v1/machine:readmem: timed out")
-            return real(a, n)
-        self.u.readmem = flaky
-        self.fake.ram[0x00C6] = 7
-        self.assertEqual(t._dma_read(0x00C6, 1), bytes([7]))
-        self.assertEqual(len(calls), 3)
-        calls.clear()
-        self.u.readmem = lambda a, n: (calls.append(a), (_ for _ in ()).throw(
-            UltimateError("GET /v1/machine:readmem: timed out")))
-        with self.assertRaises(UltimateError):
-            t._dma_read(0x00C6, 1)
-        self.assertEqual(len(calls), 3)      # two retries, then the timeout stands
-        calls.clear()
-        self.u.readmem = lambda a, n: (calls.append(a), (_ for _ in ()).throw(
-            UltimateError("GET /v1/machine:readmem: HTTP 400")))
-        with self.assertRaises(UltimateError):
-            t._dma_read(0x00C6, 1)
-        self.assertEqual(len(calls), 1)      # an answer is not retried
-
     def test_a_failed_gated_request_is_still_a_race_candidate(self):
         import contextlib
         import io

@@ -28,7 +28,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ultimate import KeyInjectionUnavailable, Ultimate, UltimateError  # noqa: E402
+from ultimate import KeyInjectionUnavailable, Ultimate  # noqa: E402
 from vicetest import Target  # noqa: E402
 
 KEYD, KEYCNT, KEYMAX = 0x0277, 0x00C6, 0x0289
@@ -103,12 +103,6 @@ EVENTS = 24                       # gate events kept per context in TimeoutError
 # The key buffer is written without machine:pause (a pause halted the machine across five HTTP
 # requests): only into an empty buffer, the bytes first and the count last.
 RACE_WINDOW = 1.0
-# A readmem that times out is asked again, this many times, READ_RETRY_PAUSE apart. On the real
-# machine (fw 1.2.1, 2026-12-15) a 1-byte readmem of $DD00 timed out twice in a bench run while the
-# OS was reading the disk; both times the REST answered again within seconds. Only a timeout is
-# retried: a refusal or an HTTP error is an answer.
-READ_RETRIES = 2
-READ_RETRY_PAUSE = 2.0
 BOOT_QUIET = 20.0
 MAX_QUIET = 600.0
 MIN_QUIET = 5.0          # below this a boot is refused (the quiet must cover the load)
@@ -316,15 +310,7 @@ class UltimateTarget(Target):
         start = self._clock.monotonic()
         ok = False
         try:
-            for left in range(READ_RETRIES, -1, -1):
-                try:
-                    data = self.u.readmem(address, length)
-                    break
-                except UltimateError as e:
-                    if not left or "timed out" not in str(e):
-                        raise
-                    self._event(f"read ${address:04X} timed out: asked again")
-                    self._clock.sleep(READ_RETRY_PAUSE)
+            data = self.u.readmem(address, length)
             ok = True
             return data
         finally:
