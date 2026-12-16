@@ -105,8 +105,11 @@ def hw_target(image, log):
 
 
 class Run:
-    def __init__(self, v, a, log, W=None, hw=False):
+    def __init__(self, v, a, log, W=None, hw=False, mkW=None):
         self.v, self.a, self.log, self.W, self.hw = v, a, log, W, hw
+        # mkW: a debug stream per cell. Held open for a whole bench (fw 1.2.1, 2026-12-15) the REST stopped
+        # answering for over 30 s at the same step of every run (rep 1's first cell); without it, no stall.
+        self.mkW, self.gaps, self.last_rate = mkW, 0, None
         self.k = labels(os.path.join(ROOT, "build", "kernel.lbl"))
         self.fast = None
         self.ok, self.rows, self.notes = True, [], []
@@ -177,9 +180,18 @@ class Run:
                 true = round((mk[1] - mk[0]) / self.rate(), 3)
         return true, jif
 
-    def rate(self):
+    def stop_w(self):
+        W, self.W = self.W, None
+        if W:
+            if hasattr(W, "r0") and W.n > W.r0[0]:
+                self.last_rate = self.rate(W)
+            self.gaps += W.gaps
+            W.stop()
+
+    def rate(self, W=None):
         """Stream words (6510 cycles) a second, measured over the run so far."""
-        (n0, t0), (n1, t1) = self.W.r0, (self.W.n, self.W.pkt_t)
+        W = W or self.W
+        (n0, t0), (n1, t1) = W.r0, (W.n, W.pkt_t)
         return (n1 - n0) / (t1 - t0)
 
     def counters(self, drv):
@@ -245,9 +257,17 @@ class Run:
                 self.cmd("rm %s/c" % d)
                 for op, c in OPS:
                     c = c.format(d=d)
-                    c0 = self.counters(drv)
-                    true, jif = self.timed(op, c, "%s %s %s r%d" % (cell, tag, op, rep))
-                    c1 = self.counters(drv)
+                    if self.mkW:
+                        self.W = self.mkW()
+                        self.W.cold(ms=500, tmo=60)
+                        self.W.r0 = (self.W.n, self.W.pkt_t)
+                    try:
+                        c0 = self.counters(drv)
+                        true, jif = self.timed(op, c, "%s %s %s r%d" % (cell, tag, op, rep))
+                        c1 = self.counters(drv)
+                    finally:
+                        if self.mkW:
+                            self.stop_w()
                     row = dict(drive=cell, mods=tag, kernel="jiffy" if "io_jif" in self.k else "std", op=op, rep=rep,
                                s=true, jif_s=jif)
                     row.update({x: c1[x] - c0[x] for x in c1 if isinstance(c1[x], int) and x != "jif"})
@@ -337,7 +357,7 @@ def main(argv=None):
     saved = {"drives": drives_on(u), "cfg": {i: cfg_get(u, i) for i in (BUSID, SOFTIEC)}}
     log("before: %s; System Mode %r" % (saved, cfg_get(u, SYSMODE)))
     old = {}
-    W = None
+    R = None
     try:
         for s in (signal.SIGTERM, signal.SIGHUP):
             old[s] = signal.signal(s, lambda *_: (_ for _ in ()).throw(SystemExit(2)))
@@ -354,10 +374,13 @@ def main(argv=None):
             time.sleep(REBOOT)
         if drives_on(u).get("b"):
             u.call("PUT", "/v1/drives/b:off")
+        mkW = None
         if not a.no_stream:
             from debugstream import Watch
-            W = Watch(u, watch=(0xD020,)).start()
-        R = Run(None, a, log, W=W, hw=True)
+
+            def mkW():
+                return Watch(u, watch=(0xD020,)).start()
+        R = Run(None, a, log, hw=True, mkW=mkW)
         try:
             for i, mods in enumerate(PHASES):
                 with hw_target(img, log) as v:
@@ -366,15 +389,16 @@ def main(argv=None):
                         break
         except Exception as e:     # keep what was measured
             R.note("stopped: %r" % e, False)
-        res = {"ok": R.ok, "rate": round(R.rate()) if W and hasattr(W, "r0") else None, "cells": summary(R.rows),
+        R.stop_w()
+        res = {"ok": R.ok, "rate": round(R.last_rate) if R.last_rate else None, "cells": summary(R.rows),
                "notes": [n for n in R.notes if not n["ok"]]}
     finally:
-        if W:
-            try:
-                res["stream_gaps"] = W.gaps
-                W.stop()
-            except Exception as e:
-                log("stream stop: %r" % e)
+        try:
+            if R:
+                R.stop_w()
+                res["stream_gaps"] = R.gaps
+        except Exception as e:
+            log("stream stop: %r" % e)
         for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(s, signal.SIG_IGN)
         bad = []
