@@ -127,3 +127,41 @@ red in `Fast9`, and two bugs in the drive code showed with a second 1541 on the 
    about 24 iterations before, 0 of 18 after.
 Both in VICE only: `Fast9` x2, `tests.test_fast` (6), `make test-host`, smoke OK; full suite rerun pending;
 hardware pending (the bench run stalls on the REST, under investigation).
+
+**Update (2026-12-15, evening).** Full suite at 1ec5650 (fast.s as at 70e094c): 184 tests, 1,711 s sharded, all
+shards green. The remount probe: 0 hangs in 42 iterations after fix 2. An adversarial review passed both fixes, with
+one caveat: on real hardware a stopped disk would make `d_cap` time out rather than hang, so fix 2 is not evidence
+of a hardware hang. D2 now has no free bytes.
+
+## 8. Hardware leg and the gate call (2026-12-15)
+
+`tests/iobench_hw.py --reps 2` on the Ultimate (fw 1.2.1, JiffyDOS KERNAL, `JIFFY=1` kernel). Cell `a` is drive A
+with `JiffyDOS_1541-II.bin` (read off `/v1/drives` afterwards; the bench does not touch drive ROMs). Cell `1541`
+is the physical 1541, renumbered to 9 in software. Each cell is timed by the debug stream (true seconds), and the
+stream is opened per cell: one stream held across the whole bench wedged the Ultimate's HTTP server about 316 s in.
+Runs 2 and 4 died there, while runs 5 (`--no-stream`) and 6 got past it. Run 6 ran bc13c23, with the 30 s timeout
+and the readmem retry still in. Neither fired, and both were then reverted (800cd55). Every check held in all
+40 cells, fast carried on both drives, there were no stream gaps, and the config was restored.
+
+Run 6, seconds per op (rep 0 / rep 1):
+
+| op       | `a` JiffyDOS  | `a` fast      | 1541 `-`        | 1541 fast     |
+|----------|---------------|---------------|-----------------|---------------|
+| null     | 7.34 / 7.35   | 5.48 / 5.48   | 9.49 / 8.70     | 6.16 / 6.19   |
+| walk     | 34.46 / 34.46 | 28.13 / 28.11 | 64.51 / 64.73   | 43.01 / 43.01 |
+| read     | 21.20 / 21.20 | 15.96 / 15.97 | 37.24 / 37.22   | 17.93 / 17.96 |
+| write    | 84.48 / 72.44 | 86.21 / 79.45 | 135.79 / 131.60 | 86.48 / 89.06 |
+| readback | 22.20 / 22.19 | 17.14 / 17.14 | 40.17 / 40.15   | 20.61 / 20.66 |
+| net B/s  | 591 / 592     | 781 / 781     | 295 / 287       | 696 / 696     |
+
+- **Drive A, the deciding cell (fast against JiffyDOS):** fast wins on null, walk, read and readback, by 18 to
+  25%. It loses on write by about 5% (82.8 s against 78.5 s, mean of two reps). That is an open item, not a block.
+- **Physical 1541:** fast wins on every op, write included, and net throughput is 2.4 times as high. This drive's ROM
+  is not established by the run. The `jif` flag on these rows comes from the trailing `zeros`, which loads from
+  drive A with the cache off, so it describes drive A's session, not drive 9's. Run 5 (`--no-stream`, jiffy clock
+  only) agrees in direction.
+
+**Call: O2.** fast2 beats `JIFFY=1` on the JiffyDOS drive except in the write row, and beats it everywhere on the
+physical drive. `JIFFY=1` does not stay as a 1541 build. The JiffyDOS protocol is kept only as a coverage path for
+drives fast does not carry (the owner's "0.5"). The 1541 chip swap is not needed for this call. Open: the 5% write
+gap on drive A, and a physical cell with a known JiffyDOS ROM, which only sharpens the numbers.
