@@ -74,4 +74,4 @@ Not hardware-testable by us: a 1571 (VICE only so far).
 | smoke | 4 of 4 OK on the tip (2026-12-16, transition thread, before the history rewrite; same tree as a7abc92) |
 | full sharded suite, stock ROMs | 184 of 184 PASS, wall 1,657 s, run on 9ac4a77 (2026-12-16); a7abc92 is the same tree after the trailer strip, so it covers it exactly. A rerun is needed after any later code change |
 | JiffyDOS-ROM full sharded run | 184 of 184 PASS, wall 1,246 s, run on 9ac4a77 (2026-12-16; same tree as a7abc92); drive ROMs JiffyDOS 1541-II, KERNAL JiffyDOS C64 |
-| hardware run sheet | not run |
+| hardware run sheet | partial. 2026-12-16 on the Ultimate (fw 1.2.1, drive A emulated 1541 on bus 9 with the JiffyDOS 1541-II ROM, JiffyDOS KERNAL), tree of a7abc92: `Boot.test_22_easy_commands` (includes `date 12:30:10` and `00:30:10` read back as set on the real 6526, and the `breadbox 0.2` banner), `test_02`, `test_13`, `test_07`, `test_10` and `tests.test_console`: 12 of 12 OK, 409 s. Not run: power-off after write, BASIC BUILD/brun, con80 eyes-on, write-back with the FNX, IO rows, physical 1541 as device 8 |
