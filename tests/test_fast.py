@@ -49,11 +49,11 @@ def cycles(v):
     return int(re.search(r"Stopwatch:\s*(\d+)", out).group(1))
 
 
-def drive_mem(v, start, end):
-    out = v._cmd("m 8:%04x 8:%04x" % (start, end), wait=0.3)
+def drive_mem(v, start, end, dev=8):
+    out = v._cmd("m %d:%04x %d:%04x" % (dev, start, dev, end), wait=0.3)
     v._cmd("x")
     mem = {}
-    for m in re.finditer(r">8:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})", out):
+    for m in re.finditer(r">%d:([0-9a-f]{4})\s+((?:[0-9a-f]{2} +){1,16})" % dev, out):
         for i, h in enumerate(m.group(2).split()):
             mem[int(m.group(1), 16) + i] = int(h, 16)
     if len(mem) <= end - start:
@@ -156,3 +156,183 @@ class Fast71Native(Fast71):
     The probe now stays out of a 157x at 2 MHz."""
     PRE = "u0>m1"
     INSTALL = False
+
+
+class Fast9(unittest.TestCase):
+    """A second 1541 (drive 9, mounted at /mnt): the kernel's "#" channel there holds drive buffer 3, not 2
+    (the boot drive's LOAD leaves buffer 3 taken). The module reserves buffer 2 itself, takes the drive, and
+    the drive's DOS is whole afterwards: writes read back, a remount works, the standard path still works."""
+    @unittest.skipIf(blob() is None, "the fast module is not built (JIFFY=0)")
+    def test_second_1541(self):
+        import shutil
+        import tempfile
+        work = tempfile.mkdtemp()
+        root = os.path.join(work, "root")
+        os.makedirs(root)
+        want = bytes((i * 7 + (i >> 8)) & 0xff for i in range(6000))
+        with open(os.path.join(root, "x"), "wb") as f:
+            f.write(want)
+        vol = os.path.join(work, "vol.d64")
+        boot = os.path.join(work, "boot.prg")
+        with open(boot, "wb") as f:
+            f.write(b"\x01\x08\x00\x00")
+        mkimage.build(vol, boot, root, [])
+        img = os.path.join(work, "boot.d64")
+        shutil.copy(IMAGE, img)
+        with Vice(img, warp=not BENCH, extra=["-drive9type", "1541", "-9", vol]) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("mod load /lib/km/fast"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            ls = v.run("mod ls")
+            lbl, base = labels(), int(re.search(r"page (\d+)", ls).group(1)) << 8
+            nf0 = v.mem(base + lbl["ft_nf"], base + lbl["ft_nf"])[0]              # the boot drive's own, so far
+            nfm = lambda: v.mem(base + lbl["ft_nf"], base + lbl["ft_nf"])[0]      # noqa: E731
+            self.assertEqual(v.run("cat /mnt/x > /dev/null", timeout=900), "")    # read, fast
+            print(f"fast9: nf after cat {nfm()}", file=sys.stderr)
+            self.assertEqual(v.run("cp /mnt/x /mnt/y", timeout=900), "")          # read and write, fast
+            print(f"fast9: nf after cp {nfm()}", file=sys.stderr)
+            self.assertEqual(v.run("sync"), "")
+            print(f"fast9: nf after sync {nfm()}", file=sys.stderr)
+            st = v.mem(base + lbl["state"], base + lbl["state"] + 1)
+            nf = v.mem(base + lbl["ft_nf"], base + lbl["ft_nf"])[0]
+            ng = v.mem(base + lbl["ft_ng"], base + lbl["ft_ng"] + 1)
+            ng = ng[0] | ng[1] << 8
+            print(f"fast9: state {st}, blocks carried {ng}, fallen back {nf}", file=sys.stderr)
+            self.assertEqual(st[1], 1, "drive 9 taken by the module")
+            print(f"fast9: fallen back before the copy {nf0}", file=sys.stderr)
+            self.assertEqual(nf, nf0, "no block of drive 9 fell back")
+            self.assertGreater(ng, 2 * 24)                  # 6000 bytes: 24 blocks read, 24 written, plus metadata
+            # the drive's channels: the kernel's "#" (slot 0) on buffer 3, ours (secondaries 4, 5, 6) on 0, 1, 2
+            bufs = drive_mem(v, 0xa7, 0xab, dev=9)
+            self.assertIsNotNone(bufs)
+            print(f"fast9: drive 9 channel buffers {bufs.hex()}", file=sys.stderr)
+            self.assertEqual({b for b in bufs[:5] if b < 5}, {0, 1, 2, 3})       # the kernel's on 3, ours on 0-2
+            # the drive's own DOS: remount (command channel closed and opened again), read the copy, the standard path
+            self.assertEqual(v.run("umount /mnt"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            self.assertEqual(v.run("cp /mnt/y /mnt/z", timeout=900), "")
+            slot = re.search(r"slot (\d+) \(fast\)", v.run("mod ls")).group(1)
+            self.assertEqual(v.run("mod unload " + slot), "")
+            self.assertEqual(v.run("cp /mnt/z /mnt/w", timeout=900), "")          # the DOS's own channel, no module
+            self.assertEqual(v.run("umount /mnt"), "")
+        fs = mkimage.FS(mkimage.load(vol))
+        for name in ("x", "y", "z", "w"):
+            self.assertEqual(fs.read_file(fs.lookup("/" + name)), want, name)
+        shutil.rmtree(work, ignore_errors=True)
+
+    @unittest.skipIf(blob() is None, "the fast module is not built (JIFFY=0)")
+    def test_read_fallback(self):
+        """Read blocks that fall back on drive 9 (the single-block answer is patched to count as wrong, the
+        give-up threshold is left alone): the standard block overwrites the held second sector, so the module
+        must not serve it afterwards. Fallbacks may come in twos; they must not give the drive up, and every
+        byte must still be right."""
+        import shutil
+        import tempfile
+        work = tempfile.mkdtemp()
+        root = os.path.join(work, "root")
+        os.makedirs(root)
+        want = bytes((i * 13 + (i >> 8)) & 0xff for i in range(5000))
+        with open(os.path.join(root, "x"), "wb") as f:
+            f.write(want)
+        vol = os.path.join(work, "vol.d64")
+        boot = os.path.join(work, "boot.prg")
+        with open(boot, "wb") as f:
+            f.write(b"\x01\x08\x00\x00")
+        mkimage.build(vol, boot, root, [])
+        img = os.path.join(work, "boot.d64")
+        shutil.copy(IMAGE, img)
+        lbl = labels()
+        with open(os.path.join(MOD, "fast.0"), "rb") as f:
+            image = f.read()
+        at = image.index(b"\xc9\x02\xf0", lbl["ft_read"])
+        at = image.index(b"\xc9\x01\xd0", at)                 # ft_read's "cmp #1": the answer "one plain block"
+        self.assertLess(at - lbl["ft_read"], 0x30)
+        with Vice(img, warp=not BENCH, extra=["-drive9type", "1541", "-9", vol]) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("mod load /lib/km/fast"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            base = int(re.search(r"page (\d+)", v.run("mod ls")).group(1)) << 8
+            nf = lambda: v.mem(base + lbl["ft_nf"], base + lbl["ft_nf"])[0]       # noqa: E731
+            state = lambda: v.mem(base + lbl["state"] + 1, base + lbl["state"] + 1)[0]   # noqa: E731
+            self.assertEqual(v.run("cat /mnt/x > /dev/null", timeout=900), "")    # drive 9 taken, the programs loaded
+            n0 = nf()
+            s0 = v.mem(base + lbl["state"], base + lbl["state"])[0]
+            v._cmd(">%04x 80" % (base + lbl["state"]))                            # the boot drive is left alone (its own
+            v._cmd(">%04x 00" % (base + at + 1))                                  # reads would fail too, three in a row)
+            self.assertEqual(v.run("ls /mnt", timeout=900).split()[:1], ["x"])    # two reads of drive 9 fall back
+            v._cmd(">%04x 01" % (base + at + 1))
+            v._cmd(">%04x %02x" % (base + lbl["state"], s0))
+            n1 = nf()
+            print(f"fast9: read fallbacks {n1 - n0}, state {state()}", file=sys.stderr)
+            self.assertEqual(n1 - n0, 2, "two reads fell back")
+            self.assertEqual(state(), 3, "drive 9 not given up (two failures)")
+            self.assertEqual(v.run("cp /mnt/x /mnt/a", timeout=900), "")
+            self.assertEqual(v.run("sync"), "")
+            n1 = nf()
+            self.assertEqual(v.run("cp /mnt/a /mnt/b", timeout=900), "")          # fast again
+            self.assertEqual(v.run("sync"), "")
+            self.assertEqual(state(), 1)
+            self.assertEqual(nf(), n1, "no fallback once the patch is out")
+            self.assertEqual(v.run("umount /mnt"), "")
+        fs = mkimage.FS(mkimage.load(vol))
+        for name in ("x", "a", "b"):
+            self.assertEqual(fs.read_file(fs.lookup("/" + name)), want, name)
+        shutil.rmtree(work, ignore_errors=True)
+
+    @unittest.skipIf(blob() is None, "the fast module is not built (JIFFY=0)")
+    def test_fallback_then_write(self):
+        """On drive 9 the kernel's "#" holds buffer 3 ($0600-$06FF): a block that goes the standard way
+        overwrites the write overlay and the held second sector there. One write is made to fail (the module's
+        result check is patched for it), the standard path takes it, and the next fast writes and reads must
+        still be whole; the fallback counter must have seen it."""
+        import shutil
+        import tempfile
+        work = tempfile.mkdtemp()
+        root = os.path.join(work, "root")
+        os.makedirs(root)
+        want = bytes((i * 11 + (i >> 8)) & 0xff for i in range(5000))
+        with open(os.path.join(root, "x"), "wb") as f:
+            f.write(want)
+        vol = os.path.join(work, "vol.d64")
+        boot = os.path.join(work, "boot.prg")
+        with open(boot, "wb") as f:
+            f.write(b"\x01\x08\x00\x00")
+        mkimage.build(vol, boot, root, [])
+        img = os.path.join(work, "boot.d64")
+        shutil.copy(IMAGE, img)
+        lbl = labels()
+        with open(os.path.join(MOD, "fast.0"), "rb") as f:
+            image = f.read()
+        at = image.index(b"\xc9\x01\xd0", lbl["ft_write"])         # ft_write's "cmp #1" on the drive's result
+        self.assertLess(at - lbl["ft_write"], 0x80)
+        at4 = image.index(b"\xc9\x04\x90", lbl["ft_fail"])        # ft_fail's "cmp #4" (three in a row and the drive is left alone)
+        self.assertLess(at4 - lbl["ft_fail"], 0x20)
+        with Vice(img, warp=not BENCH, extra=["-drive9type", "1541", "-9", vol]) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("mod load /lib/km/fast"), "")
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            base = int(re.search(r"page (\d+)", v.run("mod ls")).group(1)) << 8
+            nf = lambda: v.mem(base + lbl["ft_nf"], base + lbl["ft_nf"])[0]       # noqa: E731
+            self.assertEqual(v.run("cp /mnt/x /mnt/a", timeout=900), "")          # fast, the overlay is up
+            # (the first run of a program on the boot drive can fall back once there: block 319 of the boot image
+            # under VICE, a fast block on drive 8, not drive 9; n0 is taken after it)
+            n0 = nf()
+            v._cmd(">%04x 7f" % (base + at4 + 1))                                 # (and the drive is never given up)
+            v._cmd(">%04x 00" % (base + at + 1))                                  # every write result is "wrong"
+            self.assertEqual(v.run("cp /mnt/a /mnt/b", timeout=900), "")          # reads fast, writes fall back
+            self.assertEqual(v.run("sync"), "")
+            v._cmd(">%04x 01" % (base + at + 1))
+            v._cmd(">%04x 04" % (base + at4 + 1))
+            n1 = nf()
+            print(f"fast9: fallen back {n0} -> {n1}", file=sys.stderr)
+            self.assertGreater(n1, n0, "the patched writes fell back")
+            self.assertEqual(v.run("cp /mnt/x /mnt/c", timeout=900), "")          # fast writes again (and one good block settles the count)
+            self.assertEqual(v.run("cp /mnt/c /mnt/d", timeout=900), "")
+            self.assertEqual(v.run("sync"), "")
+            st = v.mem(base + lbl["state"], base + lbl["state"] + 1)
+            self.assertEqual(st[1], 1, "drive 9 still taken by the module")
+            self.assertEqual(v.run("umount /mnt"), "")
+        fs = mkimage.FS(mkimage.load(vol))
+        for name in ("x", "a", "b", "c", "d"):
+            self.assertEqual(fs.read_file(fs.lookup("/" + name)), want, name)
+        shutil.rmtree(work, ignore_errors=True)

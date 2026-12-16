@@ -26,12 +26,14 @@
 ; jmp iec_ch_close that closes a drive's command channel, which frees every buffer in the
 ; drive: our program is gone then). fini puts them back.
 ;
-; Drive memory. The kernel's own "#" channel (secondary 2) owns one drive buffer; install
-; checks that it is buffer 2 ($0500: what a stock 1541 gives the first "#"), and the drive
-; code uses that buffer and its job slot ($02, header $0A/$0B) for the sector. The code
-; lives in buffers 0 and 1 ($0300-$04FF), reserved with "#0" and "#1" on secondaries 4 and
-; 5 so the drive's DOS leaves them alone. One buffer stays free. Only drives whose mount is c64fs are touched:
-; a CBM DOS disk needs the buffers for its files.
+; Drive memory. The kernel's own "#" channel (secondary 2) owns one drive buffer. The probe wants
+; buffer 2 ($0500) or 3: a clean drive gives the first "#" its highest free buffer (3), the boot
+; drive has 3 taken by the LOAD that started the system and gives 2. The drive code uses buffer 2
+; and its job slot ($02, header $0A/$0B) for the sector, so on a drive whose "#" holds 3 the module
+; reserves "#2" itself (secondary 6). The code lives in buffers 0 and 1 ($0300-$04FF), reserved with
+; "#0" and "#1" on secondaries 4 and 5 so the drive's DOS leaves them alone. The raw sectors run on
+; through buffer 3 and 4 (the kernel's channel there keeps no data between blocks). Only drives whose
+; mount is c64fs are touched: a CBM DOS disk needs the buffers for its files.
 ;
 ; One block: "M-E" lo hi op track sector (the drive runs the code once and returns to its
 ; DOS, so every other command still works in between), then
@@ -101,7 +103,6 @@ ft_nf:  .res 1          ; blocks that fell back to the standard path (tests/test
 ft_ng:  .res 2          ; blocks carried
 ovl:    .res 4          ; per drive: the write overlay is in the drive (a mode 2 pass wipes it)
 ft_wq:  .res 1          ; reads left (after a write) that take no second sector: the overlay lives
-ft_inval: .res 1        ; a write went the standard way: the drive may hold a stale sector
 
 .segment "CODE"
 ; init is refused unless the kernel is loading the module (as cbm.km), and when the call
@@ -171,6 +172,10 @@ unreserve:
         ldx #4
         jsr iec_ch_close
         pla
+        pha
+        ldx #6
+        jsr iec_ch_close
+        pla
         ldx #5
         jmp iec_ch_close
 
@@ -229,6 +234,32 @@ ft_dead:
         lda #$80
         sta state,x
 ft_rts: rts
+
+; ft_stale: the drive ft_i is about to get a standard block. Its channel buffer may be 3 ($0600-$06FF,
+; where the held second sector and the write overlay live), and a write may change the held sector:
+; the overlay is gone (the next write puts it up again) and the drive's held key d_kt is zeroed (M-W).
+ft_stale:
+        ldx ft_i
+        lda #0
+        sta ovl,x
+        lda state,x
+        bmi @r                  ; (a drive given up is not asked)
+        lda #0
+        sta cmdbuf+6
+        lda #<d_kt
+        sta cmdbuf+3
+        lda #>d_kt
+        sta cmdbuf+4
+        lda #1
+        sta cmdbuf+5
+        lda #'W'
+        jsr mhead
+        lda #7
+        sta cmdlen
+        jsr cmd_send
+        bcc @r
+        jmp ft_dead
+@r:     rts
 
 ; ft_done: let go of the bus, and the session's protocol flag back
 ft_done: lda #0
@@ -475,13 +506,8 @@ cksum:  pha
         rts
 
 ; ft_read: in place of iec_read (cur_drv, rq_dev, rq_lo/hi, bp as there)
-ft_read: lda ft_inval           ; a write went the standard way: a sector the drive holds may be
-        beq ft_read1            ; stale. Any request drops it: take one and throw the answer away.
-        lda #0
-        sta ft_inval
-        jsr ft_read1
-ft_read1: jsr ft_ready
-        bcs @std
+ft_read:        jsr ft_ready
+        bcs @plain
         lda #OP_RD
         jsr ft_start
         bcs @std
@@ -509,7 +535,8 @@ ft_read1: jsr ft_ready
         bne @bad
         jmp ft_good
 @bad:   jsr ft_fail
-@std:   jmp iec_read
+@std:   jsr ft_stale
+@plain: jmp iec_read
 @raw:   ldy #0
 @r:     jsr iec_in_byte
         sta rawbuf,y
@@ -728,7 +755,7 @@ g_dt:   .byte $ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$ff,$08,$00,$01,$ff,$0c,$04,$05,$f
 ; ft_write: in place of iec_write
 ft_write:
         jsr ft_ready
-        bcs @std
+        bcs @plain
         lda #8
         sta ft_wq
         ldx ft_i
@@ -770,9 +797,8 @@ ft_write:
         sta ft_s1
         jmp ft_good
 @bad:   jsr ft_fail
-@std:   lda #1
-        sta ft_inval
-        jmp iec_write
+@std:   jsr ft_stale
+@plain: jmp iec_write
 
 ; txb: send A to the drive code. Y is preserved; carry set if it was not taken.
 txb:    sty sv_y
@@ -858,17 +884,26 @@ probe:  ldx #$fe                ; a 1541? Its ROM ends in the IRQ vector $FE67. 
         ldy #1
         jsr mr
         bcs @no
-        lda mrb                 ; buffer 2, or we stay out
-        cmp #2
+        lda mrb                 ; buffer 2, or 3 (a drive no LOAD has touched gives its highest free
+        cmp #2                  ; buffer to the first "#"): upload takes buffer 2 itself then
+        beq @ok
+        cmp #3
         bne @no
-        clc
+@ok:    clc                     ; (A = the buffer)
         rts
 @no:    sec
         rts
 
 ; upload: reserve buffers 0 and 1 and fill them. Carry set if the drive did not take it
 ; all (the buffers are given back).
-upload: lda #'0'
+upload: cmp #3                  ; the kernel's channel holds buffer 3: ours must be reserved too
+        bne @r0
+        lda #'2'
+        ldx #6
+        jsr reserve
+        bcc @r0
+        jmp up_cl
+@r0:    lda #'0'
         ldx #4
         jsr reserve
         bcc :+
@@ -1157,6 +1192,7 @@ d_go:   sei
         and #$60
         ora #$01
         sta d_exps              ; the port as send waits: host DATA low, nothing else
+        jsr d_free
         lda #$08
         sta PB                  ; running: CLK low
 @s:     lda PB                  ; the host pulls DATA: seen
@@ -1189,13 +1225,14 @@ d_go:   sei
         inc d_nh
         lda #<RB2
         ldx #>RB2
-        jsr d_setp
-        lda #2
-        bne @go
+        bne @r2
 @cap:   lda #<DBUF
         ldx #>DBUF
         jsr d_setp
         lda $020e
+        beq @job
+        lda $1c00               ; raw takes the disk as it turns: with the motor off (the DOS
+        and #$04                ; spun it down) no byte ever comes; the job spins it up
         beq @job
         lda $020a
         sta d_e2
@@ -1225,7 +1262,7 @@ d_go:   sei
 @none:  inc d_nm
 @raw:   lda #<DBUF
         ldx #>DBUF
-        jsr d_setp
+@r2:    jsr d_setp
         lda #2
         bne @go
 @job:   lda #OP_RD
@@ -1404,6 +1441,16 @@ d_sync: lda #$ee
         clv
         clc
         rts
+
+; d_free: wait until nobody holds DATA: DATA low is the host's "seen", and another drive on the
+; bus may still hold it from acknowledging our command's ATN (a 1541 lets go only when its DOS
+; gets there). Taken for "seen", the CLK pulse is too short for the host and it gives up.
+d_free: lda PB
+        bmi @q
+        lsr a
+        bcs d_free
+        rts
+@q:     jmp d_quit
 
         .res (CHUNK - ((* - D2) .mod CHUNK)) .mod CHUNK, 0
 d_end2:
