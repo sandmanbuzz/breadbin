@@ -206,6 +206,10 @@ class Boot(unittest.TestCase):
         self.assertTrue(self.run_("uptime").startswith("up "))
         self.run_("date 13:45:10")
         self.assertTrue(self.run_("date").startswith("13:4"))
+        self.run_("date 12:30:10")
+        self.assertTrue(self.run_("date").startswith("12:3"))
+        self.run_("date 00:30:10")
+        self.assertTrue(self.run_("date").startswith("00:3"))
         self.assertEqual(self.run_("version"),
                          "breadbox 0.1\nbased on breadbin by kpatronas@gmail.com")
         size = os.path.getsize(os.path.join(ROOT, "rootfs", "etc", "motd"))

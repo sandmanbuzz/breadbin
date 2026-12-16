@@ -57,7 +57,8 @@ The standing list is `docs/hardware-notes.md`, "Hardware list" (boot, the five `
 2. BASIC: `BUILD` a `.bx`, `brun` it (`Basic.test_hello`, `CompiledC`, `SharedVM`; passed on hardware 2026-11-24).
 3. `con80` (`mod load`/`/etc/con80`) eyes-on, including `{ | } ~ @` glyphs (owner's eyes; hand-drawn).
 4. The write-back cache: `sync`, `cache stat`, and a copy to the 1581 (FNX) with the JiffyDOS drive ROM.
-5. The IO section's rows, only after the gate.
+5. `date 12:30:10`, `date 00:30:10`, `date 13:30:10` read back as set (the 6526 AM/PM flip; the 6526A on some machines does not flip, so run it on the real chip). Quick, no drive needed.
+6. The IO section's rows, only after the gate.
 
 Not hardware-testable by us: a 1571 (VICE only so far).
 
