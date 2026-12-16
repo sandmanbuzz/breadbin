@@ -71,8 +71,11 @@ def multipart(parts):
 
 
 class Ultimate:
-    def __init__(self, host, password=None, port=80, timeout=10, attach="multipart"):
-        """attach: how POST uploads are encoded, "multipart" or "raw" (UNVERIFIED:
+    def __init__(self, host, password=None, port=80, timeout=30, attach="multipart"):
+        """timeout: seconds per request. 30, not 10: with the debug stream on (fw 1.2.1,
+        2026-12-15) a readmem and a disk mount each timed out at 10 s; the REST answered normally
+        seconds later.
+        attach: how POST uploads are encoded, "multipart" or "raw" (UNVERIFIED:
         the documentation only says the file is 'attached' and mentions a
         Content-Disposition filename, which suggests multipart)."""
         if ":" in host and port == 80:
