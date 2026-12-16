@@ -6,5 +6,5 @@
         ldx #>s
         jmp print
 .segment "RODATA"
-s: .byte "breadbox 0.1", 10
+s: .byte "breadbox 0.2", 10
    .byte "based on breadbin by kpatronas@gmail.com", 0
