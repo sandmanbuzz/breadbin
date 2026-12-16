@@ -15,6 +15,7 @@
 # head = { type = "str", required = true, help = "Tip to replay" }
 # map = { type = "path", required = true, help = "Write old<TAB>new<TAB>subject per replayed commit (oldest first)" }
 # pattern = { type = "str", default = "^Co-Authored-By: Claude.*$", help = "Whole-line regex (case-insensitive) dropped from messages" }
+# seed = { type = "path", default = "", help = "A map TSV from an earlier run: parents found in it are replaced (rebase a branch onto the rewritten history)" }
 # sign = { type = "bool", default = false, help = "Sign each new commit (commit-tree -S); off for a dry run" }
 #
 # [provenance]
@@ -67,21 +68,24 @@ def main():
     ap.add_argument("--head", required=True)
     ap.add_argument("--map", required=True)
     ap.add_argument("--pattern", default=r"^Co-Authored-By: Claude.*$")
+    ap.add_argument("--seed", default="")
     ap.add_argument("--sign", action="store_true")
     a = ap.parse_args()
     pat = re.compile(a.pattern, re.I | re.M)
     olds = git("rev-list", "--reverse", "--topo-order", f"{a.base}..{a.head}").split()
     new, rows, nstrip, nref, nmerge = {}, [], 0, 0, 0
     hexw = re.compile(r"\b[0-9a-f]{7,40}\b")
+    seed = dict(ln.split("\t")[:2] for ln in open(a.seed, encoding="utf-8").read().splitlines()[1:] if ln) if a.seed else {}
 
     def remap(m):
         nonlocal nref
         t = m.group(0)
-        hits = [o for o in olds if o.startswith(t)]
-        if len(hits) != 1 or hits[0] not in new:
+        hits = [o for o in olds if o.startswith(t)] or [o for o in seed if o.startswith(t)]
+        tgt = new.get(hits[0]) or seed.get(hits[0]) if len(hits) == 1 else None
+        if not tgt:
             return t
         nref += 1
-        return new[hits[0]][:len(t)]
+        return tgt[:len(t)]
 
     for o in olds:
         hd, msg = parse(o)
@@ -94,7 +98,7 @@ def main():
         cn, ce, cd = ident(hd["committer"])
         env = dict(os.environ, GIT_AUTHOR_NAME=an, GIT_AUTHOR_EMAIL=ae, GIT_AUTHOR_DATE=ad,
                    GIT_COMMITTER_NAME=cn, GIT_COMMITTER_EMAIL=ce, GIT_COMMITTER_DATE=cd)
-        ps = [new.get(p, p) for p in hd["parent"]]
+        ps = [new.get(p, seed.get(p, p)) for p in hd["parent"]]
         nmerge += len(ps) > 1
         args = ["commit-tree", hd["tree"], *sum((["-p", p] for p in ps), [])] + (["-S"] if a.sign else [])
         new[o] = git(*args, inp=m2, env=env).strip()
