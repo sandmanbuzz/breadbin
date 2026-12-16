@@ -10,7 +10,7 @@ A cell is a drive type on drive 9 (1541, 1571, 1581) or the boot 1541 itself (bo
 KERNAL and drive ROMs, from --jiffy, default ~/.cache/breadbin-ci/jiffy), a kernel (JIFFY=1 or JIFFY=0) and the
 modules loaded. A JiffyDOS cell runs only for a drive type whose JiffyDOS ROM the directory holds
 (JiffyDOS_1541-II.bin, JiffyDOS_1571.bin, JiffyDOS_1581.bin); the others are listed as skipped. Every cell is
-built with LAB=1 (fast2.km on the disk). Times are emulated seconds (docs/design/io-bench.md).
+built with LAB=1 (1581.km on the disk). Times are emulated seconds (docs/design/io-bench.md).
 """
 import argparse
 import concurrent.futures as cf
@@ -28,13 +28,13 @@ def cells():
     out = []
     for drive in ("boot", "1541", "1571", "1581"):
         base = "d81" if drive == "1581" else ""
-        fastmods = ["fast2"] if drive == "1581" else ["fast"]
+        fastmods = ["1581"] if drive == "1581" else ["fast"]
         for rom in ("stock", "jiffy"):
             out.append((drive, rom, "std", base))                   # standard IEC: the kernel without JiffyDOS
             out.append((drive, rom, "jiffy", base))                 # JIFFY=1, today's default
             for m in fastmods:
                 out.append((drive, rom, "jiffy", ",".join(x for x in (base, m) if x)))
-                if m == "fast2":                                    # fast2 needs no JIFFY=1: the retired kernel too
+                if m == "1581":                                     # 1581.km needs no JIFFY=1: the retired kernel too
                     out.append((drive, rom, "std", ",".join(x for x in (base, m) if x)))
     return out
 

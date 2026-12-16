@@ -18,7 +18,7 @@ Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO deci
 
 ## IO
 
-0.2 ships `fast.km` (module, reads and the second-drive fix) with `JIFFY=1` kept underneath for writes and for other devices, and `fast2.km` renamed `1581.km`. The KERNAL loader (`fast2`) ships on its own track; the new block-IO backport moves to 0.3 and gates retiring `JIFFY=1`. Owner call O2, 2026-12-16; evidence `docs/design/io-gate-paths.md` section 8.
+0.2 ships `fast.km` (module, reads and the second-drive fix) with `JIFFY=1` kept underneath for writes and for other devices, and `fast2.km` renamed `1581.km` (still a `LAB=1` module, not on the default disk). The KERNAL loader (`fast2`) ships on its own track; the new block-IO backport moves to 0.3 and gates retiring `JIFFY=1`. Owner call O2, 2026-12-16; evidence `docs/design/io-gate-paths.md` section 8.
 
 Measured on the Ultimate (hardware, fw 1.2.1, JiffyDOS KERNAL, `tests/iobench_hw.py --reps 2`, true seconds from the debug stream), drive A with a JiffyDOS 1541-II ROM, fast against JiffyDOS: null 5.48 s against 7.34 s, walk 28.1 against 34.5, read 16.0 against 21.2, readback 17.1 against 22.2 (18 to 25% quicker); **write is about 5% slower** (82.8 s against 78.5 s, mean of two reps). Physical 1541 as device 9: fast beat the plain bus on every op, writes included, net throughput 696 against 291 B/s. That drive's ROM was not established by the run, so quote the physical cell as "a physical 1541", not as a JiffyDOS result.
 

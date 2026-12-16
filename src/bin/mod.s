@@ -160,8 +160,8 @@ n_uci:  .byte "uci", 0
 n_fast: .byte "fast", 0
 n_d81:  .byte "d81", 0
 n_con80:  .byte "con80", 0
-n_fast2:  .byte "fast2", 0
-names:  .word n_unk, n_cbm, n_uci, n_fast, n_d81, n_con80, n_fast2
+n_1581:   .byte "1581", 0
+names:  .word n_unk, n_cbm, n_uci, n_fast, n_d81, n_con80, n_1581
 s_cls:  .byte ", class ", 0
 .segment "BSS"
 buf: .res 12

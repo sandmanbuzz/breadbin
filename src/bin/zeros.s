@@ -1,5 +1,5 @@
 ; zeros n: write n times 256 zero bytes to standard output; zeros alone: the jiffy clock, low 16 bits
-; (temporary: the fast2 bench)
+; (temporary: the 1581.km bench)
 .include "../../include/breadbin.inc"
 .import argn, parse_dec, print_dec, newline
 

@@ -1,5 +1,7 @@
 # `fast` v2: a resident drive server on our own GCR (proposal, 2026-11-26)
 
+Rename (2026-12-16, LP4): the module this document calls `fast2.km` (`src/mod/fast2.s`) is now `1581.km` (`src/mod/1581.s`, `/lib/km/1581`, `mod ls` name `1581`). The text below keeps the old name.
+
 Status: a proposal to argue over, not a decision. It rests on the lab pieces in `experiments/gcr/` (`fast-io.md` 18.19 and 18.20 until the pre-land move) and on the measurements of `fast` v1 (18.5 to 18.11, 18.17). Nothing here is built beyond those pieces.
 
 ## What v1 is bound by

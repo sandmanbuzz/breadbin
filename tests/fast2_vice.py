@@ -1,4 +1,4 @@
-"""fast2 (src/mod/fast2.s) on an emulated 1581 (drive 9): one block per M-E, the CLK/DATA window (no test_ prefix: not in the shards).
+"""fast2 (src/mod/1581.s) on an emulated 1581 (drive 9): one block per M-E, the CLK/DATA window (no test_ prefix: not in the shards).
 
     LAB=1 tools/ci/run.sh test-only T="tests.fast2_vice"     (LAB=1: the bench on the disk)
 
@@ -24,7 +24,7 @@ PAL_HZ = 985248
 
 
 def labels():
-    with open(os.path.join(ROOT, "build", "mod", "fast2.lbl")) as f:
+    with open(os.path.join(ROOT, "build", "mod", "1581.lbl")) as f:
         return {m.group(2): int(m.group(1), 16)
                 for m in (re.match(r"al ([0-9A-F]{6}) \.(\S+)", ln) for ln in f) if m}
 
@@ -61,7 +61,7 @@ class Fast2D81(unittest.TestCase):
                 t0 = cycles(v)
                 v.run("cp /mnt/as /dev/null", timeout=900)
                 print(f"\nwithout fast2, cp to null: {(cycles(v) - t0) / PAL_HZ:.2f} emulated s", file=sys.stderr)
-            self.assertEqual(v.run("mod load /lib/km/fast2"), "")
+            self.assertEqual(v.run("mod load /lib/km/1581"), "")
             t0 = cycles(v) if BENCH else 0
             try:
                 got_wc = v.run("wc /mnt/as", timeout=900 if BENCH else 150).split()[:1]
@@ -84,7 +84,7 @@ class Fast2D81(unittest.TestCase):
                 self.assertEqual(v.run("wc /mnt/c", timeout=900).split()[:1], ref)
                 v.run("cp /mnt/b /dev/null", timeout=900)
             ls = v.run("mod ls")
-            m = re.search(r"slot (\d+) \(fast2\): page (\d+)", ls)
+            m = re.search(r"slot (\d+) \(1581\): page (\d+)", ls)
             self.assertIsNotNone(m, ls)
             lbl, base = labels(), int(m.group(2)) << 8
             st = v.mem(base + lbl["state"], base + lbl["state"] + 3)
@@ -96,7 +96,7 @@ class Fast2D81(unittest.TestCase):
             print(f"why {list(v.mem(base + lbl['f2_why'], base + lbl['f2_why'] + 4))}, last failure {list(fl)}", file=sys.stderr)
             self.assertEqual(v.run("umount /mnt"), "")
             self.assertEqual(v.run("mod unload " + m.group(1)), "")
-            self.assertNotIn("fast2", v.run("mod ls"))
+            self.assertNotIn("1581", v.run("mod ls"))
         got = subprocess.run([sys.executable, MK, "cat", img9, "/b"], capture_output=True, check=True).stdout
         bad = [i for i in range(min(len(got), len(want))) if got[i] != want[i]]
         print(f"b: {len(got)} of {len(want)} bytes, {len(bad)} differ", file=sys.stderr)
@@ -131,7 +131,7 @@ class Fast2D81(unittest.TestCase):
                 return b[0] & 0x80
             for name in ("e", "d"):
                 if name == "d":
-                    self.assertEqual(v.run("mod load /lib/km/fast2"), "")   # (Fast2D81 above: these go through fast2)
+                    self.assertEqual(v.run("mod load /lib/km/1581"), "")   # (Fast2D81 above: these go through fast2)
                 self.assertEqual(v.run(f"cp /mnt/as /mnt/{name}", timeout=900), "")
                 print(f"\ncp /mnt/as /mnt/{name}:", file=sys.stderr)
                 drive()
@@ -156,7 +156,7 @@ class Fast2D81(unittest.TestCase):
             self.assertEqual(v.run("mod load /lib/km/d81"), "")
             self.assertEqual(v.run("mount 9 /mnt"), "")
             std = v.run("cp /mnt/as /mnt/e", timeout=300)
-            self.assertEqual(v.run("mod load /lib/km/fast2"), "")
+            self.assertEqual(v.run("mod load /lib/km/1581"), "")
             ref = v.run("wc /mnt/as", timeout=300)
             got = v.run("cp /mnt/as /mnt/d", timeout=300)
             print(f"\nstd cp: {std!r}; fast2 cp: {got!r}", file=sys.stderr)
@@ -172,19 +172,19 @@ class Fast2Prof(unittest.TestCase):
     def test_profile(self):
         import json
         from vprof import profile, load_labels
-        st = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))["state"]   # state[4], f2_i, f2_ng, f2_nf
+        st = load_labels(os.path.join(ROOT, "build", "mod", "1581.lbl"))["state"]   # state[4], f2_i, f2_ng, f2_nf
         img9, _ = make_d81()
         f = "s" if os.environ["BREADBIN_FAST_BENCH"] == "2s" else "as"    # s: one block, written in the setup
-        pts = os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read fast2:f2_read fast2:ready fast2:install fast2:one fast2:rx").split()
+        pts = os.environ.get("BREADBIN_FAST_POINTS", "bread iec_read 1581:f2_read 1581:ready 1581:install 1581:one 1581:rx").split()
         r = profile(IMAGE, f"cp /mnt/{f} /dev/null", pts,
                     os.environ.get("BREADBIN_FAST_ANCHOR", "bread"),
-                    setup=["mod load /lib/km/d81", "mount 9 /mnt", "zeros 1 >/mnt/s", "mod load /lib/km/fast2",
+                    setup=["mod load /lib/km/d81", "mount 9 /mnt", "zeros 1 >/mnt/s", "mod load /lib/km/1581",
                            f"cp /mnt/{f} /dev/null"],
                     extra=["-drive9type", "1581", "-9", img9],
-                    peek=lambda v, b: list(v.mem(b("fast2") + st, b("fast2") + st + 8)))
+                    peek=lambda v, b: list(v.mem(b("1581") + st, b("1581") + st + 8)))
         print("\n" + json.dumps(r, indent=1), file=sys.stderr)
-        if "fast2:rx" in pts:
-            self.assertTrue(any(p["to"] == "fast2:rx" for p in r["phases"]), "the fast path never ran")
+        if "1581:rx" in pts:
+            self.assertTrue(any(p["to"] == "1581:rx" for p in r["phases"]), "the fast path never ran")
 
 
 @unittest.skipUnless(rom_1581() and os.environ.get("BREADBIN_FAST_BENCH", "")[:1] == "3", "BREADBIN_FAST_BENCH=3 (3:N, N blocks in /z): fast2_hw in VICE")

@@ -2,7 +2,7 @@
 
 One cell per run (no test_ prefix: not in the shards; tools/iobench.py runs the whole table):
 
-    LAB=1 BREADBIN_IOBENCH="drive=1581 mods=d81,fast2" tools/ci/run.sh test-only T="tests.iobench_vice"
+    LAB=1 BREADBIN_IOBENCH="drive=1581 mods=d81,1581" tools/ci/run.sh test-only T="tests.iobench_vice"
     LAB=1 tools/ci/run.sh JIFFY=0 test-only T="tests.iobench_vice"      (the standard-IEC kernel)
 
 The volume under test is on drive 9 (type 1541, 1571 or 1581), mounted at /mnt; drive 8 is the boot disk. With
@@ -123,7 +123,7 @@ class Bench:
         ls = self.v.run("mod ls")
         for name in MODS:
             m = re.search(r"\((%s)\): page (\d+)" % re.escape(name), ls)
-            if m and name in ("fast", "fast2"):
+            if m and name in ("fast", "1581"):
                 self.mods[name] = (int(m.group(2)) << 8, labels(os.path.join(ROOT, "build", "mod", name + ".lbl")))
 
     def counters(self):

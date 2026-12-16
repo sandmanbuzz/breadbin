@@ -1,4 +1,4 @@
-; fast2.km: fast block reads from a 1581 (docs/design/fast2.md, plan item K1).
+; 1581.km (was fast2.km): fast block reads from a 1581 (docs/design/fast2.md, plan item K1).
 ;
 ; One block per call, as fast.km does it: an M-E runs a one-page program in the drive, which reads the
 ; sector with the ROM's job (the controller's track cache under it), sends it two bytes a handshake on
@@ -46,7 +46,7 @@ DWB     = $0300 + DW * 256
 DDB     = $0300 + DD * 256
 A_CLK   = $10
 NS      = 7                 ; read-ahead pages: a batch is up to NS + 1 blocks of one side of a track
-.assert (NS + 1) & NS = 0, error, "fast2: NS + 1 must be a power of two (one's batch split)"
+.assert (NS + 1) & NS = 0, error, "1581.km: NS + 1 must be a power of two (one's batch split)"
 FFC     = 4                 ; failures in a row before a drive is left alone (state counts them + 1)
 
 .segment "HEADER"
@@ -178,7 +178,7 @@ rx:     lda PORT
         eor #0              ; iob
         sta $ff00,y
 .endrepeat
-.assert * = @wb + 8 * WS, error, "fast2: rx's byte code is not WS bytes"
+.assert * = @wb + 8 * WS, error, "1581.km: rx's byte code is not WS bytes"
         lda busy
         sta PORT            ; busy
         dec nh
@@ -1161,7 +1161,7 @@ d_pb:   .byte 0
 d_a:    .byte 0
 d_gv:   .byte 0
 d_w:    .byte 0
-.assert >d_pp = >d_lb, error, "fast2: the drive's byte loop branch crosses a page"
+.assert >d_pp = >d_lb, error, "1581.km: the drive's byte loop branch crosses a page"
 ; DMK (at install): TB[x] is what the host's four reads turn into x: b3 = !x0, b1 = !x1, b7 = !x2,
 ; b5 = !x3, b6 = !x4, b4 = !x5, b2 = !x6, b0 = !x7
 DMK:    ldy #0
@@ -1313,8 +1313,8 @@ job:    lda $0205
 w_end:
 .reloc
 WLEN = w_end - DWB
-.assert w_end <= DWB + 256, error, "fast2: the write program outgrew its buffer"
+.assert w_end <= DWB + 256, error, "1581.km: the write program outgrew its buffer"
 
-.assert DMK <= BLK, error, "fast2: the drive program outgrew its buffer"
-.assert DMK <= CKH - 6, error, "fast2: the drive program runs into its first window"
-.assert BLOBLEN <= 512, error, "fast2: the table builder outgrew the job's buffer"
+.assert DMK <= BLK, error, "1581.km: the drive program outgrew its buffer"
+.assert DMK <= CKH - 6, error, "1581.km: the drive program runs into its first window"
+.assert BLOBLEN <= 512, error, "1581.km: the table builder outgrew the job's buffer"
