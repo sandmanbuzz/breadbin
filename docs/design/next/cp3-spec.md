@@ -1,6 +1,6 @@
 # CP3 spec: contract tidy (ABI v2 foundation)
 
-Status: DRAFT for the owner, 2026-11-04. Written by a Sonnet drafter from a read-only pass over `main`, reviewed by a hostile Sonnet reviewer (20 cited lines spot-checked, 19 held; findings triaged at the end), then edited by the hygiene/broad-view agent. No code. Every byte count is a hand estimate. The CP3 row of `docs/design/next/checkpoints.md` is the source of scope; `cx2-abi2.md` is the source of the contract.
+Status: DRAFT for the owner, 2026-11-04. Written by a drafting agent from a read-only pass over `main`, reviewed by a hostile reviewer agent (20 cited lines spot-checked, 19 held; findings triaged at the end), then edited by the hygiene/broad-view agent. No code. Every byte count is a hand estimate. The CP3 row of `docs/design/next/checkpoints.md` is the source of scope; `cx2-abi2.md` is the source of the contract.
 
 Base: `main` (45eacff size ledger). V = read at the cited line on main; U = unverified or inferred. Byte counts are hand counts, not built. Paths are `src/kernel/` unless noted.
 

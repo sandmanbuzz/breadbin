@@ -5,7 +5,7 @@ Survey of the upstream project's `main` since the fork's baseline `aa58d27`. Loc
 ## Source and method
 
 - Upstream: `https://github.com/kpatr1981/breadbin` (the clone command in the README; MIT licence, `Copyright 2026 Konstantinos Patronas`). Read through a read-only bare mirror; nothing was pushed or written upstream. `aa58d27` is in our history. Commits counted: `aa58d27..HEAD` on upstream `main` (40). The upstream branches `feat/format-v2`, `feat/tab-complete`, `feat/touch`, `fix/edit`, `fix/test-scratch`, `fix/webdemo-cache` and the release branches are **not** in this table; they are unmerged or release-only.
-- Each commit was read by a fresh subagent (Sonnet, medium effort, empty context, four batches of ten) with the same tight questions: the end-user effect, the verdict, a one-line reason, a rough kernel-byte cost and the files touched. The rows were then spot-checked against the commits (commit stats, and the kernel diff of `1573734`). Kernel bytes are the subagents' estimates, not measured; `unknown` means not estimated.
+- Each commit was read by a fresh subagent (medium effort, empty context, four batches of ten) with the same tight questions: the end-user effect, the verdict, a one-line reason, a rough kernel-byte cost and the files touched. The rows were then spot-checked against the commits (commit stats, and the kernel diff of `1573734`). Kernel bytes are the subagents' estimates, not measured; `unknown` means not estimated.
 - Verdicts: **port** = take the feature into our tree as is, with credit (MIT); **shape-of** = build our own version of the idea; **skip** = not for us. Our rules that drive the verdicts: kernel space is scarce (a kernel byte is user memory); c64fs v1 compatibility is dropped; zero page stays stock-shaped; non-1541 devices are not milestone work.
 
 ## The table
@@ -72,7 +72,7 @@ Cheap ports, zero kernel cost: `04f3a47` (tee, tail, sort; port), `4cc3c7e` (tou
 
 ## Unmerged upstream branches
 
-Upstream branches with commits that are not on upstream `main`: `feat/format-v2` (6), `fix/edit` (5), `feat/tab-complete` (1), `fix/test-scratch` (1), `fix/webdemo-cache` (1). `feat/touch`, `release-0.3` and `release-0.4` add nothing beyond `main`. Same method as the table above (empty-context Sonnet subagents, two batches of seven, spot-checked against the commits; the subagents noted where the same change is already on main). Kernel bytes are estimates.
+Upstream branches with commits that are not on upstream `main`: `feat/format-v2` (6), `fix/edit` (5), `feat/tab-complete` (1), `fix/test-scratch` (1), `fix/webdemo-cache` (1). `feat/touch`, `release-0.3` and `release-0.4` add nothing beyond `main`. Same method as the table above (empty-context subagents, two batches of seven, spot-checked against the commits; the subagents noted where the same change is already on main). Kernel bytes are estimates.
 
 | branch | commit | size (files, +, -) | what a user sees | verdict | one-line reason | kernel bytes (est.) | files |
 |---|---|---|---|---|---|---|---|

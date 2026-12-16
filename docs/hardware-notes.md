@@ -181,7 +181,7 @@ Tools: `tools/hw/` (README there). Commits referred to: kernel experiments on th
 - The bit counter at the first timeout was 5 remaining (3 bits received) in one stall, 2 remaining in another: different positions, so not a fixed cut-off point.
 - Kernel variants tried on the real drive, none shown to help: waiting 0.8 s per bit instead of 3 ms (2 stalls, 1 pass); a shorter blind window between seeing the clock rise and watching it fall (1 stall, 2 passes at the time of writing). Neither is a fix.
 
-**What an Opus advisor said (reasoning from the 1541 DOS source, unverified here; a hypothesis list, not evidence)**
+**What an advisor agent said (reasoning from the 1541 DOS source, unverified here; a hypothesis list, not evidence)**
 - After the 8th bit a stock talker waits forever for the listener to pull DATA (`isr04`; only ATN ends it). That is exactly our stall state, so the drive believes it sent 8 bits: **we miss CLK-high pulses**; the drive is not dropping out.
 - Suspected cause: the CLK-high pulse is short (about 34 us; about 75 us in the drive's slow "UI+" mode) and the VIC's badlines (40 to 43 stolen cycles) or sprites can swallow it. A byte spans about two badlines.
 - Cheap tests it proposed: (a) send `UI+` on the command channel to the physical drive before the boot (a C64 reset does not reset the drive); (b) `M-R` of `$0023` (the speed-mode flag) on the physical and the emulated drive; (c) screen off during the mount; (d) a straight-line capture of `$DD00` inside `bus_acptr` (480 samples of `lda PORT / sta cap+i`, 8 cycles each, with a CIA timer read before and after to see cycles stolen by the VIC) decoded offline for pulse widths; and recover from a timeout by asserting ATN (UNTALK), not by calling `bus_acptr` again.

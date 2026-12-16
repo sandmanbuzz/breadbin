@@ -8,7 +8,7 @@ One process for every session, so nobody has to invent it. `CLAUDE.md` holds the
 |---|---|---|---|
 | **Kernel session** | a session on the runner, in its own git worktree (the toolchain is the container, `tools/ci/run.sh`) | `src/kernel/`, `src/lib/`, `include/`, `kernel.cfg`, `k.inc`, the docs under `docs/design/` | `tools/ultimate*`, `docs/hardware-notes.md` |
 | **Hardware session** | next to the Ultimate and the drives | `tools/ultimate*`, `tools/fake_ultimate.py`, new commands in `src/bin/`, `experiments/`, `docs/hardware-notes.md`; kernel *bug fixes* on their own branches | the kernel's design, other sessions' branches |
-| **Research helpers** | short-lived sub-agents (Haiku or Opus) | nothing in the repo; they write to the scratchpad and report | everything in the repo |
+| **Research helpers** | short-lived sub-agents | nothing in the repo; they write to the scratchpad and report | everything in the repo |
 
 Roles are specialisations, not walls. Anyone may fix a real bug anywhere; keep the fix small, on its own branch, say so in the notes, and tell the owner. If you want a design change in someone else's area, describe it in the notes with the smallest version, and carry on with a workaround.
 

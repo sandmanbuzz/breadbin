@@ -173,7 +173,7 @@ As in section 3.1. It stays POC-grade until the plan is committed to shipping; a
 ### 10.4 Decisions made (2026-10-31)
 
 - Licence policy (now in `CLAUDE.md`): MIT upstream, our code informal/PD; **no LGPL/GPL** (so no port of open-roms or sd2iec code; clean-room only for JiffyDOS); demoscene code is adoptable on community norms (stated intent or evident reuse), with credit and greetings, and the evidence recorded.
-- Research is approved: four Haiku agents with empty context, each with a narrow question (Krill's Loader; Spindle/Bitfire/Sparkle; DolphinDOS and other documented protocols; fast-write prior art). Results land in the scratchpad and are summarised in section 11. `csdb.dk` (releases and comments, dated) is the best source for reuse evidence.
+- Research is approved: four research agents with empty context, each with a narrow question (Krill's Loader; Spindle/Bitfire/Sparkle; DolphinDOS and other documented protocols; fast-write prior art). Results land in the scratchpad and are summarised in section 11. `csdb.dk` (releases and comments, dated) is the best source for reuse evidence.
 - Clean-room JiffyDOS, and other well-studied protocols (DolphinDOS among them) are to be sketched in parallel with the research, so the plan survives either outcome.
 
 ### 10.5 Superseded questions
@@ -181,7 +181,7 @@ As in section 3.1. It stays POC-grade until the plan is committed to shipping; a
 1. LGPLv3 open-roms code: port with the files kept LGPL, or reimplement clean-room from the description?
 2. Is the demoscene survey approved at the half-day scoping level above?
 
-## 11. Research results so far (Haiku agents, 2026-10-31)
+## 11. Research results so far (research agents, 2026-10-31)
 
 Raw notes are in the session scratchpad (`research/*.md`), not in the repo. **Network limits:** the session allowlist blocked `csdb.dk`, `codebase64.net`, `plus4world.powweb.com`, `www.pagetable.com`, `svn.icomp.de`, `forum.6502.org`, `lemon64.com`, `mega65.github.io`, `c64-wiki.com` and others, so most findings are from search snippets and are marked unverified. `github.com` works. The user must add the hosts under Allowed domains before the reuse-evidence work (csdb comments) can be done.
 

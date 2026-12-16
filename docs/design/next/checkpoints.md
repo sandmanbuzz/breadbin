@@ -1,6 +1,6 @@
 # Checkpoints: proposed stopping points for a loose sprint (f7, 2026-11-01)
 
-Not MVPs: each is a point where the tree is clean, the claims are measured, and stopping costs nothing. Built from `docs/design/research/next/SYNTHESIS.md`, `REV2.md` and the notes in `docs/design/next/`. "Pages" are pool pages at an idle prompt (`free`) or `KSTART`; every exit criterion names the command that proves it. `main` may be red between checkpoints; at a checkpoint it should be green on the named tests. Opus-heavy items are marked (O) so they can be scheduled away from a window that is nearly spent.
+Not MVPs: each is a point where the tree is clean, the claims are measured, and stopping costs nothing. Built from `docs/design/research/next/SYNTHESIS.md`, `REV2.md` and the notes in `docs/design/next/`. "Pages" are pool pages at an idle prompt (`free`) or `KSTART`; every exit criterion names the command that proves it. `main` may be red between checkpoints; at a checkpoint it should be green on the named tests. Heavy-reasoning items are marked (O) so they can be scheduled away from a window that is nearly spent.
 
 | # | Checkpoint | Exit criteria (measured) | Depends on | Notes |
 |---|---|---|---|---|
@@ -16,7 +16,7 @@ Not MVPs: each is a point where the tree is clean, the claims are measured, and 
 
 ## Suggested order and scheduling
 
-1 -> 2 -> 3 are the spine; 4 and 5 can interleave (4 is lower risk, so first if the window is short). 7 items can be taken by anyone at any time once CP3's ctl call exists. Opus-heavy runs worth doing only with a fresh window: the CP3 spec review, the CP5 allocator review (hater), and CP6's shared-library design. Everything else is Sonnet-sized or hand work.
+1 -> 2 -> 3 are the spine; 4 and 5 can interleave (4 is lower risk, so first if the window is short). 7 items can be taken by anyone at any time once CP3's ctl call exists. Heavy-reasoning runs worth doing only with a fresh window: the CP3 spec review, the CP5 allocator review (hater), and CP6's shared-library design. Everything else is ordinary-sized or hand work.
 
 ## What each checkpoint buys if the sprint stops there
 
