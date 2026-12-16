@@ -1,4 +1,4 @@
-"""Hardware bench of /lib/km/fast2 on a 1581 (no test_ prefix: not in the shards, needs the bench).
+"""Hardware bench of /lib/km/1581 on a 1581 (no test_ prefix: not in the shards, needs the bench).
 
     BREADBIN_TARGET=ultimate BREADBIN_ULTIMATE_BUS=9 BREADBIN_D81_BUS=10 \\
         tools/with-lock -r ultimate -- python3 tests/fast2_hw.py [--quiet 30]
@@ -296,12 +296,12 @@ def main(argv=None, target=None):
                 out[f"{tag}_ls"] = v.run("ls -l /mnt")
             if a.wr and not a.stress:
                 wbench("std")
-            r = v.run("mod load /lib/km/fast2")
-            step("mod load fast2", r, r == "")
+            r = v.run("mod load /lib/km/1581")
+            step("mod load 1581", r, r == "")
             ls = qrun("mod ls")
-            m = re.search(r"fast2\S*[^\n]*?page (\d+)", ls)
+            m = re.search(r"1581\S*[^\n]*?page (\d+)", ls)
             step("mod ls", ls, m is not None)
-            lb = load_labels(os.path.join(ROOT, "build", "mod", "fast2.lbl"))
+            lb = load_labels(os.path.join(ROOT, "build", "mod", "1581.lbl"))
 
             def ctr():  # state, carried, fell back, why (M-E refused, timeout, job status, checksum); read idle only
                 if not m:

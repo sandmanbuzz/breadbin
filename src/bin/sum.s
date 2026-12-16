@@ -1,5 +1,5 @@
 ; sum [file]: the BSD 16-bit checksum (rotate right, add the byte) of a file or standard input, in decimal
-; (temporary: the fast2 bench compares a file read through the module with the host's sum)
+; (temporary: the 1581.km bench compares a file read through the module with the host's sum)
 .include "../../include/breadbin.inc"
 .import argn, open_or_die, getc, set_input, print_dec, newline
 

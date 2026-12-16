@@ -9,7 +9,7 @@ ifeq ($(JIFFY),0)
 KMOD    := $(filter-out fast,$(KMOD))
 endif
 ifeq ($(LAB),0)
-KMOD    := $(filter-out fast2,$(KMOD))
+KMOD    := $(filter-out 1581,$(KMOD))
 endif
 KMODCX  := $(patsubst %,$(BUILD)/root/lib/km/%,$(KMOD))
 

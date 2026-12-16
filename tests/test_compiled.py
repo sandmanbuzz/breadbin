@@ -75,7 +75,7 @@ int main() {
 # Programs this test never runs. The d64 has ~660 blocks and the generated .s files take ~170 of
 # them, so the shipped image's free space (it shrinks as userland grows) cannot hold them; the
 # test disk drops the big programs and modules unrelated to `as` and the shell instead of failing ENOSPC.
-UNUSED = ("bin/bas", "bin/basic", "bin/calc", "bin/edit", "lib/km/fast2")  # fast2: LAB=1 only
+UNUSED = ("bin/bas", "bin/basic", "bin/calc", "bin/edit", "lib/km/1581")  # 1581.km: LAB=1 only
 
 
 def make_disk(programs):
