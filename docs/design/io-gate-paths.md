@@ -161,7 +161,9 @@ Run 6, seconds per op (rep 0 / rep 1):
   drive A with the cache off, so it describes drive A's session, not drive 9's. Run 5 (`--no-stream`, jiffy clock
   only) agrees in direction.
 
-**Call: O2.** fast2 beats `JIFFY=1` on the JiffyDOS drive except in the write row, and beats it everywhere on the
-physical drive. `JIFFY=1` does not stay as a 1541 build. The JiffyDOS protocol is kept only as a coverage path for
-drives fast does not carry (the owner's "0.5"). The 1541 chip swap is not needed for this call. Open: the 5% write
-gap on drive A, and a physical cell with a known JiffyDOS ROM, which only sharpens the numbers.
+**Call: O2, on the existing module.** What ran is `fast.km` with section 7's second-drive fix, not the loader
+backport (section 1's "new IO"), which has not been measured. It beats `JIFFY=1` on reads on the JiffyDOS drive.
+It trails on writes there by about 5%, and the physical cell does not establish a JiffyDOS ROM. That is section 3's
+O2 row: ship `fast.km` for reads and keep `JIFFY=1` underneath for writes and for other devices. Retiring `JIFFY=1`
+moves to 0.3, gated on the write path, which is the backport's job (`srv5` writes, silencers). The 1541 chip swap
+is not needed for this call. Open: the drive-A write gap, and a physical cell with a known JiffyDOS ROM.
