@@ -12,4 +12,5 @@ restore(){ put $K "JiffyDOS-C64.bin"; put "Drive%20B%20Settings/Drive" Disabled
            put $I "$(echo "${was:-UCI Only}" | sed 's/ /%20/g')"; reboot; echo "restored: JiffyDOS KERNAL, Drive B off, Software IEC ${was:-UCI Only}"; }
 trap restore EXIT
 put "SoftIEC%20Drive%20Settings/IEC%20Drive" Disabled; put $K ""; reboot
+curl -s -m10 -X PUT "http://$H/v1/drives/a:on" >/dev/null   # mcdup.py needs Drive A; the restoring reboot puts it back as configured
 SCRATCH=${SCRATCH:-/tmp} python3 "$here/mcdup.py" "$@"
