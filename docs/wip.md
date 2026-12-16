@@ -4,6 +4,10 @@ Open items and standing rules only. Read `CLAUDE.md` first (build, tests, standi
 
 Trimmed 2026-11-23. The earlier text (the lanes and roster, the 2026-10/11 session state blocks, the sprint branch table, the hater-review requests, the first-milestone gaps, the 2026-11-06 retro) is in git: `git show cbd0d88:docs/wip.md`. Agent management is manual: there is no roster, lane board or facilitator, and the `fleet-store` branch is history.
 
+## 0.2 release (2026-12-16)
+
+State and evidence: `docs/release-0.2.md` (final draft, awaiting the owner's wording review; final-tip gates table and hardware run sheet). Host, smoke and the full suite (stock and JiffyDOS ROMs) are done. Open: the remaining hardware rows (con80 eyes-on, power-off after a write, FNX write-back, IO rows, physical 1541 as device 8), then the owner's go/no-go, the signed tag and the push. Only fixes and usability changes before the tag (owner, 2026-12-16). Nothing is tagged or pushed.
+
 ## Rules of the road
 
 - Local `main` in the primary clone is the shared truth. Origin is a mirror; a push waits for the owner's go (`docs/process.md`, "Origin"; decided: push at the first numbered release).
@@ -30,9 +34,5 @@ Trimmed 2026-11-23. The earlier text (the lanes and roster, the 2026-10/11 sessi
 - **High-region room is tiny** (above the BSS and `CODEHI`, up to `$FFFA`; a link-time assert in `main.s` guards it): shrink BSS or move code out first, never raise the assert. The `$CF00` syscall page is full (SYS_LSEEK took the last slot): see the control call, `docs/design/next/cp3-spec.md`.
 - **Wart list:** the mount call clobbers the caller's first argument register; the argument copier has an inherited bound hole (needs memory the caller does not own); `mod_load` maps a refused `init` to ENODEV. Modules are a cooperative trust model (`docs/design/next/modules-v1.md`, "Security model").
 - **Held branch:** `feat/cp2-sh-bss` (the 20-page `sh` buffer) stays unmerged; the owner accepted CP2 at 21 idle pages on main.
-- **Tests:** `test_keyboard` needs X (container); the JiffyDOS-ROM subset and the hardware run of the final tip are the open milestone gates (`CLAUDE.md`).
-
-## L3 compile-to-file (B1 to B3), feat/bas-crush, 2026-11-24
-
-`bas` BUILD writes a `.bx` file; `brun` runs it (basic.md 6.1). Gate at 33c80dd (code as at 908d465): full sharded suite with stock ROMs 168 of 168 (s5 25 of 25), with JiffyDOS ROMs 168 of 168 (14 skips by design), smoke 4 of 4 (the Ctrl-C test fails only when started with SIGINT ignored, e.g. a shell `&`), host py65 153 OK. Hardware (Ultimate, drive A on bus 9): the BUILD-then-brun test, `Basic.test_hello`, `CompiledC` and `SharedVM` pass; `SharedVM` failed once on a stray `[12] done` job line and passed on rerun, `test_hello` once on an HTTP timeout. The harness leaves drive A on `/Temp/t_pvm.d64`; it was remounted on `/Temp/test.d64` (mode `unlinked`).
-Hater gate found, fixed in 908d465: reloc walked an `x LDK`'s 4 constant bytes as code; brun's size check wrapped at 16 bits; BUILD ignored write errors. Accepted, not fixed: a corrupt `.bx` can still point variable and call offsets anywhere (the VM has no sandbox); `rtid` is a sum of sizes (the host layout test compares labels); LEAVE trusts frame byte 0; no +-127/-128 branch edge tests. `bas` is 9,209 B with BSS: 36 pages, 7 B to spare. Next: B4 manual page, then L3d.
+- **Tests:** `test_keyboard` needs X (container); the hardware run of the final tip is the open milestone gate (0.2 section above).
+- **`bas` BUILD/`brun` accepted limits (2026-11-24):** a corrupt `.bx` can point variable and call offsets anywhere (the VM has no sandbox); `rtid` is a sum of sizes (the host layout test compares labels); LEAVE trusts frame byte 0; no +-127/-128 branch edge tests.
