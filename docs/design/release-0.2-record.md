@@ -1,6 +1,6 @@
 # Breadbox 0.2: release record (internal)
 
-The evidence and owner calls behind [the release notes](../release-0.2.md): scope, the IO decision, the hardware run sheet and the final-tip gates. Not a user document.
+The tracking record for 0.2 and the source of [the release notes](../release-0.2.md). The notes are derived from it: change a fact here first, then carry what a user needs into the notes. Evidence, gates, owner calls and not-runs stay here. Not a user document.
 
 Items come from the first-parent merge history since `v0.1`.
 
@@ -12,7 +12,8 @@ Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO deci
 - **Write-back buffer cache** with `SYS_SYNC` and `/bin/sync`, and the **power-off-after-write fix** (data before metadata, frees before reuse; also on the standard path, so a pre-existing data-loss bug). Landed (e1c97b1; full sharded suite 181 of 181 on 8425513). A power-off right after a write no longer leaves a file claiming data it never got: writes go out data before metadata, a freed block is written before it is reused, the cache evicts file data before metadata, and the write-back delay went from 2 s to about 8.5 s. `cp` of 33 blocks plus `sync` went from 119 s to 62 s on a 1541 with JiffyDOS. VICE only; the JiffyDOS-ROM subset and hardware were not run for it.
 - **80-column console** (`con80`, opt-in module, soft 80x25 on the hires bitmap) with `{ | } ~ @` glyphs (checked by the owner on the real machine, 2026-12-16). `{ } ~` display but cannot be typed: the C64 keyboard has no keys for them. Open: the backtick glyph and keyboard chords.
 - **1571:** a 1571 on the bus is held at 1 MHz and silenced while the fast path runs, and its clock is restored afterwards; `fast.km` refuses a 1571 running at 2 MHz. VICE only.
-- **New commands:** `calc`, `du`, `cut`, `uniq`, `chess`, `tetris`, `eject`/reattach (single-drive swap), `lseek`.
+- **New commands:** `calc`, `cut`, `uniq`, `sync`, `chess`, `tetris`, `eject`/`reattach` (single-drive swap, needs a REU), `bas`/`brun`. (`du` was merged and reverted; `lseek` is a syscall, not a command.)
+- **New since 0.1, also in the notes:** JiffyDOS protocol (0.1 was standard protocol only); shell `&&`, `||`, `$?`; `edit` `^L`/CLR redraw; `tail` reads only the end of a long file.
 - **`date` fix:** setting the hour to 12 (`date 12:30`) no longer reads back as 00:30; the 6526's AM/PM flip is detected and corrected. Checked on the real 6526.
 - **Kernel and filesystem:** c64fs format 2 (v1 dropped), 1581 volumes (`d81.km`), `/dev` inodes in one block, `exec`, a 155-page user pool, boot-only code released to the pool, `fast.km` write path.
 - **Smaller binaries:** library split into per-routine objects (library 29,503 to 26,296 B), pvm 1,992 to 1,789 B, `src/lib` sacred-byte pass.
@@ -35,6 +36,8 @@ Known: the drive-A write gap, and a physical cell with a known JiffyDOS ROM, are
 
 - **Deliberate break from 0.1: c64fs v1 is dropped.** Disks formatted by 0.1 are not readable by 0.2 (format 2 only, upstream's). Owner (2026-12-15): the drop stands; no practical dependency, the only v1 images are historical root volumes, and upstream gave up on it too. One plain line in the final notes; no read-only v1 path. Regression sweep 2026-12-15 (v0.1 to main): no command, `rootfs/bin` program or retired-stock behavior was removed; every stock-behavior retirement predates 0.1.
 
+- **Process limit:** `MAXPROC` 10 in 0.1, 8 now.
+- **Upgrade path:** `tools/mkimage.py upgrade` converts a 0.1 disk image (`docs/filesystem.md`); the conversion was not re-run for this release.
 - `brk` is not built.
 - Tab completion with no match has been seen to misfire once in the keyboard tests (green since); please report it.
 - A physical-1541 IO failure is new evidence against a passed gate; see `docs/design/io-attack-log.md`.
