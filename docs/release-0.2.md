@@ -12,7 +12,10 @@ Changes since 0.1.
 ## New
 
 - **JiffyDOS support.** With a JiffyDOS drive, disk transfers use the JiffyDOS protocol automatically.
-- **Fast disk module.** `mod load /lib/km/fast` speeds up 1541 disks in Breadbox format, with or without JiffyDOS. On a physical 1541 it was faster than the standard protocol for both reading and writing. On a C64 Ultimate's emulated 1541 it read 18 to 25% faster than JiffyDOS, but wrote about 5% slower.
+- **Fast disk module.** `mod load /lib/km/fast` speeds up 1541 disks in Breadbox format.
+  - On a physical 1541 it was faster than the standard protocol for both reading and writing.
+  - Against JiffyDOS, on a C64 Ultimate's emulated 1541, it read 18 to 25% faster but wrote about 5% slower.
+  - With a stock 1541 ROM it was about 1.4 to 1.7 times faster than the standard protocol, measured in emulation only.
 - **Compiled BASIC.** `bas` is a new Microsoft-style BASIC with strings and arrays. Its numbers are fixed point with four decimal places, not floating point. `SAVE` and `LOAD` keep programs, and `BUILD` makes a `.bx` file that `brun` runs. It is an early version; `basic` is still there.
 - **80-column screen.** As root, run `echo 1 > /etc/con80` and reboot.
 - **1581 disks.** After `mod load /lib/km/d81`, drives 9 to 11 can format and mount 1581 disks as data disks. You cannot boot from one.

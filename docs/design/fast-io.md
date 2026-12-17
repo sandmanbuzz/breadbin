@@ -4,7 +4,7 @@ Split (2026-12-15): the KERNAL fast loader's lab (`experiments/gcr/`, `tools/gcr
 
 Status (2026-11-26): built, and tested under VICE only. Sections 17 and 18 describe what is in the tree. Sections 1 to 16 are the research record from the paper stage (2026-10-31); they are kept as history and their "we will" and "not yet" wording is from that date. Companion to "Disk speed" in `docs/roadmap.md`, which holds the measured baseline (standard protocol: about 1.8 ms per byte, 0.55 s per block, boot about 70 blocks).
 
-Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out; 17.1), and `fast.km` (`mod load /lib/km/fast`), a block module for c64fs mounts on a stock 1541 that reads and writes whole blocks with its own drive code (17.2). Not yet proven on a physical drive, and the Ultimate's emulated 1541 has shown fallbacks to the standard path (17.3). Open: which path a JiffyDOS drive should use (18.7), and a faster raw-GCR path (18.9 to 18.11).
+Shipped: the JiffyDOS byte protocol in the kernel (`make JIFFY=0` leaves it out; 17.1), and `fast.km` (`mod load /lib/km/fast`), a block module for c64fs mounts on a stock 1541 that reads and writes whole blocks with its own drive code (17.2). Measured on hardware on a physical 1541 and on the Ultimate's emulated 1541 (`io-gate-paths.md` section 8); the emulated drive has shown fallbacks to the standard path (17.3). Not decided: whether 1541s should leave the JiffyDOS path (rule in 18.7). The raw-GCR experiments are in 18.9 to 18.11.
 
 ## 1. What we want
 

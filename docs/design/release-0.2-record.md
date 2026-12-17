@@ -27,6 +27,15 @@ Measured on the Ultimate (hardware, fw 1.2.1, JiffyDOS KERNAL, `tests/iobench_hw
 
 Known: the drive-A write gap, and a physical cell with a known JiffyDOS ROM, are open for 0.3.
 
+What has been measured for `fast.km`, the basis for the wording in the notes and the README:
+
+- Hardware, emulated 1541-II with the JiffyDOS ROM, against JiffyDOS: the figures above (`docs/design/io-gate-paths.md` section 8).
+- Hardware, physical 1541 (drive ROM not recorded), against the standard protocol: faster on every operation, writes included.
+- VICE only, stock 1541 ROM, against the standard protocol: about 1.4 to 1.7 times faster (`docs/design/fast-io.md` 17 and 18.17).
+- VICE only, JiffyDOS ROM drive: within noise of plain JiffyDOS (18.17), so the emulation does not show the hardware read gain.
+- Not run: a physical drive known to have the stock ROM; a physical drive known to have JiffyDOS.
+- Seen earlier on the emulated 1541-II: 3 of 45 blocks of one file fell back to the standard path, data correct, cause not found (17.3).
+
 ## Platform notes
 
 - Classic (stock C64, 1541, no REU) boots; Expanded adds the REU block cache; Recommended is an Ultimate with UCI (UCI v1 as a module).
