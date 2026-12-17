@@ -2,6 +2,8 @@
 
 The tracking record for 0.2 and the source of [the release notes](../release-0.2.md). The notes are derived from it: change a fact here first, then carry what a user needs into the notes. Evidence, gates, owner calls and not-runs stay here. Not a user document.
 
+Release notes: draft 3 approved by the owner on 2026-12-17.
+
 Items come from the first-parent merge history since `v0.1`.
 
 Scope (plan-0.2 5.4, D12): everything on main since `v0.1`, plus the 0.2 IO decision. Not in 0.2: the Ultimate-forward work, the research-first space pass (M0-7), the rename.

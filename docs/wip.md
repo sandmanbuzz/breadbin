@@ -6,7 +6,7 @@ Trimmed 2026-11-23. The earlier text (the lanes and roster, the 2026-10/11 sessi
 
 ## 0.2 release (2026-12-16)
 
-Release notes: `docs/release-0.2.md` (second draft, awaiting the owner's review). Evidence, run sheet and owner calls: `docs/design/release-0.2-record.md`. All hardware rows are run or accepted as not run (owner, 2026-12-16). Open: the owner's approval of the notes, landing, then the go/no-go, signed tag and push. Only fixes and usability changes before the tag. Nothing is tagged or pushed.
+Release notes: `docs/release-0.2.md` (approved by the owner 2026-12-17). Evidence, run sheet and owner calls: `docs/design/release-0.2-record.md`. All hardware rows are run or accepted as not run (owner, 2026-12-16). Open: the go/no-go poll, then the signed tag and push. Only fixes and usability changes before the tag. Nothing is tagged or pushed.
 
 ## Rules of the road
 
