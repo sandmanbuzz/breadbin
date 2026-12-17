@@ -33,6 +33,7 @@ Changes since 0.1.
 
 ## Known limits
 
+- Formatting or writing a disk on a real 1541 fitted with the JiffyDOS ROM can fail with an i/o error; reads were not seen to fail. Drives emulated by a C64 Ultimate are not affected: on an Ultimate, format and write on its emulated drive instead. Otherwise, a retry may succeed; check the copy afterwards. Tracked for 0.3.
 - In 80 columns, `{`, `}` and `~` display but cannot be typed, because the C64 keyboard has no keys for them. The backtick does not display.
 - 1571 drives have been tested only in emulation.
 

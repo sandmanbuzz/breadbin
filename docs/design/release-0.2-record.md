@@ -45,6 +45,7 @@ What has been measured for `fast.km`, the basis for the wording in the notes and
 
 ## Known issues and caveats
 
+- Formatting or writing a disk on a real 1541 fitted with the JiffyDOS ROM can fail with an i/o error; reads were not seen to fail. Drives emulated by a C64 Ultimate are not affected: on an Ultimate, format and write on its emulated drive instead. Otherwise, a retry may succeed; check the copy afterwards. Tracked for 0.3.
 - **Deliberate break from 0.1: c64fs v1 is dropped.** Disks formatted by 0.1 are not readable by 0.2 (format 2 only, upstream's). Owner (2026-12-15): the drop stands; no practical dependency, the only v1 images are historical root volumes, and upstream gave up on it too. One plain line in the final notes; no read-only v1 path. Regression sweep 2026-12-15 (v0.1 to main): no command, `rootfs/bin` program or retired-stock behavior was removed; every stock-behavior retirement predates 0.1.
 
 - **Process limit:** `MAXPROC` 10 in 0.1, 8 now.
