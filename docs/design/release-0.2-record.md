@@ -37,7 +37,7 @@ Known: the drive-A write gap, and a physical cell with a known JiffyDOS ROM, are
 - **Deliberate break from 0.1: c64fs v1 is dropped.** Disks formatted by 0.1 are not readable by 0.2 (format 2 only, upstream's). Owner (2026-12-15): the drop stands; no practical dependency, the only v1 images are historical root volumes, and upstream gave up on it too. One plain line in the final notes; no read-only v1 path. Regression sweep 2026-12-15 (v0.1 to main): no command, `rootfs/bin` program or retired-stock behavior was removed; every stock-behavior retirement predates 0.1.
 
 - **Process limit:** `MAXPROC` 10 in 0.1, 8 now.
-- **Upgrade path:** `tools/mkimage.py upgrade` converts a 0.1 disk image (`docs/filesystem.md`); the conversion was not re-run for this release.
+- **Upgrade path:** `tools/mkimage.py upgrade` converts a 0.1 disk image (`docs/filesystem.md`); checked 2026-12-16 on an image built by the 0.1 tool (file read back); not booted.
 - `brk` is not built.
 - Tab completion with no match has been seen to misfire once in the keyboard tests (green since); please report it.
 - A physical-1541 IO failure is new evidence against a passed gate; see `docs/design/io-attack-log.md`.
