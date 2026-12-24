@@ -6,7 +6,7 @@ Findings from running Breadbin on real hardware. Append; do not rewrite history.
 
 | Item | Value |
 |---|---|
-| Ultimate model and firmware (`GET /v1/info`) | C64 Ultimate, firmware 1.1.0 |
+| Ultimate model and firmware (`GET /v1/info`) | C64 Ultimate, firmware 1.2.1 (`GET /v1/info`, 2026-12-22, relayed in the 0.3 kickoff with no log entry here; repeat with `python3 tools/ultimate.py`, which prints `/v1/info`). Dated entries below name the firmware where they recorded one: most say 1.1.0, but the 2026-11-25 and 2026-11-28 entries say 1.2.1 and a later 2026-12-02 entry says 1.1.0; entries without a firmware line do not say. This table does not explain that sequence |
 | REST password set? Reachable from where? | No password. Reachable over the LAN from the test host. |
 | Drive A: type and ROM | 1541, `JiffyDOS_1541-II.bin`, bus ID 9 (`GET /v1/drives`). Drive B disabled. "Resets when C64 resets": Yes. |
 | Physical drives on the IEC bus, and their device numbers | 2026-10-30: a physical 1541 (fresh media) at device 8; the Ultimate's emulated 1541 at device 9. The two collide with the harness and kernel, which assume device 8 (see log). Also a 1581 at 10 and the Ultimate's Software IEC ("IEC Drive", partition `/USB0/`) at 11. |

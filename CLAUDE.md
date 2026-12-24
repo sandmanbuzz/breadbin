@@ -48,7 +48,7 @@ Physical 1541: the root-mount stall is **closed** (owner, 2026-11-18). The cause
 - The Ultimate 64 runs Breadbox (see `docs/hardware-notes.md`). A REST client (`tools/ultimate.py`), a fake server for tests (`tools/fake_ultimate.py`) and a test backend with the same interface as `tools/vicetest.py` (`tools/ultimatetest.py`) exist; hardware runs go through the `ultimate` lock. Run tests on the real machine with `BREADBIN_TARGET=ultimate BREADBIN_ULTIMATE=host[:port]` (tests built with `make_target`: the `Boot` class, the keyboard and the console tests). Docs: <https://github.com/GideonZ/1541u-documentation> (`uci/`, `api/api_calls.rst`).
 - A real 1541 is available for validating the IEC driver. A 1581 is too, but see "non-1541 devices" above.
 - `mist64/fastboot1541` (credit Michael Steil if adapted) is the basis for the fast boot and fast read story M0-8.
-- The hardware is a C64 Ultimate (firmware 1.1.0, 2 MB REU, UCI enabled) with a JiffyDOS KERNAL and JiffyDOS ROMs in every drive on the bus; it has no REST key injection. See `docs/hardware-notes.md` for what has been verified.
+- The hardware is a C64 Ultimate (firmware 1.2.1 as `GET /v1/info` reported it on 2026-12-22; dated notes name the firmware they recorded, where they recorded one; 2 MB REU, UCI enabled) with a JiffyDOS KERNAL and JiffyDOS ROMs in every drive on the bus; it had no REST key injection on firmware 1.1.0 (1.2.1 not yet probed). See `docs/hardware-notes.md` for what has been verified.
 
 ## Working conventions
 
