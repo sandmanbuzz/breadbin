@@ -50,8 +50,10 @@ REU_CTRL   = $df0a
 ; min(8, reu_banks-3), so the cache sits at bank 8 on an REU of 11 banks or more (where it
 ; always was) and at the top of a smaller one; with fewer than 4 banks there is no cache.
 .ifndef CACHE_DEFAULT
-CACHE_DEFAULT = 1       ; make CACHE=0: reads always use the bus; 1: the cache; 2: the cache, but
-                        ; every boot starts cold (nothing a previous boot left is trusted)
+CACHE_DEFAULT = 2       ; make CACHE=0: reads always use the bus; 2: the cache, and every boot starts
+                        ; cold: the build id cannot tell that the disk was written without this cache
+                        ; (no REU, drive 9, an older copy put back), nor that other software used the
+                        ; REU; 1: an earlier boot's blocks are trusted by id (benches only: it loses files)
 .endif
 CACHE_NBLK  = 683       ; a 35-track 1541
 SB_BLOCK    = 376

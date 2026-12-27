@@ -608,8 +608,7 @@ class Eject(unittest.TestCase):
 
 
 class Cache(unittest.TestCase):
-    """The REU block cache: a second boot on the same REU reads from it, a different
-    disk discards it, writes stay in step."""
+    """The REU block cache: every boot starts it empty whatever an earlier one left in the REU, and writes stay in step."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -633,15 +632,17 @@ class Cache(unittest.TestCase):
         assert m, text
         return m.group(1), *(int(x) for x in m.groups()[1:] if x is not None)
 
-    def test_warm_boot_hits(self):
-        state, hits, misses, errs = self.boot()[1]
-        self.assertEqual(state, "on")
-        self.assertGreater(misses, 20)      # cold: everything came from the bus
-        self.assertEqual(errs, 0)
-        state, hits2, misses2, errs = self.boot()[1]
-        self.assertGreater(hits2, 20)
-        self.assertLess(misses2, 5)
-        self.assertEqual(errs, 0)
+    def test_every_boot_is_cold_and_a_second_read_hits(self):
+        first = self.boot("ls /bin")[1]
+        self.assertEqual(first[0], "on")
+        self.assertGreater(first[2], 20)    # cold: everything came from the bus
+        self.assertEqual(first[3], 0)
+        again = self.boot("ls /bin")[1]     # the same REU, the same disk: as cold as the first
+        self.assertGreater(again[2], first[2] - 5)
+        self.assertEqual(again[3], 0)
+        twice = self.boot("ls /bin", "ls /bin")[1]
+        self.assertGreater(twice[1], again[1] + 10)         # within a boot the cache works
+        self.assertLess(twice[2], again[2] + 5)
 
     def test_new_disk_discards(self):
         self.boot()
@@ -680,7 +681,6 @@ class Cache(unittest.TestCase):
         self.assertEqual(outs[0], "one")
         outs, (_, hits, misses, _) = self.boot("cat /home/f")
         self.assertEqual(outs[0], "two")
-        self.assertGreater(hits, misses)
 
     def test_first_change_is_file_data(self):
         """An append is the boot's first change, so the data block it fills is the buffer the
@@ -719,11 +719,10 @@ class Cache(unittest.TestCase):
             with self.subTest(reu=kb):
                 if os.path.exists(self.reu):
                     os.remove(self.reu)
-                self.assertEqual(self.boot("echo hi > /tmp/x", "cat /tmp/x", "df", reu=kb)[1][0], "on")   # same programs, so the second boot is all hits
+                self.assertEqual(self.boot("echo hi > /tmp/x", "cat /tmp/x", "df", reu=kb)[1][0], "on")
                 outs, (state, hits, misses, errs) = self.boot("echo hi > /tmp/x", "cat /tmp/x", "df", reu=kb)
                 self.assertEqual(outs[1], "hi")
-                self.assertGreater(hits, 20)        # warm: the cache survived the reboot
-                self.assertLess(misses, 5)
+                self.assertGreater(misses, 20)      # an earlier boot's blocks are not trusted
                 self.assertEqual(errs, 0)
                 m = re.search(r"(\d+)\s+\d+\s+\d+\s+\d+ /tmp", outs[2])
                 self.assertTrue(m, outs[2])
