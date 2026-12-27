@@ -82,7 +82,7 @@ On the boot disk, the CBM directory on track 18 lists a single file, `BREADBIN`:
 | 13 | 1 | inode blocks (32) |
 | 14 | 1 | root directory inode (1) |
 | 15 | 4 | upstream's `last_time`: written 0 here |
-| 252 | 4 | the build id the REU block cache keys on (`SB_BUILD_ID`, `src/kernel/blk.s`); 0 on disks without a boot file |
+| 252 | 4 | the build id: in the REU block cache's header, and `reattach` knows the ejected disk by it (`SB_BUILD_ID`, `src/kernel/blk.s`); 0 on disks without a boot file |
 
 Everything else is 0. The build id was at 15 before format 2; it moved to 252 because upstream's kernel rewrites bytes 15–18 (its clock) and its `format` writes them.
 

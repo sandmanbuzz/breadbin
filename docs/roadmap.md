@@ -128,12 +128,12 @@ Measured on the real C64 Ultimate with the standard protocol: a talker sends a b
 
 | Path | Helps | State |
 |---|---|---|
-| **REU block cache**, keyed by a build id | Anything with an REU: repeat boots and repeated loads | Built (`cache`, `make CACHE=0\|1\|2`). Never call it a stall fix: it hides bus reads, it does not repair them. |
+| **REU block cache**, empty at every boot | Anything with an REU: repeated loads | Built (`cache`, `make CACHE=0\|1\|2`). Never call it a stall fix: it hides bus reads, it does not repair them. |
 | **UCI DOS** | The Recommended tier: no serial bus at all | v1 built; v2 is E3. |
 | **JiffyDOS host protocol** | Drives with JiffyDOS, including the hardware bench | Built in `iec.s`, clean room (`docs/design/fast-io.md`). |
 | **Drive-side fast reader** (`mist64/fastboot1541`, credit Michael Steil) | Stock 1541s | Run-time reads built (`fast`) and verified under VICE; refused by the bench's physical 1541; boot-time loader open (E5). |
 
-**Requirements for the REU cache** (hardware session, 2026-10-31): it must never hide bus problems or lock out Classic. It is optional and absent without an REU; it has an off switch that needs no rebuild (`cache off|on|stat|flush`) and build-time defaults; bus errors are counted even when most reads hit; it is write-through and keyed by the build id, so a stale REU image after a rebuild is discarded.
+**Requirements for the REU cache** (hardware session, 2026-10-31): it must never hide bus problems or lock out Classic. It is optional and absent without an REU; it has an off switch that needs no rebuild (`cache off|on|stat|flush`) and build-time defaults; bus errors are counted even when most reads hit; it is write-through, and since 0.2.1 it starts empty at every boot: a build id could not tell that the disk had been written without the cache, and files were lost.
 
 ## Zero page policy
 

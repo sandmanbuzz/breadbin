@@ -45,8 +45,8 @@ REU_CTRL   = $df0a
 
 ; The REU block cache holds the boot drive's blocks (dev 0) in 3 REU banks above the
 ; /tmp RAM disk (banks 0 to rd_banks-1): page 0 = header (magic, build id), pages 1-3 = one
-; valid byte per block, then block b at page 4+b. It is write-through, and keyed by the
-; build id in the c64fs superblock: a different id on the disk discards it. rd_banks is
+; valid byte per block, then block b at page 4+b. It is write-through and starts
+; empty at every boot; `reattach` knows the ejected disk by the header. rd_banks is
 ; min(8, reu_banks-3), so the cache sits at bank 8 on an REU of 11 banks or more (where it
 ; always was) and at the top of a smaller one; with fewer than 4 banks there is no cache.
 .ifndef CACHE_DEFAULT
@@ -1291,8 +1291,8 @@ cache_hdr_put:
         jmp cdma
 
 .segment "INIT"
-; cache_attach: before the root is mounted. Reads the superblock from the bus, and
-; discards the REU cache unless it belongs to this disk (same build id).
+; cache_attach: before the root is mounted. Reads the disk's label and build id from the bus
+; and starts the REU cache empty under them (CACHE=1: keeps it if they match its header).
 ca_r:   rts
 cache_attach:
         lda #0

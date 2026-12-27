@@ -644,23 +644,20 @@ class Cache(unittest.TestCase):
         self.assertGreater(twice[1], again[1] + 5)         # within a boot the cache works
         self.assertLess(twice[2], again[2] + 5)
 
-    def test_new_disk_discards(self):
-        self.boot()
-        with open(self.img, "r+b") as f:    # another build: a different id (SB_BUILD_ID, blk.s)
-            f.seek(376 * 256 + 252)
-            f.write(b"\xde\xad\xbe\xef")
-        _, hits, misses, _ = self.boot()[1]
-        self.assertGreater(misses, 20)
-        self.assertLess(hits, misses)
-
-    def test_new_label_discards(self):
-        self.boot()
-        with open(self.img, "r+b") as f:    # same build id, another disk label
-            f.seek(357 * 256 + 0x90)
-            f.write(b"OTHERDISK")
-        _, hits, misses, _ = self.boot()[1]
-        self.assertGreater(misses, 20)
-        self.assertLess(hits, misses)
+    def test_a_disk_changed_without_the_cache_is_read_as_it_is(self):
+        """The disk is written elsewhere (here on the host) with its label and build id as they were, at every place
+        the cache can sit in an REU: the next boot must not serve what the last one left there."""
+        for kb in (256, 512, 2048):
+            with self.subTest(reu=kb):
+                if os.path.exists(self.reu):
+                    os.remove(self.reu)
+                shutil.copy(IMAGE, self.img)
+                self.assertIn("welcome to", self.boot("cat /etc/motd", reu=kb)[0][0])
+                with open(self.img, "r+b") as f:
+                    at = f.read().index(b"welcome to breadbin")
+                    f.seek(at)
+                    f.write(b"changed")
+                self.assertIn("changed to", self.boot("cat /etc/motd", reu=kb)[0][0])
 
     def test_pristine_disk_after_writes(self):
         """The hardware flow: a session writes, then the pristine image is mounted again
@@ -676,11 +673,19 @@ class Cache(unittest.TestCase):
         self.assertNotIn("f", outs[1].split())
 
     def test_write_through(self):
-        self.boot("echo one > /home/f")
-        outs, _ = self.boot("cat /home/f", "echo two > /home/f")
-        self.assertEqual(outs[0], "one")
-        outs, (_, hits, misses, _) = self.boot("cat /home/f")
-        self.assertEqual(outs[0], "two")
+        with Vice(self.img, reu=2048, reu_image=self.reu) as v:
+            v.wait_shell()
+            for word in ("one", "two"):
+                v.run(f"echo {word} > /home/f")
+                v.run("sync")
+                v.run("cat /bin/sh /etc/motd > /dev/null")          # the block leaves the buffers
+                self.assertEqual(self.stat(v.run("cache"))[0], "on")
+                before = self.stat(v.run("cache"))
+                self.assertEqual(v.run("cat /home/f"), word)
+                after = self.stat(v.run("cache"))
+                self.assertEqual(after[2], before[2])               # from the cache, not the disk
+                self.assertGreater(after[1], before[1])
+        self.assertEqual(self.boot("cat /home/f")[0][0], "two")     # and the disk has it
 
     def test_first_change_is_file_data(self):
         """An append is the boot's first change, so the data block it fills is the buffer the

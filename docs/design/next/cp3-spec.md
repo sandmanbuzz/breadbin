@@ -86,7 +86,7 @@ Room: 354 B below `$CF00` -> ~168 after in full, ~232 after minimal (ledger 45ea
 
 ## 7. Tests
 
-Today: ISATTY `Boot.test_03_ls_bin`, `test_17/18` (basic); CONMODE `test_24_editor`, `test_25_login_password`; CACHE `Cache.test_off_and_flush`, `test_warm_boot_hits` (`cache` command), MODULE `Modules.*`; DISKIO `Drives.test_format`; MEMINFO `test_22_easy_commands`; RUN/STOP `test_13/14`, `Keyboard.test_run_stop_key`. No host test covers any of them.
+Today: ISATTY `Boot.test_03_ls_bin`, `test_17/18` (basic); CONMODE `test_24_editor`, `test_25_login_password`; CACHE `Cache.test_off_and_flush`, `test_every_boot_is_cold_and_a_second_read_hits` (`cache` command), MODULE `Modules.*`; DISKIO `Drives.test_format`; MEMINFO `test_22_easy_commands`; RUN/STOP `test_13/14`, `Keyboard.test_run_stop_key`. No host test covers any of them.
 New, host first (py65 harness `tools/uci_sim.py` `Sim.sys(name, a, x, y, r0, r1)` runs the real jump table; it looks up names from `breadbin.inc`; no VICE):
 1. `tools/test_uci_sim.py`: CTL op 0 on console and file fd (C clear / ENOTTY), bad fd EBADF; op 4 on console ok, on a file ENOTTY; ops 1-3, 5, 9, `$40` give ENOSYS; sysinfo key 0 bytes (`abi=2`, `nsys=32`), key 1 equals the old 5 bytes, key 9 ENOSYS; slots 24/30/31 return ENOSYS; CACHE stat (state 0 with no REU); MODULE list; DISKIO on the boot drive gives EBUSY.
 2. Static host test (new, in `tools/test_modules.py` or similar): no `SYS_MEMINFO|ISATTY|CONMODE|DISKIO|CACHE` anywhere in `src/` and `rootfs/`; `NSYS` matches the count in `breadbin.inc`.

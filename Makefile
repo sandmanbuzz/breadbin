@@ -17,7 +17,7 @@ ROOTSRC := $(shell find rootfs -type f)
 .SECONDARY:
 all: $(BUILD)/breadbin.d64
 
-# make CACHE=0 builds a kernel whose REU block cache stays off until `cache on` (bench images)
+# The REU block cache starts empty at every boot (2). make CACHE=0 builds a kernel without it (bench images)
 CACHE   ?= 2
 $(BUILD)/cache.stamp: FORCE
 	@mkdir -p $(BUILD)
