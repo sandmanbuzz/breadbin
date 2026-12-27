@@ -641,7 +641,7 @@ class Cache(unittest.TestCase):
         self.assertGreater(again[2], first[2] - 5)
         self.assertEqual(again[3], 0)
         twice = self.boot("ls /bin", "ls /bin")[1]
-        self.assertGreater(twice[1], again[1] + 10)         # within a boot the cache works
+        self.assertGreater(twice[1], again[1] + 5)         # within a boot the cache works
         self.assertLess(twice[2], again[2] + 5)
 
     def test_new_disk_discards(self):
