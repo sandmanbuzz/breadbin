@@ -13,9 +13,10 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")    # uci_sim needs py65; SRC below needs this
 try:
     import py65  # noqa: F401
-    from uci_sim import Sim, BUILD, ROOT
+    from uci_sim import Sim, BUILD
     HAVE = os.path.exists(os.path.join(BUILD, "breadbin.prg")) and shutil.which("ca65") and shutil.which("ld65")
 except ImportError:
     HAVE = False
