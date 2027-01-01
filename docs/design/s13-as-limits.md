@@ -52,7 +52,7 @@ the host model, not on the machine. The machine's `as` is the same program.
   complete file is ^name`). If the unlink itself fails the old output is intact and the message names the
   temporary as the complete new file.
 - Measured on VICE (x64sc, 1541 as drive 9, `mount 9 /mnt`, CBM DOS module), 2026-11-04: `mv /mnt/ux /mnt/readme`
-  onto an existing name answers `mv: /mnt/ux: i/o error` and changes nothing. A name containing `~` cannot be
+  onto an existing name answers `mv: /mnt/ux: invalid argument` and changes nothing. A name containing `~` cannot be
   created on the CBM path (`echo hi > /mnt/~x` gives `sh: /mnt/?x: i/o error`), which is why the prefix is not
   `~`. Created and read back on a CBM disk: `^x`, `.x`, `#x`, `@x`, `-x`, `+x` (`cat` replies `hi`); `_x` is
   created silently but cannot be read back. The prefix is `^`, and `+` when the leaf starts with `^`.
