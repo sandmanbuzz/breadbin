@@ -70,7 +70,7 @@ class ShardList(unittest.TestCase):
     def test_drives_is_split_by_method(self):
         # Drives is the long pole: each of its methods in exactly one shard, never the whole class
         ids = [i for i in shards.discovered() if i.startswith("tests.test_system.Drives.")]
-        self.assertEqual(len(ids), 5, ids)
+        self.assertEqual(len(ids), 6, ids)
         specs = [s for _, ss in shards.shards() for s in ss if s.startswith("tests.test_system.Drives")]
         self.assertTrue(all(s.rsplit(".", 1)[1].startswith("test_") for s in specs), specs)
         self.assertEqual(sorted(specs), sorted(ids))

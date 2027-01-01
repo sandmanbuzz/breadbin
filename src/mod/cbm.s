@@ -467,19 +467,42 @@ cbm_readdir:
 
 ; ---------------------------------------------------------------------
 ; DOS commands
-; cmd_name: append fs_name (as PETSCII) to cmdbuf
+; dosc: A = a name's character -> its PETSCII; carry set (A = EINVAL) for one the DOS would not
+; take as itself in a command: * and ? (also what { } ~ and ` become) match other files, and
+; , : = or a control character end the name. S0: would then scratch files nobody named.
+dosc:   jsr to_petscii
+        cmp #$20
+        bcc @b
+        cmp #'*'
+        beq @b
+        cmp #','
+        beq @b
+        cmp #':'
+        beq @b
+        cmp #'='
+        beq @b
+        cmp #'?'
+        clc
+        bne dosc_r
+@b:     lda #EINVAL
+        sec
+dosc_r: rts
+
+; cmd_name: append fs_name (as PETSCII) to cmdbuf; carry set (A = EINVAL): dosc refused it
 cmd_name:
         ldx #0
 @l:     lda fs_name,x
         beq @r
-        jsr to_petscii
+        jsr dosc
+        bcs dosc_r
         ldy cmdlen
         sta cmdbuf,y
         inc cmdlen
         inx
         cpx #15
         bne @l
-@r:     rts
+@r:     clc
+        rts
 
 cmd_str:                    ; append the 0-terminated string at p1
         ldy #0
@@ -503,6 +526,7 @@ cbm_scratch:
         sta p1+1
         jsr cmd_str
         jsr cmd_name
+        bcs @bad
         pla
         pha
         jsr iec_command
@@ -513,6 +537,10 @@ cbm_scratch:
         bcc @r
         lda #EIO
 @r:     rts
+@bad:   pla                 ; the name is refused: nothing was sent
+        lda #EINVAL
+        sec
+        rts
 
 ; cbm_rename: A = dev, fs_name2 = old, fs_name = new
 .import fs_name2
@@ -526,6 +554,7 @@ cbm_rename:
         sta p1+1
         jsr cmd_str
         jsr cmd_name
+        bcs @bad
         lda #'='
         ldx cmdlen
         sta cmdbuf,x
@@ -534,7 +563,8 @@ cbm_rename:
         ldx #0
 @l:     lda fs_name2,x
         beq @e
-        jsr to_petscii
+        jsr dosc
+        bcs @bad
         ldy cmdlen
         sta cmdbuf,y
         inc cmdlen
@@ -551,6 +581,10 @@ cbm_rename:
         bcc @r
         lda #EIO
 @r:     rts
+@bad:   pla                 ; the name is refused: nothing was sent
+        lda #EINVAL
+        sec
+        rts
 
 ; cbm_open_write: A = dev, fs_name = file -> A = logical file number
 ; (replaces an existing file of that name)
@@ -564,7 +598,10 @@ cbm_open_write:
         rts
 @free:  lda mw_dev
         jsr cbm_scratch
-        ; "0:name,s,w"
+        bcc @go
+        cmp #EINVAL
+        beq @x              ; (carry set) a name the DOS would read as more
+@go:    ; "0:name,s,w"
         lda #0
         sta cmdlen
         lda #<s_w0
@@ -599,7 +636,7 @@ cbm_open_write:
         clc
         adc #20
         clc
-        rts
+@x:     rts
 @err2:  ldx mw_dev
         lda dev_drive,x
         ldx #3

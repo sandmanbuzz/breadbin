@@ -884,6 +884,30 @@ class Drives(unittest.TestCase):
             ls = v.run("mod ls")
             self.assertEqual(len(re.findall(r"class 1", ls)), 1, ls)
 
+    def test_a_wildcard_in_a_cbm_name_scratches_nothing(self):
+        """? and * are the DOS's wildcards: S0: of such a name scratches what it matches (0.2.1: echo x >
+        /mnt/mot? deleted motd), and a comma starts another name. Such a name is refused and nothing changes."""
+        cbm = os.path.join(ROOT, "build", "t_cbm9w.d64")
+        if os.path.exists(cbm):
+            os.unlink(cbm)
+        subprocess.run(["c1541", "-format", "cbmdisk,cb", "d64", cbm,
+                        "-write", os.path.join(ROOT, "rootfs", "etc", "motd"), "motd,s",
+                        "-write", os.path.join(ROOT, "rootfs", "home", "readme"), "readme,s"],
+                       capture_output=True, check=True)
+        with Vice(IMAGE, extra=["-drive9type", "1541", "-9", cbm]) as v:
+            v.wait_shell()
+            self.assertEqual(v.run("mount 9 /mnt"), "")
+            sums = v.run("wc /mnt/motd /mnt/readme")
+            for cmd in ("echo x > /mnt/mot?", "echo x > /mnt/m*", "echo x > /mnt/motd,readme",
+                        "cp /etc/help /mnt/new,readme", "mv /mnt/motd /mnt/zz?"):
+                v.run("echo next")                        # a fresh prompt
+                v.type(cmd + "\n")                        # not run(): every one fails. > does not expand ? and *
+                v._wait(lambda ls: [l for l in ls if l][-1].endswith("/ $"), 60, what=cmd)
+                self.assertIn("invalid", v.screen().split("next")[-1], cmd)
+                self.assertEqual(v.run("ls /mnt").split(), ["motd", "readme"], cmd)
+            self.assertEqual(v.run("wc /mnt/motd /mnt/readme"), sums)
+            v.run("umount /mnt")
+
     def test_cbm_disk(self):
         cbm = os.path.join(ROOT, "build", "t_cbm9.d64")
         if os.path.exists(cbm):

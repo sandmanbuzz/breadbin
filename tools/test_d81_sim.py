@@ -699,5 +699,43 @@ class FormatSim(unittest.TestCase):
         self.assertEqual(s.drives[9].writes, [])                   # the DOS format only
 
 
+class CbmNames(unittest.TestCase):
+    """A CBM disk opens by the name `ls` shows (cut to 14, unmappable bytes as ?), first match:
+    a 16-character name, a graphic byte, a save's closed temporary (cbm-tmp-1 finding 1)."""
+
+    def disk(self, raw):
+        img = mkimage.Image()
+        img.write_cbm(b"X", b"\x01\x08" + b"hello world" * 3)
+        o = mkimage.ts_to_block(18, 1) * 256
+        img.data[o + 5:o + 21] = raw.ljust(16, b"\xa0")
+        s = BusSim({10: Drive("1541", bytes(img.data))})
+        s.check(s.mount(10), "mount")
+        return s
+
+    def test_a_name_the_dos_would_read_as_more_is_refused(self):
+        """A wildcard (typed, or what { } ~ ` turn into) or a separator in a name for a write, a scratch or
+        either side of a rename: EINVAL, and no DOS command goes out (S0:MOT? deleted motd)."""
+        s = self.disk(b"HELLO")
+        d = s.drives[10]
+        cmds = lambda: [c for c in d.log if c[:2] not in ("U1", "B-")]
+        for bad in ("hell?", "h*", "hell~", "hell{", "hell}", "hell`", "x,hello", "x:y", "x=y", "x\ny", "x\x01"):
+            self.assertEqual(s.errno(s.open("/mnt/" + bad, O_WRONLY | O_CREAT)), "EINVAL", bad)
+            self.assertEqual(s.errno(s.path_call("RENAME", "/mnt/hello", "/mnt/" + bad)), "EINVAL", bad)
+            self.assertEqual(cmds(), [], bad)
+        self.assertEqual(s.cat("/mnt/hello"), b"\x01\x08" + b"hello world" * 3)
+        for raw, listed in ((b"X\xc0Y", "x?y"), (b"A,B", "a,b")):
+            s = self.disk(raw)                  # such a file is listed and read, not scratched or renamed
+            d = s.drives[10]
+            self.assertEqual(s.errno(s.path_call("UNLINK", "/mnt/" + listed)), "EINVAL", raw)
+            self.assertEqual(s.errno(s.path_call("RENAME", "/mnt/" + listed, "/mnt/new")), "EINVAL", raw)
+            self.assertEqual(cmds(), [], raw)
+        s = self.disk(b"HELLO")                 # and a plain name still goes out
+        d = s.drives[10]
+        d.command = lambda c, was=d.command: d.log.append(c.decode("latin1")) if c[:1] in b"SR" else was(c)
+        s.check(s.path_call("RENAME", "/mnt/hello", "/mnt/a_b-[c]"), "rename")
+        s.check(s.path_call("UNLINK", "/mnt/hello"), "unlink")
+        self.assertEqual(cmds(), ["R0:A\xa4B-[C]=HELLO", "S0:HELLO"])
+
+
 if __name__ == "__main__":
     unittest.main()
