@@ -1,17 +1,19 @@
 # Breadbox 0.2.2
 
-A fix release for 0.2 and 0.2.1. **If you write to normal C64 disks on drive 9, 10 or 11, upgrade:** 0.2 and 0.2.1 can delete files you did not name.
+A fix release for 0.2 and 0.2.1. **If you use normal C64 disks (on drive 9, 10 or 11, or in drive 8 after `eject`), upgrade:** 0.2 and 0.2.1 can delete files you did not name.
 
 ## Fixed
 
 On a normal C64 disk (not the boot disk), the drive reads some characters in a file name as more than themselves. `?` and `*` match other files, and a comma ends the name. Breadbox passed such names on, so this deleted a file:
 
 - `echo x > /mnt/mot?` deleted `motd`,
-- `echo x > /mnt/motd,readme` deleted `readme`.
+- `echo x > /mnt/motd,readme` deleted `readme` (the drive takes a comma to start another name, so files on either side of it are at risk).
 
 Both reported only an i/o error. Deleting and renaming went through the same path.
 
-Saving, `mv` and `rm` now answer "invalid argument" for a name with `?`, `*`, `,`, `:`, `=`, `{`, `}`, `~`, the backquote or a control character, and change nothing. That includes a file `ls` shows with a `?` (a graphic character in its name) or a comma: you can read it, but only another C64 tool can rename or delete it.
+Saving, `mv` and `rm` now answer "invalid argument" when a name reaching the disk has `?`, `*`, `,`, `:`, `=`, `{`, `}`, `~` or the backquote, and change nothing. A file `ls` shows with a `?` (a graphic character in its name) or a comma can be read, but only another C64 tool can rename or delete it.
+
+**The shell still expands `?` and `*`,** as usual: `rm /mnt/m*` deletes every file that matches. So do not try `rm` or `mv` on a file listed with a `?`: the pattern also matches other files (`a?` matches `ab`), and those are deleted or moved.
 
 **This does not bring back files that were already deleted.** Restore them from a backup.
 
